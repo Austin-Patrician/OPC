@@ -40,11 +40,54 @@ export class LruCache<K, V> {
     this.entries.set(key, value);
   }
 
+  delete(key: K): boolean {
+    return this.entries.delete(key);
+  }
+
   clear(): void {
     this.entries.clear();
   }
 }
 
-export const mediaUrlCache = new LruCache<string, string>(200);
+export const MEDIA_URL_CACHE_TTL_MS = 30 * 60 * 1000;
+
+interface CachedMediaEntry {
+  url: string;
+  expiresAt: number;
+}
+
+export class TimedMediaUrlCache {
+  private readonly cache: LruCache<string, CachedMediaEntry>;
+  private readonly defaultTtlMs: number;
+
+  constructor(maxSize = 200, defaultTtlMs = MEDIA_URL_CACHE_TTL_MS) {
+    this.cache = new LruCache<string, CachedMediaEntry>(maxSize);
+    this.defaultTtlMs = defaultTtlMs;
+  }
+
+  get(key: string, now = Date.now()): string | undefined {
+    const entry = this.cache.get(key);
+    if (!entry) return undefined;
+    if (entry.expiresAt <= now) {
+      this.cache.delete(key);
+      return undefined;
+    }
+    return entry.url;
+  }
+
+  set(key: string, url: string, ttlMs = this.defaultTtlMs, now = Date.now()): void {
+    this.cache.set(key, { url, expiresAt: now + ttlMs });
+  }
+
+  delete(key: string): boolean {
+    return this.cache.delete(key);
+  }
+
+  clear(): void {
+    this.cache.clear();
+  }
+}
+
+export const mediaUrlCache = new TimedMediaUrlCache(200, MEDIA_URL_CACHE_TTL_MS);
 export const imageAspectCache = new LruCache<string, number>(200);
 export const mermaidSvgCache = new LruCache<string, string>(100);

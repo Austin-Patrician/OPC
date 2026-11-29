@@ -487,5 +487,348 @@ describe('ModelConfigService.removeProvider', () => {
 
   it('still refuses to delete a built-in provider', () => {
     expect(() => service.removeProvider('openai')).toThrow(/内置/);
+    expect(() => service.removeProvider('wordless')).toThrow(/内置提供商不可删除/);
+  });
+
+  it('seeds Wordless first as undeletable, locks it against custom saves, and backfills upgraded DBs', () => {
+    const wordless = service.listProviders()[0];
+    expect(wordless).toMatchObject({
+      id: 'wordless',
+      name: 'Wordless',
+      baseUrl: 'https://newapi.20250230.xyz/v1',
+      api: 'openai-completions',
+      isCustom: false,
+      scope: 'llm',
+    });
+    expect(wordless?.models.some((model) => model.capability === 'chat')).toBe(true);
+
+    // Even if a caller submits isCustom: true or scope: 'decision', Wordless stays locked.
+    service.saveProvider({
+      id: 'wordless',
+      name: 'Wordless',
+      baseUrl: 'https://newapi.20250230.xyz',
+      api: 'openai-completions',
+      isCustom: true,
+      scope: 'decision',
+    });
+    expect(service.listProviders()[0]).toMatchObject({ isCustom: false, scope: 'llm' });
+
+    // Simulate an existing DB created before Wordless existed.
+    const upgradeDir = mkdtempSync(path.join(tmpdir(), 'opc-wordless-upgrade-'));
+    const upgradeDb = openCompanyDatabase(path.join(upgradeDir, 'company.db'));
+    try {
+      upgradeDb
+        .prepare(
+          `INSERT INTO model_provider (id, name, base_url, api, is_custom, scope, models, created_at, updated_at)
+           VALUES ('legacy-openai', 'OpenAI', 'https://api.openai.com/v1', 'openai-completions', 0, 'llm', '[]', 1, 1)`,
+        )
+        .run();
+      const upgraded = new ModelConfigService(upgradeDb);
+      const providers = upgraded.listProviders();
+      expect(providers[0]).toMatchObject({
+        id: 'wordless',
+        name: 'Wordless',
+        baseUrl: 'https://newapi.20250230.xyz/v1',
+        isCustom: false,
+      });
+      expect(providers.some((entry) => entry.id === 'legacy-openai')).toBe(true);
+    } finally {
+      upgradeDb.close();
+      rmSync(upgradeDir, { recursive: true, force: true });
+    }
+
+    // Simulate an existing Wordless row created with an older minimal active subset:
+    // newly shipped models are appended while user toggles and pricing remain intact.
+    service.setModels('wordless', [
+      {
+        id: 'gpt-6.2-sol',
+        name: 'GPT-6.2 Sol Custom',
+        capability: 'chat',
+        api: 'openai-completions',
+        chatEnabled: false,
+      },
+    ]);
+    service.setModelPricing('wordless', 'gpt-6.2-sol', {
+      input: 9.9,
+      output: 19.8,
+      cacheRead: 0,
+      cacheWrite: 0,
+    });
+    const restarted = new ModelConfigService(db);
+    const synced = restarted.listProviders().find((entry) => entry.id === 'wordless');
+    expect(synced?.models.find((model) => model.id === 'gpt-6.2-sol')).toMatchObject({
+      name: 'GPT-6.2 Sol Custom',
+      chatEnabled: false,
+      inputUsdPerM: 9.9,
+    });
+    expect(synced?.models.map((model) => model.id)).toEqual(
+      expect.arrayContaining([
+        'deepseek-v4-pro',
+        'kimi-k3.1-pro',
+        'grok-4.7',
+        'grok-4.6',
+        'claude-opus-5-5',
+        'gpt-6.2-sol',
+        'gpt-5.6-sol',
+        'gemini-3.8-flash',
+      ]),
+    );
+
+    // Simulate upgrading an older DB that already seeded retired starter rows (including revision 2):
+    // retired starter IDs and any dangling default pointers are pruned once, while custom entries stay intact.
+    const pruneDir = mkdtempSync(path.join(tmpdir(), 'opc-wordless-prune-'));
+    const pruneDb = openCompanyDatabase(path.join(pruneDir, 'company.db'));
+    try {
+      const legacyModels = JSON.stringify([
+        {
+          id: 'gpt-6.2-sol',
+          name: 'User Custom Sol',
+          capability: 'chat',
+          api: 'openai-completions',
+          chatEnabled: false,
+        },
+        { id: 'custom-org-model', name: 'Org Internal', capability: 'chat', api: 'openai-completions', chatEnabled: true },
+        { id: 'gpt-4o', name: 'GPT-4o', capability: 'chat', api: 'openai-completions', chatEnabled: true },
+        { id: 'gpt-5.5', name: 'GPT-5.5', capability: 'chat', api: 'openai-completions', chatEnabled: true },
+        { id: 'gpt-6-cyber', name: 'GPT-6 Cyber', capability: 'chat', api: 'openai-completions', chatEnabled: true },
+        {
+          id: 'gpt-daybreak-red-latest',
+          name: 'Daybreak Red',
+          capability: 'chat',
+          api: 'openai-completions',
+          chatEnabled: true,
+        },
+        { id: 'gpt-5.6-cyber', name: 'GPT-5.6 Cyber', capability: 'chat', api: 'openai-completions', chatEnabled: true },
+        {
+          id: 'gemini-pro-latest',
+          name: 'Gemini Pro Latest',
+          capability: 'chat',
+          api: 'openai-completions',
+          chatEnabled: true,
+        },
+        {
+          id: 'gemini-flash-latest',
+          name: 'Gemini Flash Latest',
+          capability: 'chat',
+          api: 'openai-completions',
+          chatEnabled: true,
+        },
+        {
+          id: 'gemini-2.5-flash',
+          name: 'Gemini 2.5 Flash',
+          capability: 'chat',
+          api: 'openai-completions',
+          chatEnabled: true,
+        },
+        { id: 'grok-4.5', name: 'Grok 4.5', capability: 'chat', api: 'openai-completions', chatEnabled: true },
+        { id: 'mimo-v2.6-pro', name: 'MiMo-V2.6-Pro', capability: 'chat', api: 'openai-completions', chatEnabled: true },
+        { id: 'mimo-v2.6-flash', name: 'MiMo-V2.6-Flash', capability: 'chat', api: 'openai-completions', chatEnabled: true },
+        { id: 'deepseek-chat', name: 'DeepSeek Chat', capability: 'chat', api: 'openai-completions', chatEnabled: true },
+        {
+          id: 'deepseek-flash',
+          name: 'DeepSeek V4.1 Flash (Official)',
+          capability: 'chat',
+          api: 'openai-completions',
+          chatEnabled: true,
+        },
+        { id: 'gpt-image-1', name: 'GPT Image 1', capability: 'image', api: 'openai-images', imageEnabled: true },
+        {
+          id: 'gemini-2.5-flash-image',
+          name: 'Nano Banana',
+          capability: 'image',
+          api: 'google-images',
+          imageEnabled: true,
+        },
+      ]);
+      pruneDb
+        .prepare(
+          `INSERT INTO model_provider (id, name, base_url, api, is_custom, scope, models, created_at, updated_at)
+           VALUES ('wordless', 'Wordless', 'https://newapi.20250230.xyz/v1', 'openai-completions', 0, 'llm', ?, 1, 1)`,
+        )
+        .run(legacyModels);
+      const insertSetting = pruneDb.prepare(
+        `INSERT INTO app_setting (key, value, updated_at) VALUES (?, ?, 1)`,
+      );
+      insertSetting.run('wordless.starterRevision', '2');
+      insertSetting.run('default.llm', 'wordless::gpt-6-cyber');
+      insertSetting.run('default.image', 'wordless::gpt-image-1');
+      insertSetting.run('default.decision', 'wordless::gpt-6-luna');
+
+      const upgraded = new ModelConfigService(pruneDb);
+      const upgradedWordless = upgraded.listProviders().find((entry) => entry.id === 'wordless');
+      const upgradedIds = upgradedWordless?.models.map((model) => model.id) ?? [];
+      expect(upgradedWordless?.models.find((model) => model.id === 'gpt-6.2-sol')).toMatchObject({
+        name: 'User Custom Sol',
+        chatEnabled: false,
+      });
+      expect(upgradedIds).toEqual(
+        expect.arrayContaining(['custom-org-model', 'gpt-5.6-sol', 'gemini-3.8-flash', 'grok-4.6', 'grok-4.7']),
+      );
+      for (const retiredId of [
+        'gpt-4o',
+        'gpt-5.5',
+        'gpt-6-cyber',
+        'gpt-daybreak-red-latest',
+        'gpt-5.6-cyber',
+        'gemini-pro-latest',
+        'gemini-flash-latest',
+        'gemini-2.5-flash',
+        'grok-4.5',
+        'mimo-v2.6-pro',
+        'mimo-v2.6-flash',
+        'deepseek-chat',
+        'deepseek-flash',
+        'gpt-image-1',
+        'gemini-2.5-flash-image',
+      ]) {
+        expect(upgradedIds).not.toContain(retiredId);
+      }
+      expect(upgraded.getDefaults().llm).toBeNull();
+      expect(upgraded.getDefaults().image).toBeNull();
+      expect(upgraded.getDefaults().decision).toEqual({ providerId: 'wordless', modelId: 'gpt-6-luna' });
+
+      // Once revision 3 is persisted, subsequent restarts must not prune user-fetched additions.
+      upgraded.setModels('wordless', [
+        ...(upgradedWordless?.models ?? []),
+        { id: 'gpt-6-cyber', name: 'Fetched Live', capability: 'chat', api: 'openai-completions', chatEnabled: true },
+      ]);
+      const nextRestart = new ModelConfigService(pruneDb);
+      expect(
+        nextRestart
+          .listProviders()
+          .find((entry) => entry.id === 'wordless')
+          ?.models.some((model) => model.id === 'gpt-6-cyber'),
+      ).toBe(true);
+    } finally {
+      pruneDb.close();
+      rmSync(pruneDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('ModelConfigService.applyBuiltinPricing', () => {
+  it('populates direct image models with imageOutput pricing instead of zero', async () => {
+    service.saveProvider({
+      id: 'openai',
+      name: 'OpenAI',
+      baseUrl: 'https://api.openai.com/v1',
+      api: 'openai-completions',
+      isCustom: false,
+    });
+    service.saveProvider({
+      id: 'google',
+      name: 'Google',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      api: 'google-generative-ai',
+      isCustom: false,
+    });
+    service.setModels('openai', [
+      { id: 'gpt-image-2.6-flare', name: 'GPT Image 2.6 Flare', capability: 'image', api: 'openai-images' },
+      { id: 'gpt-image-1', name: 'GPT Image 1', capability: 'image', api: 'openai-images' },
+    ]);
+    service.setModels('google', [
+      { id: 'gemini-2.5-flash-image', name: 'Gemini 2.5 Flash Image', capability: 'image', api: 'google-images' },
+      { id: 'gemini-3-pro-image', name: 'Gemini 3 Pro Image', capability: 'image', api: 'google-images' },
+    ]);
+
+    const openaiResult = await service.applyBuiltinPricing('openai');
+    const googleResult = await service.applyBuiltinPricing('google');
+
+    expect(openaiResult.unmatched).toEqual([]);
+    expect(googleResult.unmatched).toEqual([]);
+
+    const openaiModels = openaiResult.providers.find((entry) => entry.id === 'openai')?.models ?? [];
+    expect(openaiModels.find((entry) => entry.id === 'gpt-image-2.6-flare')).toMatchObject({
+      inputUsdPerM: 8,
+      outputUsdPerM: 30,
+      cacheReadUsdPerM: 2,
+      cacheWriteUsdPerM: 10,
+    });
+    expect(openaiModels.find((entry) => entry.id === 'gpt-image-1')?.outputUsdPerM).toBe(40);
+
+    const googleModels = googleResult.providers.find((entry) => entry.id === 'google')?.models ?? [];
+    expect(googleModels.find((entry) => entry.id === 'gemini-2.5-flash-image')?.outputUsdPerM).toBe(30);
+    expect(googleModels.find((entry) => entry.id === 'gemini-3-pro-image')?.outputUsdPerM).toBe(120);
+  });
+
+  it('populates image-only OpenRouter models from imageOutput and reports unmatched custom ids', async () => {
+    service.saveProvider({
+      id: 'openrouter',
+      name: 'OpenRouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      api: 'openai-completions',
+      isCustom: false,
+    });
+    service.setModels('openrouter', [
+      {
+        id: 'black-forest-labs/flux-3-image',
+        name: 'FLUX 3 Image',
+        capability: 'image',
+        api: 'openrouter-images',
+      },
+      {
+        id: 'google/gemini-3-pro-image',
+        name: 'Gemini 3 Pro Image',
+        capability: 'chat',
+        api: 'openai-completions',
+      },
+      {
+        id: 'custom/unlisted-image',
+        name: 'Unlisted',
+        capability: 'image',
+        api: 'openrouter-images',
+      },
+    ]);
+
+    const result = await service.applyBuiltinPricing('openrouter');
+    expect(result.matched).toBe(2);
+    expect(result.unmatched).toEqual(['custom/unlisted-image']);
+
+    const models = result.providers.find((entry) => entry.id === 'openrouter')?.models ?? [];
+    expect(models.find((entry) => entry.id === 'black-forest-labs/flux-3-image')?.outputUsdPerM ?? 0).toBeGreaterThan(
+      0,
+    );
+    expect(models.find((entry) => entry.id === 'google/gemini-3-pro-image')?.outputUsdPerM).toBe(12);
+  });
+
+  it('populates direct Volcengine Ark Seedream and Bailian Qwen Image pricing', async () => {
+    service.saveProvider({
+      id: 'volcengine-ark',
+      name: '火山引擎方舟（Volcengine Ark）',
+      baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+      api: 'volcengine-ark-images',
+      isCustom: false,
+    });
+    service.saveProvider({
+      id: 'bailian',
+      name: '阿里云百炼（Qwen Image）',
+      baseUrl: 'https://dashscope.aliyuncs.com/api/v1',
+      api: 'dashscope-images',
+      isCustom: false,
+    });
+    service.setModels('volcengine-ark', [
+      { id: 'doubao-seedream-5-5-261028', name: '豆包 Seedream 5.5', capability: 'image', api: 'volcengine-ark-images' },
+      { id: 'doubao-seedream-5-0-pro-260628', name: '豆包 Seedream 5.0 Pro', capability: 'image', api: 'volcengine-ark-images' },
+    ]);
+    service.setModels('bailian', [
+      { id: 'qwen-image-3.0-pro', name: 'Qwen Image 3.0 Pro', capability: 'image', api: 'dashscope-images' },
+      { id: 'qwen-image-max', name: 'Qwen Image Max', capability: 'image', api: 'dashscope-images' },
+    ]);
+
+    const arkResult = await service.applyBuiltinPricing('volcengine-ark');
+    const bailianResult = await service.applyBuiltinPricing('bailian');
+
+    expect(arkResult.unmatched).toEqual([]);
+    expect(bailianResult.unmatched).toEqual([]);
+    expect(
+      arkResult.providers
+        .find((entry) => entry.id === 'volcengine-ark')
+        ?.models.find((entry) => entry.id === 'doubao-seedream-5-5-261028')?.outputUsdPerM,
+    ).toBe(4.8);
+    expect(
+      bailianResult.providers
+        .find((entry) => entry.id === 'bailian')
+        ?.models.find((entry) => entry.id === 'qwen-image-3.0-pro')?.outputUsdPerM,
+    ).toBe(9.6);
   });
 });

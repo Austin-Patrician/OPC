@@ -2,9 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Brain, ChevronDown, Eye, KeyRound, Loader2, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { CatalogModel, ModelOption, ProviderDraft } from '@opc/shared/domain';
-import { isChatModelEnabled } from '@opc/shared/domain';
+import { WORDLESS_PROVIDER_ID, isChatModelEnabled } from '@opc/shared/domain';
 import { useModels } from '@/features/models/model/useModels';
 import { useCatalog } from '@/features/models/model/useCatalog';
+import { useModelToggle } from '@/features/settings/model/useModelToggle';
 import {
   PROVIDER_GROUPS,
   THINKING_LEVELS,
@@ -30,6 +31,7 @@ import {
 import { AddProviderDialog } from './AddProviderDialog';
 import { AuthLoginPanel } from './AuthLoginPanel';
 import { buildLlmProviders, OTHER_GROUP, type DisplayProvider } from './llmProviders';
+import { summarizePricingApply } from './pricingNotice';
 import { ProviderIconDialog, type ProviderIconChoice } from './ProviderIconDialog';
 
 /** Remembers whether the cache price columns are expanded. */
@@ -130,6 +132,7 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
+  const rowToggles = useModelToggle();
   /**
    * Column folding: the table defaults to name / capability / context / input /
    * output / enabled. The cache prices are the advanced pair, remembered across
@@ -191,7 +194,7 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
       name: provider.name,
       baseUrl: provider.baseUrl,
       api: provider.apis[0] ?? 'openai-completions',
-      isCustom: provider.group === OTHER_GROUP.id,
+      isCustom: provider.id !== WORDLESS_PROVIDER_ID && provider.group === OTHER_GROUP.id,
     });
     await models.setModels(
       provider.id,
@@ -219,40 +222,38 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
    * which is a render-time snapshot: `ensureProvider` may have just written
    * hundreds of rows, and writing back a stale list would drop them.
    */
-  const setModelEnabled = async (provider: DisplayProvider, model: CatalogModel, enabled: boolean) => {
+  const setModelEnabled = (provider: DisplayProvider, model: CatalogModel, enabled: boolean) => {
     const bridge = window.opc?.models;
     if (!bridge || !selectedConfig?.hasKey) return;
-    setSaving(true);
-    setSaveError(null);
-    setModelNotice(null);
-    try {
-      await ensureProvider(provider);
-      const stored = (await bridge.list()).find((entry) => entry.id === provider.id)?.models ?? [];
-      const next = stored.some((entry) => entry.id === model.id)
-        ? stored.map((entry) =>
-            entry.id === model.id ? { ...entry, capability: 'chat' as const, chatEnabled: enabled } : entry,
-          )
-        : [...stored, { ...toStoredModel(model), chatEnabled: enabled }];
-      await models.setModels(provider.id, next);
+    return rowToggles.runToggle(`${provider.id}:${model.id}`, enabled, async () => {
+      setSaveError(null);
+      setModelNotice(null);
+      try {
+        await ensureProvider(provider);
+        const stored = (await bridge.list()).find((entry) => entry.id === provider.id)?.models ?? [];
+        const next = stored.some((entry) => entry.id === model.id)
+          ? stored.map((entry) =>
+              entry.id === model.id ? { ...entry, capability: 'chat' as const, chatEnabled: enabled } : entry,
+            )
+          : [...stored, { ...toStoredModel(model), chatEnabled: enabled }];
+        await models.setModels(provider.id, next);
 
-      // A disabled default would make every agent reply fail at resolve time.
-      const current = models.defaults.llm;
-      if (!enabled && current?.providerId === provider.id && current.modelId === model.id) {
-        await models.setDefault('llm', null);
-        setModelNotice(t('settings.llm.defaultCleared', { name: model.name }));
+        // A disabled default would make every agent reply fail at resolve time.
+        const current = models.defaults.llm;
+        if (!enabled && current?.providerId === provider.id && current.modelId === model.id) {
+          await models.setDefault('llm', null);
+          setModelNotice(t('settings.llm.defaultCleared', { name: model.name }));
+        }
+        // Router 的那一档引用的是同一个模型行。停用它却把 `default.router` 留着，
+        // 下一轮调度就会配置到一个已经不再注册的模型上——静默失败，最难查。
+        const router = models.defaults.router;
+        if (!enabled && router?.providerId === provider.id && router.modelId === model.id) {
+          await models.setDefault('router', null);
+        }
+      } catch (error) {
+        setSaveError(error instanceof Error ? error.message : String(error));
       }
-      // Router 的那一档引用的是同一个模型行。停用它却把 `default.router` 留着，
-      // 下一轮调度就会配置到一个已经不再注册的模型上——静默失败，最难查。
-      const router = models.defaults.router;
-      if (!enabled && router?.providerId === provider.id && router.modelId === model.id) {
-        await models.setDefault('router', null);
-      }
-      await models.reload();
-    } catch (error) {
-      setSaveError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   const readyCount = providers.filter((provider) => statusOf(provider.id).tone === 'green').length;
@@ -651,7 +652,7 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                         >
                           {dirty ? t('settings.llm.unsaved') : savedNotice ? t('settings.llm.saved') : null}
                         </span>
-                        {selectedConfig?.isCustom ? (
+                        {selectedConfig?.isCustom && selected.id !== WORDLESS_PROVIDER_ID ? (
                           <button
                             type="button"
                             data-testid="remove-provider"
@@ -806,13 +807,28 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                           <button
                             type="button"
                             data-testid="apply-builtin-pricing"
+                            disabled={saving}
                             onClick={async () => {
-                              await ensureProvider(selected);
-                              await models.applyBuiltinPricing(selected.id);
-                              // Official prices replace whatever was staged for this provider.
-                              setPriceDraft({});
+                              setSaveError(null);
+                              setModelNotice(null);
+                              setSaving(true);
+                              try {
+                                await ensureProvider(selected);
+                                const result = await models.applyBuiltinPricing(selected.id);
+                                // Official prices replace whatever was staged for this provider.
+                                setPriceDraft({});
+                                const feedback = summarizePricingApply(t, result, selected.id, 'chat');
+                                if (feedback) {
+                                  setModelNotice(feedback.message);
+                                  if (feedback.applied > 0) setSavedNotice(true);
+                                }
+                              } catch (error) {
+                                setSaveError(error instanceof Error ? error.message : String(error));
+                              } finally {
+                                setSaving(false);
+                              }
                             }}
-                            className="text-xs text-accent-ink hover:text-accent"
+                            className="text-xs text-accent-ink hover:text-accent disabled:opacity-40"
                           >
                             {t('settings.pricing.useOfficial')}
                           </button>
@@ -885,7 +901,10 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                               {chatModels.map((model) => {
                                 const price = priceOf(model);
                                 const priceDirty = Boolean(priceDraft[model.id]);
-                                const enabled = isChatModelEnabled(storedById.get(model.id) ?? {});
+                                const enabled = rowToggles.checkedOf(
+                                  `${selected.id}:${model.id}`,
+                                  isChatModelEnabled(storedById.get(model.id) ?? {}),
+                                );
                                 return (
                                   <tr
                                     key={model.id}
@@ -967,7 +986,7 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                                         <Toggle
                                           label={`${model.name} ${t('settings.llm.col.enabled')}`}
                                           checked={enabled}
-                                          disabled={!selectedConfig?.hasKey || saving}
+                                          disabled={!selectedConfig?.hasKey}
                                           title={
                                             selectedConfig?.hasKey
                                               ? undefined

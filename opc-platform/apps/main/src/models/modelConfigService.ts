@@ -1,12 +1,15 @@
-import type {
-  CompactionSettings,
-  ModelDefaults,
-  ModelOption,
-  ModelRef,
-  ModelRole,
-  ProviderConfig,
-  ProviderDraft,
-  ProviderTestResult,
+import {
+  WORDLESS_BASE_URL,
+  WORDLESS_PROVIDER_ID,
+  WORDLESS_PROVIDER_NAME,
+  type CompactionSettings,
+  type ModelDefaults,
+  type ModelOption,
+  type ModelRef,
+  type ModelRole,
+  type ProviderConfig,
+  type ProviderDraft,
+  type ProviderTestResult,
 } from '@opc/shared/domain';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,6 +22,13 @@ import { matchBuiltinModel, type BuiltinModelEntry } from './pricingMatch';
 import { ModelRuntime, PROVIDER_PRESETS } from './runtime';
 import { defaultNetworkClient, type NetworkClient } from '../network/networkClient';
 import { discoverVideoModels } from './videoDiscovery';
+import {
+  WORDLESS_CATALOG_MODELS,
+  WORDLESS_PROVIDER_PRESET,
+  WORDLESS_RETIRED_STARTER_IDS,
+  WORDLESS_STARTER_REVISION,
+  buildWordlessStarterChatModels,
+} from './wordless';
 
 /** What a model-list refresh actually did, in words the UI can show. */
 export interface RefreshModelsResult {
@@ -50,6 +60,7 @@ const COMPACTION_KEY = 'compaction';
 const THINKING_KEY = 'default.thinking';
 /** Router 的思考档位单独一档；没配就跟随全局。 */
 const ROUTER_THINKING_KEY = 'default.router.thinking';
+const WORDLESS_STARTER_REVISION_KEY = 'wordless.starterRevision';
 
 /** pi 认的思考档位，`set*` 只接受这几个值。 */
 const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -98,22 +109,86 @@ export class ModelConfigService {
         this.repository.saveProvider({ ...preset, isCustom: false });
       }
     }
+
+    // Backfill & protect the built-in Wordless gateway on both fresh installs and upgraded DBs.
+    this.ensureBuiltinWordlessProvider();
   }
 
-  listProviders = (): ProviderConfig[] => this.repository.listProviders();
+  private ensureBuiltinWordlessProvider(): void {
+    const existing = this.repository.getProvider(WORDLESS_PROVIDER_ID);
+    const starterChats = buildWordlessStarterChatModels();
+    if (!existing) {
+      this.repository.saveProvider(WORDLESS_PROVIDER_PRESET);
+      this.repository.saveModels(WORDLESS_PROVIDER_ID, starterChats);
+      this.repository.setSetting(WORDLESS_STARTER_REVISION_KEY, WORDLESS_STARTER_REVISION);
+      return;
+    }
+    if (existing.isCustom || existing.scope !== 'llm' || !existing.baseUrl.trim()) {
+      this.repository.saveProvider({
+        id: WORDLESS_PROVIDER_ID,
+        name: existing.name.trim() || WORDLESS_PROVIDER_NAME,
+        baseUrl: existing.baseUrl.trim() || WORDLESS_BASE_URL,
+        api: existing.api || 'openai-completions',
+        isCustom: false,
+        scope: 'llm',
+      });
+    }
+    const revision = this.repository.getSetting(WORDLESS_STARTER_REVISION_KEY);
+    const shouldPruneRetired = revision !== WORDLESS_STARTER_REVISION;
+    const baseModels = shouldPruneRetired
+      ? existing.models.filter((model) => !WORDLESS_RETIRED_STARTER_IDS.has(model.id))
+      : existing.models;
+    const baseIds = new Set(baseModels.map((model) => model.id));
+    const missing = starterChats.filter((model) => !baseIds.has(model.id));
+    if (baseModels.length !== existing.models.length || missing.length > 0) {
+      this.repository.saveModels(WORDLESS_PROVIDER_ID, [...baseModels, ...missing]);
+    }
+    if (shouldPruneRetired) {
+      this.clearRetiredWordlessDefaults();
+      this.repository.setSetting(WORDLESS_STARTER_REVISION_KEY, WORDLESS_STARTER_REVISION);
+    }
+  }
+
+  private clearRetiredWordlessDefaults(): void {
+    for (const key of DEFAULT_KEYS) {
+      const ref = this.readRef(key);
+      if (ref?.providerId === WORDLESS_PROVIDER_ID && WORDLESS_RETIRED_STARTER_IDS.has(ref.modelId)) {
+        this.repository.setSetting(key, '');
+      }
+    }
+  }
+
+  listProviders = (): ProviderConfig[] =>
+    this.repository.listProviders().sort((a, b) => {
+      if (a.id === WORDLESS_PROVIDER_ID && b.id !== WORDLESS_PROVIDER_ID) return -1;
+      if (b.id === WORDLESS_PROVIDER_ID && a.id !== WORDLESS_PROVIDER_ID) return 1;
+      return 0;
+    });
 
   saveProvider = (draft: ProviderDraft): ProviderConfig[] => {
-    this.repository.saveProvider(draft);
+    const normalizedDraft: ProviderDraft =
+      draft.id === WORDLESS_PROVIDER_ID
+        ? {
+            ...draft,
+            name: draft.name.trim() || WORDLESS_PROVIDER_NAME,
+            baseUrl: draft.baseUrl.trim() || WORDLESS_BASE_URL,
+            api: draft.api || 'openai-completions',
+            isCustom: false,
+            scope: 'llm',
+          }
+        : draft;
+    this.repository.saveProvider(normalizedDraft);
     // The dialog can collect the key up-front, so creating a provider is one step.
-    const apiKey = draft.apiKey?.trim();
-    if (apiKey) this.repository.saveCredential(draft.id, encryptSecret(apiKey));
+    const apiKey = normalizedDraft.apiKey?.trim();
+    if (apiKey) this.repository.saveCredential(normalizedDraft.id, encryptSecret(apiKey));
     return this.listProviders();
   };
 
   /**
-   * Only providers this app created can be deleted. pi's built-in providers are
-   * part of the product (and carry OAuth/builtin pricing), so deleting one would
-   * leave a hole the UI cannot explain — they are refused, not hidden.
+   * Only providers this app created can be deleted. pi's built-in providers and
+   * the default Wordless gateway are part of the product (and carry OAuth/builtin
+   * pricing), so deleting one would leave a hole the UI cannot explain — they
+   * are refused, not hidden.
    *
    * Defaults pointing at the removed row are cleared in the same step: a
    * `default.decision` (or `default.llm`) left behind would make every call fail
@@ -122,7 +197,13 @@ export class ModelConfigService {
   removeProvider = (providerId: string): ProviderConfig[] => {
     const provider = this.repository.getProvider(providerId);
     if (!provider) throw new Error('未知 provider');
-    if (!provider.isCustom) throw new Error('pi 内置提供商不可删除（只能清空 API Key）');
+    if (provider.id === WORDLESS_PROVIDER_ID || !provider.isCustom) {
+      throw new Error(
+        provider.id === WORDLESS_PROVIDER_ID
+          ? '内置提供商不可删除：Wordless 为系统默认提供商（只能清空 API Key）'
+          : 'pi 内置提供商不可删除（只能清空 API Key）',
+      );
+    }
     this.repository.removeProvider(providerId);
     for (const key of DEFAULT_KEYS) {
       if (this.readRef(key)?.providerId === providerId) this.repository.setSetting(key, '');
@@ -251,43 +332,59 @@ export class ModelConfigService {
     // and must survive a refresh.
     const catalogue = await this.builtinCatalogue();
     const existing = new Map(config.models.map((model) => [model.id, model]));
+    const wordlessKnown =
+      providerId === WORDLESS_PROVIDER_ID
+        ? new Map(WORDLESS_CATALOG_MODELS.map((model) => [model.id, model]))
+        : null;
     const listedIds = new Set(listed.map((model) => model.id));
     const imported = listed.map((model) => {
       const previous = existing.get(model.id);
-        const builtin = matchBuiltinModel(catalogue, { providerId, modelId: model.id });
-        const hasPrice =
-          (previous?.inputUsdPerM ?? 0) > 0 || (previous?.outputUsdPerM ?? 0) > 0;
-        const builtinPrice =
-          !hasPrice &&
-          builtin &&
-          (builtin.inputUsdPerM > 0 || builtin.outputUsdPerM > 0)
-            ? {
-                inputUsdPerM: builtin.inputUsdPerM,
-                outputUsdPerM: builtin.outputUsdPerM,
-                cacheReadUsdPerM: builtin.cacheReadUsdPerM,
-                cacheWriteUsdPerM: builtin.cacheWriteUsdPerM,
-              }
-            : {};
-        if (previous) {
-          return {
-            ...previous,
-            id: model.id,
-            name: previous.name || model.name,
-            // Fill capabilities for rows stored before they were tracked; keep
-            // whatever the user/previous refresh already knew.
-            vision: previous.vision ?? builtin?.vision,
-            reasoning: previous.reasoning ?? builtin?.reasoning,
-            contextWindow: previous.contextWindow || builtin?.contextWindow,
-            ...builtinPrice,
-          };
-        }
+      const catalogEntry = wordlessKnown?.get(model.id);
+      const catalogCapability =
+        !previous &&
+        catalogEntry &&
+        (catalogEntry.type === 'image' || catalogEntry.type === 'classifier')
+          ? catalogEntry.type
+          : undefined;
+      const builtin = matchBuiltinModel(catalogue, {
+        providerId,
+        modelId: model.id,
+        capability: previous?.capability ?? catalogCapability ?? model.capability,
+      });
+      const hasPrice =
+        (previous?.inputUsdPerM ?? 0) > 0 || (previous?.outputUsdPerM ?? 0) > 0;
+      const builtinPrice =
+        !hasPrice &&
+        builtin &&
+        (builtin.inputUsdPerM > 0 || builtin.outputUsdPerM > 0)
+          ? {
+              inputUsdPerM: builtin.inputUsdPerM,
+              outputUsdPerM: builtin.outputUsdPerM,
+              cacheReadUsdPerM: builtin.cacheReadUsdPerM,
+              cacheWriteUsdPerM: builtin.cacheWriteUsdPerM,
+            }
+          : {};
+      if (previous) {
         return {
-          ...model,
-          vision: model.vision ?? builtin?.vision,
-          reasoning: model.reasoning ?? builtin?.reasoning,
-          contextWindow: model.contextWindow ?? builtin?.contextWindow,
+          ...previous,
+          id: model.id,
+          name: previous.name || model.name,
+          // Fill capabilities for rows stored before they were tracked; keep
+          // whatever the user/previous refresh already knew.
+          vision: previous.vision ?? builtin?.vision,
+          reasoning: previous.reasoning ?? builtin?.reasoning,
+          contextWindow: previous.contextWindow || builtin?.contextWindow,
           ...builtinPrice,
         };
+      }
+      return {
+        ...model,
+        ...(catalogCapability ? { capability: catalogCapability, api: catalogEntry?.api ?? model.api } : {}),
+        vision: model.vision ?? catalogEntry?.vision ?? builtin?.vision,
+        reasoning: model.reasoning ?? catalogEntry?.reasoning ?? builtin?.reasoning,
+        contextWindow: model.contextWindow ?? catalogEntry?.contextWindow ?? builtin?.contextWindow,
+        ...builtinPrice,
+      };
     });
     const kept = config.models.filter((model) => !listedIds.has(model.id));
     this.repository.saveModels(providerId, [...imported, ...kept]);
@@ -430,7 +527,7 @@ export class ModelConfigService {
     return (providerId: string, modelId: string) => {
       const explicit = configured.get(`${providerId}::${modelId}`);
       if (explicit) return explicit;
-      const builtin = matchBuiltinModel(catalogue, { providerId, modelId });
+      const builtin = matchBuiltinModel(catalogue, { providerId, modelId, capability: 'chat' });
       if (builtin && (builtin.inputUsdPerM > 0 || builtin.outputUsdPerM > 0)) {
         return {
           inputUsdPerM: builtin.inputUsdPerM,
@@ -458,7 +555,11 @@ export class ModelConfigService {
     let matched = 0;
 
     const models = provider.models.map((model) => {
-      const builtin = matchBuiltinModel(catalogue, { providerId, modelId: model.id });
+      const builtin = matchBuiltinModel(catalogue, {
+        providerId,
+        modelId: model.id,
+        capability: model.capability,
+      });
       if (!builtin) {
         unmatched.push(model.id);
         return model;
@@ -488,6 +589,7 @@ export class ModelConfigService {
   private builtinCatalogue = async (): Promise<BuiltinModelEntry[]> => {
     if (this.catalogue) return this.catalogue;
     const { builtinProviders } = await import('@earendil-works/pi-ai/providers/all');
+    const { getCatalog, roundCatalogPrice } = await import('./catalog');
     const entries: BuiltinModelEntry[] = [];
 
     for (const provider of builtinProviders()) {
@@ -508,22 +610,62 @@ export class ModelConfigService {
       for (const raw of models) {
         const model = raw as {
           id?: string;
-          cost?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number };
+          type?: string;
+          cost?: {
+            input?: number;
+            output?: number;
+            cacheRead?: number;
+            cacheWrite?: number;
+            imageOutput?: number;
+          };
           contextWindow?: number;
           input?: string[];
           reasoning?: boolean;
         };
         if (!model.id || !model.cost) continue;
+        const capability = typeof model.type === 'string' ? model.type : undefined;
+        const round = capability === 'image' ? roundCatalogPrice : (value: number) => value;
         entries.push({
           providerId: list.id,
           modelId: model.id,
-          inputUsdPerM: model.cost.input ?? 0,
-          outputUsdPerM: model.cost.output ?? 0,
-          cacheReadUsdPerM: model.cost.cacheRead ?? 0,
-          cacheWriteUsdPerM: model.cost.cacheWrite ?? 0,
+          capability,
+          inputUsdPerM: round(model.cost.input ?? 0),
+          outputUsdPerM: round(
+            capability === 'image'
+              ? (model.cost.imageOutput ?? model.cost.output ?? 0)
+              : (model.cost.output ?? 0),
+          ),
+          cacheReadUsdPerM: round(model.cost.cacheRead ?? 0),
+          cacheWriteUsdPerM: round(model.cost.cacheWrite ?? 0),
           contextWindow: model.contextWindow,
           vision: model.input?.includes('image') ?? false,
           reasoning: model.reasoning ?? false,
+        });
+      }
+    }
+
+    // Include first-party image models (OpenAI, Gemini, Volcengine Ark Seedream,
+    // Alibaba Bailian Qwen Image) and built-in Wordless models so "使用官方定价"
+    // populates them uniformly.
+    const seenKeys = new Set(entries.map((entry) => `${entry.providerId}::${entry.modelId}`));
+    for (const provider of await getCatalog()) {
+      for (const model of provider.models) {
+        if (!model.price) continue;
+        if (model.type !== 'image' && provider.id !== WORDLESS_PROVIDER_ID) continue;
+        const key = `${provider.id}::${model.id}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        entries.push({
+          providerId: provider.id,
+          modelId: model.id,
+          capability: model.type,
+          inputUsdPerM: model.price.input,
+          outputUsdPerM: model.price.output,
+          cacheReadUsdPerM: model.price.cacheRead,
+          cacheWriteUsdPerM: model.price.cacheWrite,
+          ...(model.contextWindow !== undefined ? { contextWindow: model.contextWindow } : {}),
+          ...(model.vision !== undefined ? { vision: model.vision } : {}),
+          ...(model.reasoning !== undefined ? { reasoning: model.reasoning } : {}),
         });
       }
     }

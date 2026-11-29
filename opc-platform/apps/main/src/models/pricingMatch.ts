@@ -14,6 +14,8 @@
 export interface BuiltinModelEntry {
   providerId: string;
   modelId: string;
+  /** Built-in capability (`chat`, `image`, ...) to disambiguate shared ids. */
+  capability?: string;
   /** USD per 1M tokens. */
   inputUsdPerM: number;
   outputUsdPerM: number;
@@ -44,7 +46,7 @@ export function normalizeModelId(id: string): string {
   return value;
 }
 
-export function matchBuiltinModel(
+function findEntryMatch(
   entries: readonly BuiltinModelEntry[],
   target: { providerId: string; modelId: string },
 ): BuiltinModelEntry | undefined {
@@ -59,4 +61,18 @@ export function matchBuiltinModel(
   const normalized = normalizeModelId(target.modelId);
   if (!normalized) return undefined;
   return entries.find((entry) => normalizeModelId(entry.modelId) === normalized);
+}
+
+export function matchBuiltinModel(
+  entries: readonly BuiltinModelEntry[],
+  target: { providerId: string; modelId: string; capability?: string },
+): BuiltinModelEntry | undefined {
+  if (target.capability) {
+    const scoped = entries.filter(
+      (entry) => !entry.capability || entry.capability === target.capability,
+    );
+    const match = findEntryMatch(scoped, target);
+    if (match) return match;
+  }
+  return findEntryMatch(entries, target);
 }

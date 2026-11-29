@@ -41,8 +41,42 @@ const PDFJS_MIME: Record<string, string> = {
 export interface DocProtocolOptions {
   /** Directory hosting bundled `pdf.worker.min.mjs`, `cmaps/`, `standard_fonts/`, `wasm/`. */
   pdfjsAssetsDir: string;
-  /** Resolves an active preview session id to its authorized local file path. */
-  resolveSessionFile: (sessionId: string) => { filePath: string; mimeType: string } | undefined;
+  /** Resolves an active preview session id (and optional HTML sub-asset path) to its authorized local file path. */
+  resolveSessionFile: (sessionId: string, subPath?: string) => { filePath: string; mimeType: string } | undefined;
+}
+
+const HTML_PREVIEW_CSP = [
+  'sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox',
+  "default-src 'none'",
+  "script-src 'unsafe-inline' 'unsafe-eval' https: data: blob: opc-doc:",
+  "style-src 'unsafe-inline' https: data: blob: opc-doc:",
+  "img-src https: data: blob: opc-doc:",
+  "font-src https: data: blob: opc-doc:",
+  "media-src https: data: blob: opc-doc:",
+  "connect-src https: data: blob: opc-doc:",
+  'worker-src blob: opc-doc:',
+  'frame-src https: data: blob: opc-doc:',
+].join('; ');
+
+/** Parses `opc-doc://asset/<sessionId>[/<subPath>]` safely without allowing NUL or malformed escapes. */
+export function resolveDocAssetTarget(rawPathname: string): { sessionId: string; subPath?: string } | null {
+  const trimmed = rawPathname.replace(/^\/+/, '');
+  if (!trimmed) return null;
+  const slashIdx = trimmed.indexOf('/');
+  const rawSessionId = slashIdx === -1 ? trimmed : trimmed.slice(0, slashIdx);
+  const rawSubPath = slashIdx === -1 ? '' : trimmed.slice(slashIdx + 1);
+  let sessionId: string;
+  let subPath: string | undefined;
+  try {
+    sessionId = decodeURIComponent(rawSessionId);
+    if (rawSubPath) subPath = decodeURIComponent(rawSubPath);
+  } catch {
+    return null;
+  }
+  if (!sessionId || sessionId.includes('\0') || (subPath && subPath.includes('\0'))) {
+    return null;
+  }
+  return subPath ? { sessionId, subPath } : { sessionId };
 }
 
 /** Must run before `app.whenReady()` so `fetch()`, `Range`, and workers work cleanly. */
@@ -127,8 +161,12 @@ function streamFileResponse(
   if (isPartial) {
     headers.set('Content-Range', `bytes ${start}-${end}/${stat.size}`);
   }
-  if (options.sandboxSvg && (mimeType === 'image/svg+xml' || mimeType.startsWith('text/html'))) {
-    headers.set('Content-Security-Policy', "sandbox; default-src 'none'");
+  if (options.sandboxSvg) {
+    if (mimeType === 'image/svg+xml') {
+      headers.set('Content-Security-Policy', "sandbox; default-src 'none'");
+    } else if (mimeType.startsWith('text/html')) {
+      headers.set('Content-Security-Policy', HTML_PREVIEW_CSP);
+    }
   }
 
   if (options.method === 'HEAD') {
@@ -173,11 +211,11 @@ export function handleDocProtocol(targetSession: Session, options: DocProtocolOp
       }
 
       if (url.hostname === 'asset') {
-        const sessionId = decodeURIComponent(url.pathname.slice(1));
-        if (!sessionId || sessionId.includes('/')) {
+        const target = resolveDocAssetTarget(url.pathname);
+        if (!target) {
           return new Response('forbidden', { status: 403, headers: DOC_CORS_HEADERS });
         }
-        const resolved = options.resolveSessionFile(sessionId);
+        const resolved = options.resolveSessionFile(target.sessionId, target.subPath);
         if (!resolved || !existsSync(resolved.filePath) || !statSync(resolved.filePath).isFile()) {
           return new Response('not found', { status: 404, headers: DOC_CORS_HEADERS });
         }

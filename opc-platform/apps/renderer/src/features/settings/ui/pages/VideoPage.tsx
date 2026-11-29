@@ -3,6 +3,7 @@ import { KeyRound, Link2, Loader2, Plus, Search, Trash2, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next';
 import { useModels } from '@/features/models/model/useModels';
 import { useCatalog } from '@/features/models/model/useCatalog';
+import { useModelToggle } from '@/features/settings/model/useModelToggle';
 import { providerMeta } from '@/shared/providers/catalog';
 import { ProviderMark } from '@/shared/ui/ProviderMark';
 import { ModelPicker } from '@/shared/ui/ModelPicker';
@@ -56,6 +57,7 @@ export function VideoPage() {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
+  const rowToggles = useModelToggle();
 
   const providersWithVideos = useMemo(
     () =>
@@ -168,51 +170,53 @@ export function VideoPage() {
   const setDefaultVideo = (entry: VideoProviderView, model: VideoModelView) =>
     models.setDefault('video', { providerId: entry.id, modelId: model.id });
 
-  const setModelEnabled = async (entry: VideoProviderView, model: VideoModelView, enabled: boolean) => {
+  const setModelEnabled = (entry: VideoProviderView, model: VideoModelView, enabled: boolean) => {
     if (!entry.hasKey) return;
-    setSaveError(null);
-    setSaving(true);
-    try {
-      await ensureProvider(entry);
-      const current = entry.config?.models ?? [];
-      const base = model.stored
-        ? current
-        : [
-            ...current,
-            toVideoModelOption(
-              model.catalog ?? {
-                id: model.id,
-                name: model.name,
-                type: 'video',
-                api: model.api ?? entry.api ?? VIDEO_PROTOCOLS[0],
-                usdPerSecond: model.usdPerSecond,
-              },
-              enabled,
-            ),
-          ];
-      const next = base.map((candidate) =>
-        candidate.id === model.id
-          ? {
-              ...candidate,
-              capability: 'video' as const,
-              videoEnabled: enabled,
-              ...(candidate.usdPerSecond === undefined && model.usdPerSecond !== undefined
-                ? { usdPerSecond: model.usdPerSecond }
-                : {}),
-            }
-          : candidate,
-      );
-      await models.setModels(entry.id, next);
+    return rowToggles.runToggle(`${entry.id}:${model.id}`, enabled, async () => {
+      const bridge = window.opc?.models;
+      setSaveError(null);
+      try {
+        await ensureProvider(entry);
+        const current =
+          (await bridge?.list())?.find((candidate) => candidate.id === entry.id)?.models ??
+          entry.config?.models ??
+          [];
+        const base = current.some((candidate) => candidate.id === model.id)
+          ? current
+          : [
+              ...current,
+              toVideoModelOption(
+                model.catalog ?? {
+                  id: model.id,
+                  name: model.name,
+                  type: 'video',
+                  api: model.api ?? entry.api ?? VIDEO_PROTOCOLS[0],
+                  usdPerSecond: model.usdPerSecond,
+                },
+                enabled,
+              ),
+            ];
+        const next = base.map((candidate) =>
+          candidate.id === model.id
+            ? {
+                ...candidate,
+                capability: 'video' as const,
+                videoEnabled: enabled,
+                ...(candidate.usdPerSecond === undefined && model.usdPerSecond !== undefined
+                  ? { usdPerSecond: model.usdPerSecond }
+                  : {}),
+              }
+            : candidate,
+        );
+        await models.setModels(entry.id, next);
 
-      const isDefault =
-        models.defaults.video?.providerId === entry.id && models.defaults.video.modelId === model.id;
-      if (!enabled && isDefault) await models.setDefault('video', null);
-      await models.reload();
-    } catch (error) {
-      setSaveError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setSaving(false);
-    }
+        const isDefault =
+          models.defaults.video?.providerId === entry.id && models.defaults.video.modelId === model.id;
+        if (!enabled && isDefault) await models.setDefault('video', null);
+      } catch (error) {
+        setSaveError(error instanceof Error ? error.message : String(error));
+      }
+    });
   };
 
   const rateOf = (model: VideoModelView): number =>
@@ -739,8 +743,11 @@ export function VideoPage() {
                                     <div className="flex items-center justify-center">
                                       <Toggle
                                         label={`${model.name} ${t('settings.video.enabled')}`}
-                                        checked={selected.hasKey && model.enabled}
-                                        disabled={!selected.hasKey || saving}
+                                        checked={
+                                          selected.hasKey &&
+                                          rowToggles.checkedOf(`${selected.id}:${model.id}`, model.enabled)
+                                        }
+                                        disabled={!selected.hasKey}
                                         title={
                                           selected.hasKey ? undefined : t('settings.video.enableNeedsKey')
                                         }

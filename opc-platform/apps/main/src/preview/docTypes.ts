@@ -10,9 +10,12 @@ export const DOC_PREVIEW_LIMITS: Record<Exclude<DocPreviewKind, 'unsupported'>, 
   docx: 25 * 1024 * 1024,
   spreadsheet: 50 * 1024 * 1024,
   pptx: 25 * 1024 * 1024,
+  html: 10 * 1024 * 1024,
   text: 5 * 1024 * 1024,
   image: 25 * 1024 * 1024,
 };
+
+const HTML_EXTENSIONS = new Set(['.html', '.htm']);
 
 const TEXT_EXTENSIONS = new Set([
   '.md',
@@ -24,8 +27,6 @@ const TEXT_EXTENSIONS = new Set([
   '.yaml',
   '.yml',
   '.xml',
-  '.html',
-  '.htm',
   '.css',
   '.scss',
   '.js',
@@ -74,9 +75,27 @@ const MIME_BY_EXT: Record<string, string> = {
   '.json': 'application/json; charset=utf-8',
   '.html': 'text/html; charset=utf-8',
   '.htm': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.cjs': 'text/javascript; charset=utf-8',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
   '.md': 'text/markdown; charset=utf-8',
   '.txt': 'text/plain; charset=utf-8',
 };
+
+/** Resolves a MIME type for workspace sub-assets loaded by an HTML preview session. */
+export function mimeTypeForPreviewAsset(fileName: string): string {
+  const ext = path.extname(fileName).toLowerCase();
+  return MIME_BY_EXT[ext] ?? (TEXT_EXTENSIONS.has(ext) ? 'text/plain; charset=utf-8' : 'application/octet-stream');
+}
 
 export interface DocClassification {
   kind: DocPreviewKind;
@@ -98,6 +117,7 @@ export function classifyDocPreview(fileName: string, bytes: number): DocClassifi
   else if (SPREADSHEET_EXTENSIONS.has(ext)) kind = 'spreadsheet';
   else if (ext === '.pptx') kind = 'pptx';
   else if (IMAGE_EXTENSIONS.has(ext)) kind = 'image';
+  else if (HTML_EXTENSIONS.has(ext)) kind = 'html';
   else if (TEXT_EXTENSIONS.has(ext)) kind = 'text';
 
   const mimeType =

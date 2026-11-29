@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { defineExtension, defineTool, hook, ToolTask } from '@earendil-works/pi-durable';
 import type { Extension, ToolExecutionApi, ToolRegistration } from '@earendil-works/pi-durable';
-import type { JsonValue } from '@earendil-works/chord';
+import type { JsonValue } from '@earendil-works/chord/json';
 import type { ToolResultMessage } from '@earendil-works/pi-ai';
 import { Type, type TSchema } from 'typebox';
 import { workspaceOf } from '../sandbox/workspaces';

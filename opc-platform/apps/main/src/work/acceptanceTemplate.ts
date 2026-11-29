@@ -174,18 +174,26 @@ import net from 'node:net';
 import path from 'node:path';
 
 const dir = process.cwd();
-const IMAGE = /\.(png|jpe?g|webp|gif)$/i;
+const IMAGE = /\.(png|jpe?g|webp|gif|svg)$/i;
 const files = fs.readdirSync(dir).filter((name) => IMAGE.test(name));
 
 if (files.length === 0) {
-  console.error('FAIL 工作区没有图片文件（png/jpg/webp/gif）');
+  console.error('FAIL 工作区没有图片文件（png/jpg/webp/gif/svg）');
   process.exit(1);
 }
 
 const target = files[0];
 const mime = (name) => {
   const ext = path.extname(name).toLowerCase();
-  return ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : ext === '.gif' ? 'image/gif' : 'image/jpeg';
+  return ext === '.png'
+    ? 'image/png'
+    : ext === '.webp'
+      ? 'image/webp'
+      : ext === '.gif'
+        ? 'image/gif'
+        : ext === '.svg'
+          ? 'image/svg+xml'
+          : 'image/jpeg';
 };
 
 const port = await new Promise((resolve, reject) => {

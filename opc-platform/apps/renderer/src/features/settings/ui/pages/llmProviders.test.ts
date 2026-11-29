@@ -177,4 +177,19 @@ describe('buildLlmProviders', () => {
 
     expect(entry).toMatchObject({ name: 'OpenAI', group: 'frontier', description: 'GPT family' });
   });
+
+  it('pins Wordless first before all other catalog providers', () => {
+    const wordless = catalogProvider({
+      id: 'wordless',
+      baseUrl: 'https://newapi.20250230.xyz/v1',
+    });
+    const entries = buildLlmProviders(
+      [catalogProvider({ id: 'anthropic' }), wordless, catalogProvider({ id: 'openai' })],
+      [],
+      (id) => (id === 'wordless' ? { name: 'Wordless', group: 'default' } : undefined),
+    );
+
+    expect(entries.map((entry) => entry.id)).toEqual(['wordless', 'anthropic', 'openai']);
+    expect(entries[0]).toMatchObject({ group: 'default', baseUrl: 'https://newapi.20250230.xyz/v1' });
+  });
 });

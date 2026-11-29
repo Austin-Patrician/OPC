@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { KeyRound, Link2, Loader2, Play, Plus, Search, Trash2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { DecisionAnswer, DecisionQuestion } from '@opc/shared/domain';
+import { WORDLESS_PROVIDER_ID, type DecisionAnswer, type DecisionQuestion } from '@opc/shared/domain';
 import { useModels } from '@/features/models/model/useModels';
 import { useCatalog } from '@/features/models/model/useCatalog';
+import { useModelToggle } from '@/features/settings/model/useModelToggle';
 import { providerMeta } from '@/shared/providers/catalog';
 import { ProviderMark } from '@/shared/ui/ProviderMark';
 import { ModelPicker } from '@/shared/ui/ModelPicker';
@@ -38,6 +39,14 @@ const EMPTY_MODEL_DRAFT = {
   api: DECISION_PROTOCOLS[0] as string,
 };
 
+function defaultDecisionProtocol(entry?: DecisionProviderView): string {
+  const candidate =
+    entry?.models.find((model) => model.api)?.api ??
+    entry?.catalogModels.find((model) => model.api)?.api ??
+    entry?.api;
+  return DECISION_PROTOCOLS.find((protocol) => protocol === candidate) ?? DECISION_PROTOCOLS[0];
+}
+
 type QuestionKind = 'bool' | 'choice' | 'score';
 
 /**
@@ -67,6 +76,7 @@ export function DecisionPage() {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
+  const rowToggles = useModelToggle();
 
   // Decision console: kept local so a failed run does not touch stored config.
   const [tryState, setTryState] = useState('');
@@ -143,13 +153,15 @@ export function DecisionPage() {
 
   useEffect(() => setBaseUrlDraft(selectedBaseUrl ?? ''), [activeProviderId, selectedBaseUrl]);
 
+  const defaultProtocol = defaultDecisionProtocol(selected);
+
   useEffect(() => {
     setCustomOpen(false);
-    setCustomModel(EMPTY_MODEL_DRAFT);
+    setCustomModel({ ...EMPTY_MODEL_DRAFT, api: defaultProtocol });
     setCustomError(null);
     setSaveError(null);
     setSavedNotice(false);
-  }, [activeProviderId]);
+  }, [activeProviderId, defaultProtocol]);
 
   useEffect(() => {
     if (!customOpen) return;
@@ -205,54 +217,56 @@ export function DecisionPage() {
    * flips `decisionEnabled`. Turning off the current default clears it so the
    * API never resolves to a model that cannot run.
    */
-  const setModelEnabled = async (
+  const setModelEnabled = (
     entry: DecisionProviderView,
     model: DecisionModelView,
     enabled: boolean,
   ) => {
     if (!entry.hasKey) return;
-    setSaveError(null);
-    setSaving(true);
-    try {
-      await ensureProvider(entry);
-      const current = entry.config?.models ?? [];
-      const previous = current.find((candidate) => candidate.id === model.id);
-      const next = enabled
-        ? [
-            ...current.filter((candidate) => candidate.id !== model.id),
-            {
-              ...(previous ??
-                toDecisionModelOption(
-                  model.catalog ?? {
-                    id: model.id,
-                    name: model.name,
-                    type: 'classifier',
-                    api: model.api ?? DECISION_PROTOCOLS[0],
-                  },
-                  false,
-                )),
-              id: model.id,
-              name: model.name,
-              capability: 'classifier' as const,
-              api: model.api ?? previous?.api,
-              decisionEnabled: true,
-            },
-          ]
-        : previous && previous.capability === 'classifier'
-          ? current.map((candidate) =>
-              candidate.id === model.id ? { ...candidate, decisionEnabled: false } : candidate,
-            )
-          : current;
-      await models.setModels(entry.id, next);
+    return rowToggles.runToggle(`${entry.id}:${model.id}`, enabled, async () => {
+      const bridge = window.opc?.models;
+      setSaveError(null);
+      try {
+        await ensureProvider(entry);
+        const current =
+          (await bridge?.list())?.find((candidate) => candidate.id === entry.id)?.models ??
+          entry.config?.models ??
+          [];
+        const previous = current.find((candidate) => candidate.id === model.id);
+        const next = enabled
+          ? [
+              ...current.filter((candidate) => candidate.id !== model.id),
+              {
+                ...(previous ??
+                  toDecisionModelOption(
+                    model.catalog ?? {
+                      id: model.id,
+                      name: model.name,
+                      type: 'classifier',
+                      api: model.api ?? DECISION_PROTOCOLS[0],
+                    },
+                    false,
+                  )),
+                id: model.id,
+                name: model.name,
+                capability: 'classifier' as const,
+                api: model.api ?? previous?.api,
+                decisionEnabled: true,
+              },
+            ]
+          : previous && previous.capability === 'classifier'
+            ? current.map((candidate) =>
+                candidate.id === model.id ? { ...candidate, decisionEnabled: false } : candidate,
+              )
+            : current;
+        await models.setModels(entry.id, next);
 
-      const isDefault = defaultRef?.providerId === entry.id && defaultRef.modelId === model.id;
-      if (!enabled && isDefault) await models.setDefault('decision', null);
-      await models.reload();
-    } catch (error) {
-      setSaveError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setSaving(false);
-    }
+        const isDefault = defaultRef?.providerId === entry.id && defaultRef.modelId === model.id;
+        if (!enabled && isDefault) await models.setDefault('decision', null);
+      } catch (error) {
+        setSaveError(error instanceof Error ? error.message : String(error));
+      }
+    });
   };
 
   const customRowFilled = Object.values(customModel).some((value) => String(value).trim() !== '');
@@ -262,7 +276,7 @@ export function DecisionPage() {
 
   const cancelCustomModel = () => {
     setCustomOpen(false);
-    setCustomModel(EMPTY_MODEL_DRAFT);
+    setCustomModel({ ...EMPTY_MODEL_DRAFT, api: defaultProtocol });
     setCustomError(null);
   };
 
@@ -270,7 +284,7 @@ export function DecisionPage() {
     setKeyDraft(savedKey);
     setBaseUrlDraft(selectedBaseUrl ?? '');
     setCustomOpen(false);
-    setCustomModel(EMPTY_MODEL_DRAFT);
+    setCustomModel({ ...EMPTY_MODEL_DRAFT, api: defaultProtocol });
     setCustomError(null);
     setSaveError(null);
     setSavedNotice(false);
@@ -299,7 +313,7 @@ export function DecisionPage() {
           name: selected.name,
           baseUrl: baseUrlDraft.trim() || selected.baseUrl,
           api: selectedConfig?.api ?? selected.api,
-          isCustom: selectedConfig?.isCustom ?? false,
+          isCustom: selected.id === WORDLESS_PROVIDER_ID ? false : (selectedConfig?.isCustom ?? false),
           icon: selectedConfig?.icon,
         });
       }
@@ -310,7 +324,7 @@ export function DecisionPage() {
           api: customModel.api,
           capability: 'classifier',
         });
-        setCustomModel(EMPTY_MODEL_DRAFT);
+        setCustomModel({ ...EMPTY_MODEL_DRAFT, api: defaultProtocol });
         setCustomOpen(false);
       }
       await models.reload();
@@ -329,7 +343,7 @@ export function DecisionPage() {
    * the same call, otherwise the next classify would resolve to a missing model.
    */
   const removeSelectedProvider = async () => {
-    if (!selected?.config?.isCustom) return;
+    if (!selected?.config?.isCustom || selected.id === WORDLESS_PROVIDER_ID) return;
     if (!window.confirm(t('settings.llm.removeConfirm', { name: selected.name }))) return;
     setSaveError(null);
     setSaving(true);
@@ -581,7 +595,7 @@ export function DecisionPage() {
                       >
                         {dirty ? t('settings.llm.unsaved') : savedNotice ? t('settings.llm.saved') : null}
                       </span>
-                      {selected.config?.isCustom ? (
+                      {selected.config?.isCustom && selected.id !== WORDLESS_PROVIDER_ID ? (
                         <button
                           type="button"
                           data-testid="remove-decision-provider"
@@ -738,8 +752,11 @@ export function DecisionPage() {
                                   <div className="flex items-center justify-center">
                                     <Toggle
                                       label={`${model.name} ${t('settings.decision.enabled')}`}
-                                      checked={selected.hasKey && model.enabled}
-                                      disabled={!selected.hasKey || saving}
+                                      checked={
+                                        selected.hasKey &&
+                                        rowToggles.checkedOf(`${selected.id}:${model.id}`, model.enabled)
+                                      }
+                                      disabled={!selected.hasKey}
                                       title={selected.hasKey ? undefined : t('settings.decision.enableNeedsKey')}
                                       onChange={(next) => void setModelEnabled(selected, model, next)}
                                     />

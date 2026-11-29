@@ -203,13 +203,7 @@ export class NotificationService {
     title?: string;
     body?: string;
   }): boolean => {
-    const target: NotificationActionEvent['target'] = input.threadId
-      ? {
-          kind: 'observatory',
-          threadId: input.threadId,
-          ...(input.taskId ? { taskId: input.taskId } : {}),
-        }
-      : { kind: 'chat' };
+    const target: NotificationActionEvent['target'] = { kind: 'chat' };
     return this.dispatch({
       category: 'error',
       dedupeKey: `error:${input.dedupeId}`,

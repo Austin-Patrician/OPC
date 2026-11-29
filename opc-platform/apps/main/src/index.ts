@@ -49,6 +49,8 @@ import { NotificationService } from './notifications/notificationService';
 import { FaviconService } from './system/faviconService';
 import { BuddyWindowService } from './buddy/buddyWindowService';
 import { handleDocProtocol, resolvePdfjsAssetsDir } from './preview/docProtocol';
+import { DOC_SCHEME } from './preview/docTypes';
+import { OCR_SCHEME } from './ocr/protocol';
 import { registerAppSchemes } from './protocols/registerSchemes';
 import { DocPreviewService } from './preview/docPreviewService';
 import type { SpreadsheetWorkerResponse } from './preview/spreadsheetWorker';
@@ -288,11 +290,15 @@ function ensureOcr(settings?: OcrSettingsStore): OcrService {
 function hardenSession() {
   if (isDev) return;
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    if (details.url.startsWith(`${DOC_SCHEME}://`) || details.url.startsWith(`${OCR_SCHEME}://`)) {
+      callback({ responseHeaders: details.responseHeaders });
+      return;
+    }
     callback({
       responseHeaders: {
         ...details.responseHeaders,
         'Content-Security-Policy': [
-          "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' opc-doc://pdfjs; worker-src 'self' opc-doc: blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: opc-media: opc-doc: opc-wallpaper:; media-src 'self' blob: opc-media: opc-wallpaper:; font-src 'self' data: blob: opc-doc:; connect-src 'self' opc-doc: opc-wallpaper:",
+          "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' opc-doc://pdfjs; worker-src 'self' opc-doc: blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: opc-media: opc-doc: opc-wallpaper:; media-src 'self' blob: opc-media: opc-wallpaper:; font-src 'self' data: blob: opc-doc:; frame-src 'self' opc-doc: blob:; connect-src 'self' opc-doc: opc-wallpaper:",
         ],
       },
     });
@@ -1525,7 +1531,7 @@ async function bootstrap(): Promise<void> {
       rendererDir: path.join(mainDir, '../renderer'),
       appPath: app.getAppPath(),
     }),
-    resolveSessionFile: (id) => docPreview.resolveProtocolFile(id),
+    resolveSessionFile: (id, subPath) => docPreview.resolveProtocolFile(id, subPath),
   });
   mainWindow = createMainWindow();
   buddyWindowService.attachMainWindow(mainWindow);

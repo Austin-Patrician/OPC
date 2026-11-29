@@ -41,6 +41,9 @@ describe('providerVisual', () => {
     expect(providerIconUrl('typesafe')).toBe('./provider-icons/typesafeai.svg');
     expect(providerIconUrl('meta')).toBe('./provider-icons/meta-color.svg');
     expect(providerIconUrl('baseten')).toBe('./provider-icons/baseten.svg');
+    expect(providerIconUrl('volcengine-ark')).toBe('./provider-icons/volcengine-color.svg');
+    expect(providerIconUrl('bailian')).toBe('./provider-icons/bailian-color.svg');
+    expect(providerIconUrl('dashscope')).toBe('./provider-icons/bailian-color.svg');
   });
 
   it('carries a brand colour and initials for the fallback', () => {
@@ -68,5 +71,9 @@ describe('providerVisual', () => {
     // `typesafe` is a key; a more specific id must resolve through the alias, not
     // through whichever prefix happened to be declared first.
     expect(providerVisual('typesafe-ai')).toEqual(providerVisual('typesafe'));
+  });
+
+  it('gives Wordless its brand color and initials', () => {
+    expect(providerVisual('wordless')).toMatchObject({ color: '#18181B', initials: 'WL' });
   });
 });

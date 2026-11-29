@@ -1,5 +1,10 @@
 import type { ModelOption, ProviderConfig, ProviderTestResult } from '@opc/shared/domain';
-import { isChatModelEnabled } from '@opc/shared/domain';
+import {
+  WORDLESS_BASE_URL,
+  WORDLESS_PROVIDER_ID,
+  WORDLESS_PROVIDER_NAME,
+  isChatModelEnabled,
+} from '@opc/shared/domain';
 import type { createProvider, Models } from '@earendil-works/pi-ai/models';
 
 /** Provider stream implementation (pi's `ProviderStreams`). */
@@ -11,6 +16,7 @@ import type { FileCredentialStore } from './credentialStore';
 import { defaultNetworkClient, type NetworkClient } from '../network/networkClient';
 import { withNetworkFetch } from '../network/modelNetwork';
 import { normalizeModelId } from './pricingMatch';
+import { resolveProviderBaseUrl } from './wordless';
 
 interface ProviderPreset {
   id: string;
@@ -83,6 +89,7 @@ function hasPositiveBuiltinCost(cost?: BuiltinCostLike): boolean {
  * OpenAI-compatible, so they share one code path instead of one integration each.
  */
 export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
+  { id: WORDLESS_PROVIDER_ID, name: WORDLESS_PROVIDER_NAME, baseUrl: WORDLESS_BASE_URL, api: 'openai-completions' },
   { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', api: 'openai-completions' },
   { id: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', api: 'openai-completions' },
   { id: 'moonshotai', name: 'Moonshot（Kimi）', baseUrl: 'https://api.moonshot.cn/v1', api: 'openai-completions' },
@@ -153,7 +160,8 @@ export class ModelRuntime {
       return { ok: false, message: '未配置 API Key' };
     }
 
-    if (config.api !== 'openai-completions' || !config.baseUrl) {
+    const testBaseUrl = resolveProviderBaseUrl(config.id, config.baseUrl, config.api);
+    if (config.api !== 'openai-completions' || !testBaseUrl) {
       return {
         ok: true,
         message: 'API Key 已保存（该接口不支持列举模型，未做网络探测）',
@@ -163,7 +171,7 @@ export class ModelRuntime {
 
     try {
       const response = await this.network.fetch(
-        `${config.baseUrl.replace(/\/$/, '')}/models`,
+        `${testBaseUrl}/models`,
         { headers: { authorization: `Bearer ${apiKey}` } },
         { purpose: 'model', providerId: config.id, timeoutMs: 15_000 },
       );
@@ -238,7 +246,7 @@ export class ModelRuntime {
     }
     if (Object.keys(api).length === 0 && Object.keys(classifiers).length === 0) return undefined;
 
-    const baseUrl = config.baseUrl.replace(/\/$/, '');
+    const baseUrl = resolveProviderBaseUrl(config.id, config.baseUrl, config.api);
     // Built-in definitions carry `input`/`reasoning` even for models the user
     // configured before those flags existed. Use them as a read-time fallback so
     // vision works without forcing a re-import.
@@ -251,6 +259,8 @@ export class ModelRuntime {
       // runtime cannot resolve it and the provider's list stays curated.
       .filter((model) => model.capability === 'chat' && isChatModelEnabled(model))
       .map((model) => {
+        const modelApi = model.api ?? config.api;
+        const modelBaseUrl = resolveProviderBaseUrl(config.id, config.baseUrl, modelApi);
         const builtin = findBuiltinLike(builtinModels, model.id);
         const known = globalCapabilities?.get(normalizeModelId(model.id));
         const vision = model.vision ?? builtin?.input?.includes('image') ?? known?.vision ?? false;
@@ -302,9 +312,9 @@ export class ModelRuntime {
         return {
           id: model.id,
           name: model.name,
-          api: model.api ?? config.api,
+          api: modelApi,
           provider: config.id,
-          baseUrl,
+          baseUrl: modelBaseUrl,
           input: (vision ? ['text', 'image'] : ['text']) as ('text' | 'image')[],
           // pi's ModelCost: USD per 1M tokens, cache rates included, plus optional
           // context-bucket tiers (`inputTokensAbove`).
@@ -328,6 +338,7 @@ export class ModelRuntime {
     const decisionModels = config.models
       .filter((model) => model.capability === 'classifier' && model.decisionEnabled === true)
       .map((model) => {
+        const modelApi = model.api ?? config.api;
         const rate = {
           input: model.inputUsdPerM ?? 0,
           output: model.outputUsdPerM ?? 0,
@@ -338,9 +349,9 @@ export class ModelRuntime {
           type: 'classifier' as const,
           id: model.id,
           name: model.name,
-          api: model.api ?? config.api,
+          api: modelApi,
           provider: config.id,
-          baseUrl,
+          baseUrl: resolveProviderBaseUrl(config.id, config.baseUrl, modelApi),
           input: (model.vision ? ['text', 'image'] : ['text']) as ('text' | 'image')[],
           cost: rate,
           contextWindow: model.contextWindow ?? 64_000,

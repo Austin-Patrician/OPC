@@ -703,7 +703,7 @@
       "addModelPlaceholder": "model id, e.g. vendor/model-1",
       "modelIdRequired": "Model ID is required",
       "descAll": "pi ships {{providers}} providers and ~{{models}} models; all of them are reachable here, with prices taken from pi's catalog and editable in place.",
-      "providersDescAll": "{{count}} providers, grouped as official / subscription / cloud / gateway / China / other.",
+      "providersDescAll": "{{count}} providers, grouped as default / official / subscription / cloud / gateway / China / other.",
       "counts": "{{chat}} chat · {{image}} image · {{classifier}} classifier",
       "tableTitle": "Models & pricing",
       "col": {
@@ -772,14 +772,12 @@
       "providersTitle": "Image providers",
       "providersDesc": "Providers that expose image models.",
       "builtin": "built-in",
-      "configHint": "Built-in models are enabled together with the provider config; save, then pick a default. The API key stays in the main process and is encrypted.",
       "keyPlaceholder": "Paste API key",
       "saving": "Saving…",
       "protocols": "Protocols: {{list}}",
       "protocol": "Protocol",
-      "protocolHint": "openai-images posts to /images/generations; openrouter-images uses OpenRouter chat completions (modalities=image); google-images uses Gemini generateContent.",
       "defaultTitle": "Default image model",
-      "unmatchedPricing": "{{count}} models have no official price in pi's catalog; their values were kept.",
+      "unmatchedPricing": "{{count}} models have no official catalog price; their values were kept.",
       "currentBaseUrl": "In effect now: {{url}}",
       "enabled": "Enabled",
       "enableNeedsKey": "Add an API key before enabling models",
@@ -848,7 +846,7 @@
       "noDefault": "No default decision model",
       "noneEnabled": "No decision model enabled yet",
       "providersTitle": "Decision providers",
-      "providersDesc": "Providers that expose classifier models — TypeSafe direct, the OpenRouter relay, or a custom gateway.",
+      "providersDesc": "Providers that expose classifier models — Wordless gateway, TypeSafe direct, OpenRouter relay, or a custom gateway.",
       "search": "Search models or vendors",
       "emptyProvider": "No decision models available yet — add one below, or check that the built-in catalog loaded.",
       "models": "decision models",
@@ -859,7 +857,7 @@
       "enableNeedsKey": "Add an API key before enabling models",
       "addModel": "Add decision model",
       "addModelPlaceholder": "model id, e.g. jev-latest",
-      "keyPlaceholder": "Paste a TypeSafe / OpenRouter API key",
+      "keyPlaceholder": "Paste a Wordless / TypeSafe / OpenRouter API key",
       "currentBaseUrl": "In effect now: {{url}}",
       "configHint": "Direct: https://api.typesafe.ai/v1 with model jev-latest. OpenRouter relay: https://openrouter.ai/api/v1 with typesafe/jev-1.14. The API key stays in the main process and is encrypted.",
       "pricingHint": "Jev bills input tokens only; output is free (~$0.042 per million tokens). There is no output text, so no output price column is shown.",
@@ -904,14 +902,16 @@
     "fontHint": "Uses fonts already installed; no network fetch.",
     "pricing": {
       "title": "Pricing",
-      "hint": "USD per 1M tokens, cache priced separately. \"Use pi prices\" fills the full cost incl. context tiers.",
-      "useOfficial": "Use pi prices",
+      "hint": "USD per 1M tokens, cache priced separately. \"Use official prices\" fills the full cost incl. context tiers.",
+      "useOfficial": "Use official prices",
       "editHint": "Edit rates (USD / 1M tokens)",
       "input": "input",
       "output": "output",
       "cacheRead": "cache read",
       "cacheWrite": "cache write",
-      "applied": "Matched {{matched}} models against pi's official pricing; {{unmatched}} had no match (left unknown, never invented)"
+      "applied": "Matched {{matched}} models against official pricing; {{unmatched}} had no match (left unknown, never invented)",
+      "appliedAll": "Applied official prices to {{matched}} models",
+      "noneToApply": "No models to update"
     },
     "auth": {
       "title": "Sign-in & credentials",
@@ -2635,107 +2635,6 @@
       }
     }
   },
-  "observatory": {
-    "title": "Execution Observatory",
-    "toggleHint": "Toggle Execution Observatory (Ctrl+Shift+I)",
-    "closeHint": "Close Execution Observatory (Esc)",
-    "refresh": "Refresh",
-    "toggleDetail": "Toggle detail",
-    "tabs": {
-      "workers": "Workers",
-      "router": "Router"
-    },
-    "filter": {
-      "all": "All",
-      "active": "Active",
-      "blocked": "Blocked"
-    },
-    "threadPicker": {
-      "blockedGroup": "Blocked",
-      "activeGroup": "Running",
-      "recentGroup": "Recent"
-    },
-    "unassigned": "Unassigned worker",
-    "noThreads": "No work threads yet",
-    "selectThreadHint": "Select a work thread to inspect worker internals",
-    "openWorkspace": "Open workspace folder",
-    "workspace": "Workspace",
-    "abort": "Abort",
-    "kpi": {
-      "status": "Status",
-      "elapsed": "Elapsed",
-      "cost": "Tokens & Cost"
-    },
-    "subtabs": {
-      "trace": "Trace",
-      "contract": "Contract",
-      "artifacts": "Artifacts"
-    },
-    "trace": {
-      "keyOnly": "Key only",
-      "allSteps": "All",
-      "burstLabel": "Read & explore · {{count}} steps",
-      "turnSettlement": "Turn settled",
-      "noToolCallsInRound": "No tool calls recorded in this round (model may have hit output/thinking limit or replied in text)",
-      "roundsLabel": "Rounds",
-      "roundTooltipTitle": "Round {{index}}",
-      "roundTooltipSteps": "{{count}} steps",
-      "turnMode": {
-        "initial": "Initial",
-        "append": "Append",
-        "pivot": "Pivot",
-        "rework": "Rework"
-      }
-    },
-    "prunedSteps": "{{count}} steps pruned",
-    "workerLiveRunning": "Worker is active — live steps stream here automatically…",
-    "noTrace": "No action trace recorded",
-    "noTaskYet": "No execution task dispatched on this thread yet",
-    "previewArtifact": "Preview",
-    "revealArtifact": "Reveal",
-    "noArtifacts": "No artifacts generated yet",
-    "intermediateArtifacts": "Intermediate files ({{count}})",
-    "blocker": {
-      "approvalTitle": "Waiting for approval",
-      "allowInTask": "Allow (in this task)",
-      "deny": "Deny",
-      "questionTitle": "Worker needs clarification",
-      "questionPlaceholder": "Reply directly to unblock worker…",
-      "waitingChildren": "Waiting for {{count}} child task(s)",
-      "errorTitle": "Task failed or rejected"
-    },
-    "contract": {
-      "objective": "Objective",
-      "deliverable": "Deliverable",
-      "workerAnswer": "Worker final response",
-      "attachments": "Input attachments (inputs/)",
-      "steps": "Milestone steps",
-      "systemSteps": "System log steps ({{count}})",
-      "acceptance": "Acceptance check"
-    },
-    "router": {
-      "phase": {
-        "idle": "Idle",
-        "thinking": "Thinking",
-        "tool": "Calling tool",
-        "compacting": "Compacting context",
-        "error": "Error"
-      },
-      "kind": {
-        "event_batch": "Event batch",
-        "tool": "Tool call",
-        "turn": "Turn end",
-        "lifecycle": "Lifecycle"
-      },
-      "contextWindow": "Router context window",
-      "contextCounts": "{{entries}} entries · {{pruned}} pruned",
-      "compact": "Compact",
-      "timelineTitle": "Router Internal Decision Timeline",
-      "turnToolsCount": "{{count}} steps",
-      "noTrace": "No Router internal trace entries recorded in this session yet",
-      "inspectWorker": "Inspect Worker"
-    }
-  },
   "docPreview": {
     "loading": "Preparing preview…",
     "loadingEngine": "Loading preview engine…",
@@ -2760,9 +2659,11 @@
     "loadingMoreRows": "Streaming more rows…",
     "renderedView": "Rendered",
     "sourceView": "Source",
+    "refreshPreview": "Refresh",
+    "htmlSandboxBadge": "HTML Sandbox",
     "tooLargeTitle": "File exceeds in-app preview memory threshold",
     "tooLargeDesc": "This file is {{size}}. To keep workspace memory low, please open it with your system default app.",
     "unsupportedTitle": "In-app preview is not supported for this format",
-    "unsupportedDesc": "In-app preview supports modern Office documents (docx / xlsx / xlsm / csv / pptx), PDF, text, and images. Legacy binary formats (doc / xls / ppt) can be opened with your system app."
+    "unsupportedDesc": "In-app preview supports modern Office documents (docx / xlsx / xlsm / csv / pptx), PDF, HTML, text, and images. Legacy binary formats (doc / xls / ppt) can be opened with your system app."
   }
 }

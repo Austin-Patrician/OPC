@@ -86,6 +86,79 @@ function getMediaCacheKey(block: ChatContentBlock): string | null {
     : `${block.type}:artifact:${block.source.taskId}:${block.source.relPath}`;
 }
 
+function useRegisteredMediaUrl(input: {
+  cacheKey: string | null;
+  kind?: 'image' | 'video' | 'audio';
+  url?: string;
+  taskId?: string;
+  relPath?: string;
+  fallbackError: string;
+}) {
+  const { cacheKey, kind, url, taskId, relPath, fallbackError } = input;
+  const [src, setSrc] = useState<string | null>(() => (cacheKey ? (mediaUrlCache.get(cacheKey) ?? null) : null));
+  const [error, setError] = useState<string | null>(null);
+  const [retryState, setRetryState] = useState<{ key: string | null; count: number }>({ key: null, count: 0 });
+  const retriedCount = retryState.key === cacheKey ? retryState.count : 0;
+
+  useEffect(() => {
+    if (!cacheKey || !kind || (!url && !(taskId && relPath))) {
+      setSrc(null);
+      setError(cacheKey ? fallbackError : null);
+      return undefined;
+    }
+    if (retriedCount === 0) {
+      const cached = mediaUrlCache.get(cacheKey);
+      if (cached) {
+        setSrc(cached);
+        setError(null);
+        return undefined;
+      }
+    }
+    setSrc(null);
+    setError(null);
+    let active = true;
+    const bridge = window.opc?.chatMedia;
+    if (!bridge) {
+      setError(fallbackError);
+      return undefined;
+    }
+    const payload = url ? { kind, url } : { kind, taskId: taskId!, relPath: relPath! };
+    void bridge
+      .register(payload)
+      .then((result) => {
+        if (!active) return;
+        if (result.ok && result.url) {
+          mediaUrlCache.set(cacheKey, result.url);
+          setSrc(result.url);
+          setError(null);
+        } else {
+          setError(result.error || fallbackError);
+        }
+      })
+      .catch(() => {
+        if (active) setError(fallbackError);
+      });
+    return () => {
+      active = false;
+    };
+  }, [cacheKey, kind, url, taskId, relPath, retriedCount, fallbackError]);
+
+  const handleMediaError = () => {
+    if (!cacheKey) return;
+    mediaUrlCache.delete(cacheKey);
+    if (retriedCount < 1) {
+      setSrc(null);
+      setError(null);
+      setRetryState({ key: cacheKey, count: retriedCount + 1 });
+      return;
+    }
+    setSrc(null);
+    setError(fallbackError);
+  };
+
+  return { src, error, handleMediaError };
+}
+
 export const AssistantContent = memo(function AssistantContent({
   blocks,
   streaming = false,
@@ -128,8 +201,15 @@ const ContentBlock = memo(function ContentBlock({
   onActionCardResolved?: (reportId: string) => void;
 }) {
   const mediaCacheKey = getMediaCacheKey(block);
-  const [src, setSrc] = useState<string | null>(() => mediaCacheKey ? (mediaUrlCache.get(mediaCacheKey) ?? null) : null);
-  const [error, setError] = useState(false);
+  const mediaKind = block.type === 'image' || block.type === 'video' || block.type === 'audio' ? block.type : undefined;
+  const mediaSource = mediaKind ? (block as Extract<ChatContentBlock, { type: 'image' | 'video' | 'audio' }>).source : undefined;
+  const { src, error, handleMediaError } = useRegisteredMediaUrl({
+    cacheKey: mediaCacheKey,
+    kind: mediaKind,
+    ...(mediaSource?.type === 'url' ? { url: mediaSource.url } : {}),
+    ...(mediaSource?.type === 'artifact' ? { taskId: mediaSource.taskId, relPath: mediaSource.relPath } : {}),
+    fallbackError: '媒体加载失败',
+  });
   const [zoom, setZoom] = useState(false);
   const [approvalState, setApprovalState] = useState<'pending' | 'allowed' | 'denied'>(
     block.type === 'approval' ? block.state : 'pending',
@@ -144,35 +224,6 @@ const ContentBlock = memo(function ContentBlock({
     // gets a new reportId/key and therefore a fresh component state.
     if (approvalBlockState && approvalBlockState !== 'pending') setApprovalState(approvalBlockState);
   }, [approvalBlockState]);
-  useEffect(() => {
-    if (block.type === 'markdown' || block.type === 'file' || block.type === 'approval' || block.type === 'workflow') return;
-    if (mediaCacheKey) {
-      const cached = mediaUrlCache.get(mediaCacheKey);
-      if (cached) {
-        setSrc(cached);
-        setError(false);
-        return;
-      }
-    }
-    setSrc(null);
-    setError(false);
-    let active = true;
-    const bridge = window.opc;
-    if (!bridge) { setError(true); return; }
-    const request = block.source.type === 'url'
-      ? bridge.chatMedia.register({ kind: block.type, url: block.source.url })
-      : bridge.chatMedia.register({ kind: block.type, taskId: block.source.taskId, relPath: block.source.relPath });
-    request.then((result) => {
-      if (!active) return;
-      if (result.ok && result.url) {
-        if (mediaCacheKey) mediaUrlCache.set(mediaCacheKey, result.url);
-        setSrc(result.url);
-      } else {
-        setError(true);
-      }
-    }).catch(() => { if (active) setError(true); });
-    return () => { active = false; };
-  }, [block, mediaCacheKey]);
   if (block.type === 'approval') {
     const isBrowserTakeover = block.browser?.action === 'takeover';
     const isDesktopTakeover = block.desktop?.action === 'takeover';
@@ -307,15 +358,16 @@ const ContentBlock = memo(function ContentBlock({
                 imageAspectCache.set(mediaCacheKey, naturalWidth / naturalHeight);
               }
             }}
+            onError={handleMediaError}
             className="max-h-[28rem] max-w-full rounded-lg object-contain"
           />
         </button>
-        {zoom && <div className="fixed inset-0 z-[100] flex cursor-zoom-out items-center justify-center bg-black/85 p-8" onClick={() => setZoom(false)}><img src={src} alt={block.alt ?? ''} className="max-h-full max-w-full object-contain" /></div>}
+        {zoom && <div className="fixed inset-0 z-[100] flex cursor-zoom-out items-center justify-center bg-black/85 p-8" onClick={() => setZoom(false)}><img src={src} alt={block.alt ?? ''} onError={handleMediaError} className="max-h-full max-w-full object-contain" /></div>}
       </>
     );
   }
-  if (block.type === 'video') return <video controls preload="metadata" className="max-h-[28rem] max-w-full rounded-lg" src={src}>{block.title}</video>;
-  return <audio controls preload="none" className="max-w-full" src={src}>{block.title}</audio>;
+  if (block.type === 'video') return <video controls preload="metadata" onError={handleMediaError} className="max-h-[28rem] max-w-full rounded-lg" src={src}>{block.title}</video>;
+  return <audio controls preload="none" onError={handleMediaError} className="max-w-full" src={src}>{block.title}</audio>;
 });
 
 type ApprovalBlock = Extract<ChatContentBlock, { type: 'approval' }>;
@@ -344,64 +396,34 @@ const TakeoverCard = memo(function TakeoverCard({
 }) {
   const isDesktop = mode === 'desktop';
   const [takeoverNote, setTakeoverNote] = useState('');
-  const [previewArtifact, setPreviewArtifact] = useState<{ taskId: string; relPath: string } | null>(
-    (isDesktop ? block.desktop?.screenshot : block.browser?.screenshot) ?? null,
-  );
+  const initialScreenshot = (isDesktop ? block.desktop?.screenshot : block.browser?.screenshot) ?? null;
+  const initialTaskId = initialScreenshot?.taskId;
+  const initialRelPath = initialScreenshot?.relPath;
+  const [previewArtifact, setPreviewArtifact] = useState<{ taskId: string; relPath: string } | null>(initialScreenshot);
   const [currentTarget, setCurrentTarget] = useState<string | undefined>(
     isDesktop ? block.desktop?.appId : block.browser?.url,
   );
+  const [captureError, setCaptureError] = useState<string | null>(null);
   const cacheKey = previewArtifact
     ? `image:artifact:${previewArtifact.taskId}:${previewArtifact.relPath}`
     : null;
-  const [previewSrc, setPreviewSrc] = useState<string | null>(() =>
-    cacheKey ? (mediaUrlCache.get(cacheKey) ?? null) : null,
-  );
-  const [previewError, setPreviewError] = useState<string | null>(null);
+  const { src: previewSrc, error: mediaPreviewError, handleMediaError: handlePreviewImageError } = useRegisteredMediaUrl({
+    cacheKey,
+    kind: previewArtifact ? 'image' : undefined,
+    ...(previewArtifact ? { taskId: previewArtifact.taskId, relPath: previewArtifact.relPath } : {}),
+    fallbackError: '画面截图加载失败，可点击刷新重试',
+  });
+  const previewError = captureError ?? mediaPreviewError;
   const [refreshing, setRefreshing] = useState(false);
   const [zoomOpen, setZoomOpen] = useState(false);
   const zoomDialogRef = useRef<HTMLDialogElement>(null);
   const dialogTitleId = useId();
 
   useEffect(() => {
-    if (!previewArtifact) {
-      setPreviewSrc(null);
-      return undefined;
+    if (initialTaskId && initialRelPath) {
+      setPreviewArtifact({ taskId: initialTaskId, relPath: initialRelPath });
     }
-    if (cacheKey) {
-      const cached = mediaUrlCache.get(cacheKey);
-      if (cached) {
-        setPreviewSrc(cached);
-        setPreviewError(null);
-        return undefined;
-      }
-    }
-    setPreviewSrc(null);
-    setPreviewError(null);
-    let active = true;
-    const bridge = window.opc?.chatMedia;
-    if (!bridge) {
-      setPreviewError('当前环境暂不支持图片预览');
-      return undefined;
-    }
-    void bridge
-      .register({ kind: 'image', taskId: previewArtifact.taskId, relPath: previewArtifact.relPath })
-      .then((result) => {
-        if (!active) return;
-        if (result.ok && result.url) {
-          if (cacheKey) mediaUrlCache.set(cacheKey, result.url);
-          setPreviewSrc(result.url);
-          setPreviewError(null);
-        } else {
-          setPreviewError(result.error || '画面截图加载失败，可点击刷新重试');
-        }
-      })
-      .catch(() => {
-        if (active) setPreviewError('画面截图加载失败，可点击刷新重试');
-      });
-    return () => {
-      active = false;
-    };
-  }, [cacheKey, previewArtifact]);
+  }, [initialTaskId, initialRelPath]);
 
   useEffect(() => {
     const dialog = zoomDialogRef.current;
@@ -416,14 +438,14 @@ const TakeoverCard = memo(function TakeoverCard({
   const refreshPreview = async () => {
     if (refreshing || approvalSubmitting) return;
     setRefreshing(true);
-    setPreviewError(null);
+    setCaptureError(null);
     try {
       if (isDesktop) {
         const desktopBridge = window.opc?.desktop;
         if (!desktopBridge) return;
         const res = await desktopBridge.capturePreview(block.taskId, block.desktop?.appId);
         if (!res.ok || !res.relPath) {
-          setPreviewError(res.error || '未能截取到当前桌面画面');
+          setCaptureError(res.error || '未能截取到当前桌面画面');
           return;
         }
         setPreviewArtifact({ taskId: res.taskId ?? block.taskId, relPath: res.relPath });
@@ -433,14 +455,14 @@ const TakeoverCard = memo(function TakeoverCard({
         if (!browserBridge) return;
         const res = await browserBridge.capturePreview(block.taskId, block.browser?.screenshotSelector);
         if (!res.ok || !res.relPath) {
-          setPreviewError(res.error || '未能截取到当前浏览器画面');
+          setCaptureError(res.error || '未能截取到当前浏览器画面');
           return;
         }
         setPreviewArtifact({ taskId: res.taskId ?? block.taskId, relPath: res.relPath });
         if (res.url) setCurrentTarget(res.url);
       }
     } catch (caught) {
-      setPreviewError(caught instanceof Error ? caught.message : String(caught));
+      setCaptureError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setRefreshing(false);
     }
@@ -510,6 +532,7 @@ const TakeoverCard = memo(function TakeoverCard({
                     <img
                       src={previewSrc}
                       alt={isDesktop ? '当前桌面应用预览' : '当前浏览器页面预览（支持扫码）'}
+                      onError={handlePreviewImageError}
                       className="max-h-[18rem] w-auto max-w-full rounded-md object-contain"
                     />
                   </button>
@@ -640,6 +663,7 @@ const TakeoverCard = memo(function TakeoverCard({
             <img
               src={previewSrc}
               alt={isDesktop ? '当前桌面应用大图预览' : '当前浏览器页面大图预览'}
+              onError={handlePreviewImageError}
               className="max-h-[78vh] w-auto max-w-full object-contain"
             />
           ) : null}
@@ -894,53 +918,24 @@ const Markdown = memo(function Markdown({ text, streaming = false }: { text: str
  * the renderer never become an accidental second network client.
  */
 const MarkdownImage = memo(function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
-  const cacheKey = src ? `md-image:${src}` : null;
-  const [proxied, setProxied] = useState<string | null>(() => cacheKey ? (mediaUrlCache.get(cacheKey) ?? null) : null);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    setFailed(false);
-    if (!src || !cacheKey) {
-      setProxied(null);
-      setFailed(true);
-      return;
-    }
-    const cached = mediaUrlCache.get(cacheKey);
-    if (cached) {
-      setProxied(cached);
-      return;
-    }
-    setProxied(null);
-    let parsed: URL;
+  let parsedHttpsUrl: string | undefined;
+  if (src) {
     try {
-      parsed = new URL(src);
+      const parsed = new URL(src);
+      if (parsed.protocol === 'https:') parsedHttpsUrl = parsed.href;
     } catch {
-      setFailed(true);
-      return;
+      // Invalid URLs fall back cleanly below.
     }
-    if (parsed.protocol !== 'https:') {
-      setFailed(true);
-      return;
-    }
-    if (!window.opc) {
-      setFailed(true);
-      return;
-    }
-    let active = true;
-    window.opc.chatMedia.register({ kind: 'image', url: parsed.href })
-      .then((result) => {
-        if (!active) return;
-        if (result.ok && result.url) {
-          mediaUrlCache.set(cacheKey, result.url);
-          setProxied(result.url);
-        } else {
-          setFailed(true);
-        }
-      })
-      .catch(() => { if (active) setFailed(true); });
-    return () => { active = false; };
-  }, [cacheKey, src]);
+  }
+  const cacheKey = parsedHttpsUrl ? `md-image:${parsedHttpsUrl}` : null;
+  const { src: proxied, error, handleMediaError } = useRegisteredMediaUrl({
+    cacheKey,
+    kind: parsedHttpsUrl ? 'image' : undefined,
+    ...(parsedHttpsUrl ? { url: parsedHttpsUrl } : {}),
+    fallbackError: '图片加载失败',
+  });
 
-  if (failed) {
+  if (!parsedHttpsUrl || error) {
     return src
       ? <MarkdownAnchor href={src}>{alt || src}</MarkdownAnchor>
       : <span className="text-ink-tertiary">图片加载失败</span>;
@@ -958,6 +953,7 @@ const MarkdownImage = memo(function MarkdownImage({ src, alt }: { src?: string; 
           imageAspectCache.set(cacheKey, naturalWidth / naturalHeight);
         }
       }}
+      onError={handleMediaError}
       className="max-h-96 max-w-full rounded-lg"
     />
   );

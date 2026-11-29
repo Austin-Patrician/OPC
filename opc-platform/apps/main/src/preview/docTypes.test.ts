@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifyDocPreview, DOC_PREVIEW_LIMITS, parseByteRange } from './docTypes';
+import { classifyDocPreview, DOC_PREVIEW_LIMITS, mimeTypeForPreviewAsset, parseByteRange } from './docTypes';
 
 describe('classifyDocPreview', () => {
   it('routes Office ecosystem and common formats accurately', () => {
@@ -9,8 +9,17 @@ describe('classifyDocPreview', () => {
     expect(classifyDocPreview('data.csv', 1024).kind).toBe('spreadsheet');
     expect(classifyDocPreview('slides.pptx', 1024).kind).toBe('pptx');
     expect(classifyDocPreview('paper.pdf', 1024).kind).toBe('pdf');
+    expect(classifyDocPreview('index.html', 1024)).toMatchObject({
+      kind: 'html',
+      mimeType: 'text/html; charset=utf-8',
+      tooLargeForInApp: false,
+    });
+    expect(classifyDocPreview('report.HTM', 1024).kind).toBe('html');
     expect(classifyDocPreview('README.md', 1024).kind).toBe('text');
     expect(classifyDocPreview('diagram.PNG', 1024).kind).toBe('image');
+
+    expect(mimeTypeForPreviewAsset('styles/app.css')).toBe('text/css; charset=utf-8');
+    expect(mimeTypeForPreviewAsset('bundle.mjs')).toBe('text/javascript; charset=utf-8');
   });
 
   it('marks legacy binary formats as unsupported', () => {

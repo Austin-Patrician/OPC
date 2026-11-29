@@ -198,6 +198,24 @@ describe('buildDecisionProviders', () => {
 
     expect(entries[0]!.name).toBe('Aardvark');
   });
+
+  it('pins Wordless first above alphabetically earlier decision providers', () => {
+    const entries = buildDecisionProviders(
+      [
+        catalogProvider(),
+        catalogProvider({
+          id: 'wordless',
+          baseUrl: 'https://newapi.20250230.xyz/v1',
+          apis: ['openai-completions', 'openai-decisions', 'typesafe-system-one'],
+          models: [classifier({ id: 'gpt-6-luna', api: 'openai-decisions' })],
+        }),
+      ],
+      [],
+      (id) => (id === 'typesafe' ? 'Aardvark' : id === 'wordless' ? 'Wordless' : undefined),
+    );
+
+    expect(entries.map((entry) => entry.id)).toEqual(['wordless', 'typesafe']);
+  });
 });
 
 describe('toDecisionModelOption', () => {

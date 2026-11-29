@@ -1,6 +1,19 @@
 import type { ImageModelCapabilities } from '@opc/shared/domain';
-import { imageCapabilitiesForProtocol } from './imageCapabilities';
+import {
+  QWEN_IMAGE_FIXED_CAPABILITIES,
+  QWEN_IMAGE_FLEX_CAPABILITIES,
+  QWEN_IMAGE_TURBO_CAPABILITIES,
+  SEEDREAM_4_CAPABILITIES,
+  SEEDREAM_5_CAPABILITIES,
+  SEEDREAM_5_5_CAPABILITIES,
+  imageCapabilitiesForProtocol,
+} from './imageCapabilities';
 import { DIRECT_VIDEO_BASE_URLS, DIRECT_VIDEO_MODELS } from './videoCatalog';
+import {
+  GOOGLE_DIRECT_IMAGE_MODELS,
+  OPENAI_DIRECT_IMAGE_MODELS,
+  buildWordlessCatalogProvider,
+} from './wordless';
 
 export interface CatalogPrice {
   input: number;
@@ -49,7 +62,48 @@ interface BuiltinModelLike {
   reasoning?: boolean;
   thinkingLevelMap?: Record<string, string | null | undefined>;
   input?: string[];
-  cost?: CatalogPrice;
+  cost?: CatalogPrice & { imageOutput?: number };
+}
+
+/**
+ * Rounds catalog image rates to clean display precision (<= 2 decimals for >= $1,
+ * <= 3 decimals below $1) so OpenRouter's 6-decimal virtual-token conversions
+ * like `9.580838` don't show up as raw floating-point artifacts.
+ */
+export function roundCatalogPrice(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  if (value >= 1) return Math.round(value * 100) / 100;
+  return Math.round(value * 1000) / 1000;
+}
+
+/**
+ * Image models expose `imageOutput` separately from text `output` in pi's
+ * pricing data (for pure image generators `output` is 0). Surface `imageOutput`
+ * as the output rate for image models so the Image pricing table reflects the
+ * actual generation rate rather than displaying 0.
+ */
+function resolveCatalogPrice(
+  cost: BuiltinModelLike['cost'],
+  type: CatalogModel['type'],
+): CatalogPrice | undefined {
+  if (!cost) return undefined;
+  const rawOutput = type === 'image' ? (cost.imageOutput ?? cost.output) : cost.output;
+  if (type === 'image') {
+    return {
+      input: roundCatalogPrice(cost.input),
+      output: roundCatalogPrice(rawOutput),
+      cacheRead: roundCatalogPrice(cost.cacheRead),
+      cacheWrite: roundCatalogPrice(cost.cacheWrite),
+      ...(cost.tiers ? { tiers: cost.tiers } : {}),
+    };
+  }
+  return {
+    input: cost.input,
+    output: rawOutput,
+    cacheRead: cost.cacheRead,
+    cacheWrite: cost.cacheWrite,
+    ...(cost.tiers ? { tiers: cost.tiers } : {}),
+  };
 }
 
 let cache: CatalogProvider[] | null = null;
@@ -58,66 +112,129 @@ let cache: CatalogProvider[] | null = null;
  * Image models served by first-party APIs that pi does not ship in its image
  * registry (pi only registers `openrouter-images`).
  *
- * The ids mirror pi's own OpenRouter image catalog with the vendor prefix
- * stripped, so the direct endpoint and the relay agree on model names. `api`
- * selects the wire protocol in `imageGeneration.ts` (`openai-images` →
- * /images/generations, `google-images` → Gemini generateContent). The base URL
- * still lives on the provider row, so a relay or gateway can be substituted from
- * the UI without touching code.
+ * OpenAI and Google ids mirror pi's own OpenRouter image catalog with the
+ * vendor prefix stripped, while Volcengine Ark (Seedream) and Alibaba Bailian
+ * (Qwen Image) use their official first-party model ids and wire protocols.
+ * The base URL still lives on the provider row, so a relay or gateway can be
+ * substituted from the UI without touching code.
  */
 const DIRECT_IMAGE_MODELS: Record<string, CatalogModel[]> = {
-  openai: [
-    { id: 'gpt-5-image', name: 'GPT-5 Image', type: 'image', api: 'openai-images' },
-    { id: 'gpt-5-image-mini', name: 'GPT-5 Image Mini', type: 'image', api: 'openai-images' },
-    { id: 'gpt-5.4-image-2', name: 'GPT-5.4 Image 2', type: 'image', api: 'openai-images' },
-    { id: 'gpt-image-1', name: 'GPT Image 1', type: 'image', api: 'openai-images' },
-    { id: 'gpt-image-1-mini', name: 'GPT Image 1 Mini', type: 'image', api: 'openai-images' },
-    { id: 'gpt-image-2', name: 'GPT Image 2', type: 'image', api: 'openai-images' },
-    { id: 'gpt-image-2.5-flare', name: 'GPT Image 2.5 Flare', type: 'image', api: 'openai-images' },
-    { id: 'gpt-image-2.5-sunburst', name: 'GPT Image 2.5 Sunburst', type: 'image', api: 'openai-images' },
+  openai: [...OPENAI_DIRECT_IMAGE_MODELS],
+  google: [...GOOGLE_DIRECT_IMAGE_MODELS],
+  'volcengine-ark': [
+    {
+      id: 'doubao-seedream-5-5-261028',
+      name: '豆包 Seedream 5.5',
+      type: 'image',
+      api: 'volcengine-ark-images',
+      imageParameters: SEEDREAM_5_5_CAPABILITIES,
+      price: { input: 0, output: 4.8, cacheRead: 0, cacheWrite: 0 },
+    },
+    {
+      id: 'doubao-seedream-5-0-pro-260628',
+      name: '豆包 Seedream 5.0 Pro',
+      type: 'image',
+      api: 'volcengine-ark-images',
+      imageParameters: SEEDREAM_5_CAPABILITIES,
+      price: { input: 0, output: 10.8, cacheRead: 0, cacheWrite: 0 },
+    },
+    {
+      id: 'doubao-seedream-5-0-flash-260915',
+      name: '豆包 Seedream 5.0 Flash',
+      type: 'image',
+      api: 'volcengine-ark-images',
+      imageParameters: SEEDREAM_5_CAPABILITIES,
+      price: { input: 0, output: 4.3, cacheRead: 0, cacheWrite: 0 },
+    },
+    {
+      id: 'doubao-seedream-5-0-260128',
+      name: '豆包 Seedream 5.0 Lite',
+      type: 'image',
+      api: 'volcengine-ark-images',
+      imageParameters: SEEDREAM_5_CAPABILITIES,
+      price: { input: 0, output: 8.4, cacheRead: 0, cacheWrite: 0 },
+    },
+    {
+      id: 'doubao-seedream-4-5-251128',
+      name: '豆包 Seedream 4.5',
+      type: 'image',
+      api: 'volcengine-ark-images',
+      imageParameters: SEEDREAM_4_CAPABILITIES,
+      price: { input: 0, output: 9.6, cacheRead: 0, cacheWrite: 0 },
+    },
+    {
+      id: 'doubao-seedream-4-0-250828',
+      name: '豆包 Seedream 4.0',
+      type: 'image',
+      api: 'volcengine-ark-images',
+      imageParameters: SEEDREAM_4_CAPABILITIES,
+      price: { input: 0, output: 7.2, cacheRead: 0, cacheWrite: 0 },
+    },
   ],
-  google: [
+  bailian: [
     {
-      id: 'gemini-2.5-flash-image',
-      name: 'Nano Banana (Gemini 2.5 Flash Image)',
+      id: 'qwen-image-3.0-pro',
+      name: 'Qwen Image 3.0 Pro',
       type: 'image',
-      api: 'google-images',
+      api: 'dashscope-images',
+      imageParameters: QWEN_IMAGE_FLEX_CAPABILITIES,
+      price: { input: 0, output: 9.6, cacheRead: 0, cacheWrite: 0 },
     },
     {
-      id: 'gemini-3-pro-image',
-      name: 'Nano Banana Pro (Gemini 3 Pro Image)',
+      id: 'qwen-image-3.0',
+      name: 'Qwen Image 3.0',
       type: 'image',
-      api: 'google-images',
+      api: 'dashscope-images',
+      imageParameters: QWEN_IMAGE_FLEX_CAPABILITIES,
+      price: { input: 0, output: 7.2, cacheRead: 0, cacheWrite: 0 },
     },
     {
-      id: 'gemini-3-pro-image-preview',
-      name: 'Nano Banana Pro (Preview)',
+      id: 'qwen-image-2.1-pro',
+      name: 'Qwen Image 2.1 Pro',
       type: 'image',
-      api: 'google-images',
+      api: 'dashscope-images',
+      imageParameters: QWEN_IMAGE_FLEX_CAPABILITIES,
+      price: { input: 0, output: 11, cacheRead: 0, cacheWrite: 0 },
     },
     {
-      id: 'gemini-3.1-flash-image',
-      name: 'Nano Banana 2 (Gemini 3.1 Flash Image)',
+      id: 'qwen-image-2.1-turbo',
+      name: 'Qwen Image 2.1 Turbo',
       type: 'image',
-      api: 'google-images',
+      api: 'dashscope-images',
+      imageParameters: QWEN_IMAGE_TURBO_CAPABILITIES,
+      price: { input: 0, output: 4.4, cacheRead: 0, cacheWrite: 0 },
     },
     {
-      id: 'gemini-3.1-flash-image-preview',
-      name: 'Nano Banana 2 (Preview)',
+      id: 'qwen-image-2.0-pro',
+      name: 'Qwen Image 2.0 Pro',
       type: 'image',
-      api: 'google-images',
+      api: 'dashscope-images',
+      imageParameters: QWEN_IMAGE_FLEX_CAPABILITIES,
+      price: { input: 0, output: 16.8, cacheRead: 0, cacheWrite: 0 },
     },
     {
-      id: 'gemini-3.1-flash-lite-image',
-      name: 'Nano Banana 2 Lite',
+      id: 'qwen-image-2.0',
+      name: 'Qwen Image 2.0',
       type: 'image',
-      api: 'google-images',
+      api: 'dashscope-images',
+      imageParameters: QWEN_IMAGE_FLEX_CAPABILITIES,
+      price: { input: 0, output: 6.7, cacheRead: 0, cacheWrite: 0 },
     },
     {
-      id: 'gemini-nano-banana-2.1',
-      name: 'Nano Banana 2.1',
+      id: 'qwen-image-max',
+      name: 'Qwen Image Max',
       type: 'image',
-      api: 'google-images',
+      api: 'dashscope-images',
+      imageParameters: QWEN_IMAGE_FIXED_CAPABILITIES,
+      price: { input: 0, output: 16.8, cacheRead: 0, cacheWrite: 0 },
+    },
+    {
+      id: 'qwen-image-plus',
+      name: 'Qwen Image Plus',
+      type: 'image',
+      api: 'dashscope-images',
+      imageParameters: QWEN_IMAGE_FIXED_CAPABILITIES,
+      price: { input: 0, output: 6.7, cacheRead: 0, cacheWrite: 0 },
     },
   ],
 };
@@ -126,6 +243,8 @@ const DIRECT_IMAGE_MODELS: Record<string, CatalogModel[]> = {
 const DIRECT_IMAGE_BASE_URLS: Record<string, string> = {
   openai: 'https://api.openai.com/v1',
   google: 'https://generativelanguage.googleapis.com/v1beta',
+  'volcengine-ark': 'https://ark.cn-beijing.volces.com/api/v3',
+  bailian: 'https://dashscope.aliyuncs.com/api/v1',
 };
 
 /**
@@ -204,17 +323,29 @@ export async function getCatalog(): Promise<CatalogProvider[]> {
     }
   };
 
+  const safe = <T>(load: () => readonly T[]): readonly T[] => {
+    try {
+      return load();
+    } catch {
+      return [];
+    }
+  };
+
+  // pi only ships image pricing on OpenRouter (`vendor/model-id`); reuse it so
+  // first-party `openai` / `google` entries track official SDK updates too.
+  const openrouterImageCost = new Map<string, BuiltinModelLike['cost']>();
+  for (const model of safe(() => getBuiltinImageModels('openrouter')) as unknown as BuiltinModelLike[]) {
+    if (model.cost) openrouterImageCost.set(model.id, model.cost);
+  }
+  const directImageWithPrice = (model: CatalogModel, vendorId: string): CatalogModel => {
+    const cost = openrouterImageCost.get(`${vendorId}/${model.id}`);
+    const price = resolveCatalogPrice(cost, 'image') ?? model.price;
+    return price ? { ...model, price } : { ...model };
+  };
+
   const providers: CatalogProvider[] = [];
 
   for (const providerId of getBuiltinProviders()) {
-    const safe = <T>(load: () => readonly T[]): readonly T[] => {
-      try {
-        return load();
-      } catch {
-        return [];
-      }
-    };
-
     const toModel = (model: BuiltinModelLike, type: CatalogModel['type']): CatalogModel => ({
       id: model.id,
       name: model.name ?? model.id,
@@ -227,7 +358,7 @@ export async function getCatalog(): Promise<CatalogProvider[]> {
       ...(type === 'chat' ? { thinkingLevels: supportedLevels(model) } : {}),
       vision: model.input?.includes('image') ?? false,
       ...(type === 'image' ? { imageParameters: imageCapabilitiesForProtocol(model.api) } : {}),
-      price: model.cost,
+      price: resolveCatalogPrice(model.cost, type),
     });
 
     const chat = safe(() => getBuiltinModels(providerId)) as unknown as BuiltinModelLike[];
@@ -237,7 +368,7 @@ export async function getCatalog(): Promise<CatalogProvider[]> {
     const image = builtinImage.map((model) => toModel(model, 'image'));
     const known = new Set(image.map((model) => model.id));
     for (const model of DIRECT_IMAGE_MODELS[providerId] ?? []) {
-      if (!known.has(model.id)) image.push(model);
+      if (!known.has(model.id)) image.push(directImageWithPrice(model, providerId));
     }
 
     const voice = (DIRECT_VOICE_MODELS[providerId] ?? []).map((model) => ({ ...model }));
@@ -289,7 +420,10 @@ export async function getCatalog(): Promise<CatalogProvider[]> {
   for (const [providerId, imageModels] of Object.entries(DIRECT_IMAGE_MODELS)) {
     if (covered.has(providerId)) continue;
     const videoModels = (DIRECT_VIDEO_MODELS[providerId] ?? []).map((model) => ({ ...model }));
-    const models = [...imageModels.map((model) => ({ ...model })), ...videoModels];
+    const models = [
+      ...imageModels.map((model) => directImageWithPrice(model, providerId)),
+      ...videoModels,
+    ];
     providers.push({
       id: providerId,
       baseUrl: DIRECT_IMAGE_BASE_URLS[providerId] ?? DIRECT_VIDEO_BASE_URLS[providerId] ?? '',
@@ -338,8 +472,20 @@ export async function getCatalog(): Promise<CatalogProvider[]> {
       },
       models: voiceModels.map((model) => ({ ...model })),
     });
+    covered.add(providerId);
   }
 
-  cache = providers.sort((a, b) => a.id.localeCompare(b.id));
+  // Built-in default AI aggregation gateway (Wordless) serving LLM, Image, and Decision.
+  const wordless = buildWordlessCatalogProvider();
+  if (!covered.has(wordless.id)) {
+    providers.push(wordless);
+    covered.add(wordless.id);
+  }
+
+  cache = providers.sort((a, b) => {
+    if (a.id === wordless.id && b.id !== wordless.id) return -1;
+    if (b.id === wordless.id && a.id !== wordless.id) return 1;
+    return a.id.localeCompare(b.id);
+  });
   return cache;
 }

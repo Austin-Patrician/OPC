@@ -33,17 +33,35 @@ describe('getCatalog thinking levels', () => {
 });
 
 describe('getCatalog image entries', () => {
-  it('adds first-party OpenAI image models', async () => {
+  it('adds first-party OpenAI image models including GPT Image 2.6', async () => {
     const catalog = await getCatalog();
     const openai = catalog.find((provider) => provider.id === 'openai');
     const images = openai?.models.filter((model) => model.type === 'image') ?? [];
 
     expect(images.map((model) => model.id)).toEqual(
-      expect.arrayContaining(['gpt-image-1', 'gpt-image-1-mini', 'gpt-image-2']),
+      expect.arrayContaining([
+        'gpt-image-1',
+        'gpt-image-1-mini',
+        'gpt-image-2',
+        'gpt-image-2.6-flare',
+        'gpt-image-2.6-sunburst',
+      ]),
     );
     expect(images.every((model) => model.api === 'openai-images')).toBe(true);
     expect(openai?.apis).toContain('openai-images');
     expect(openai?.counts.image).toBe(images.length);
+
+    for (const id of ['gpt-image-2.6-flare', 'gpt-image-2.6-sunburst']) {
+      const model = images.find((entry) => entry.id === id);
+      expect(model?.imageParameters?.parameters.output_format?.values).toEqual(
+        expect.arrayContaining(['png', 'jpeg', 'webp', 'gif', 'svg']),
+      );
+      expect(model?.imageParameters?.parameters.frame_count).toMatchObject({
+        type: 'integer',
+        minimum: 2,
+        maximum: 16,
+      });
+    }
   });
 
   it('adds Gemini image models on the Google provider', async () => {
@@ -93,8 +111,83 @@ describe('getCatalog image entries', () => {
     const catalog = await getCatalog();
     const openrouter = catalog.find((provider) => provider.id === 'openrouter');
 
-    expect(openrouter?.counts.image).toBe(64);
+    expect(openrouter?.counts.image).toBe(74);
     expect(openrouter?.apis).toContain('openrouter-images');
+  });
+
+  it('populates non-zero official prices for direct OpenAI/Google and OpenRouter image models', async () => {
+    const catalog = await getCatalog();
+    const openaiImages =
+      catalog.find((provider) => provider.id === 'openai')?.models.filter((m) => m.type === 'image') ?? [];
+    const googleImages =
+      catalog.find((provider) => provider.id === 'google')?.models.filter((m) => m.type === 'image') ?? [];
+    const openrouterImages =
+      catalog.find((provider) => provider.id === 'openrouter')?.models.filter((m) => m.type === 'image') ?? [];
+
+    expect(openaiImages.every((model) => (model.price?.output ?? 0) > 0)).toBe(true);
+    expect(googleImages.every((model) => (model.price?.output ?? 0) > 0)).toBe(true);
+    expect(openaiImages.find((model) => model.id === 'gpt-image-2.6-flare')?.price).toMatchObject({
+      input: 8,
+      output: 30,
+      cacheRead: 2,
+      cacheWrite: 10,
+    });
+    // Pure image models without text output surface `imageOutput` instead of 0.
+    expect(
+      openrouterImages.find((model) => model.id === 'black-forest-labs/flux-3-image')?.price?.output ?? 0,
+    ).toBeGreaterThan(0);
+  });
+
+  it('adds Volcengine Ark Seedream and Alibaba Bailian Qwen Image models with direct protocols', async () => {
+    const catalog = await getCatalog();
+
+    const ark = catalog.find((provider) => provider.id === 'volcengine-ark');
+    const arkImages = ark?.models.filter((model) => model.type === 'image') ?? [];
+    const arkVideos = ark?.models.filter((model) => model.type === 'video') ?? [];
+    expect(ark?.baseUrl).toBe('https://ark.cn-beijing.volces.com/api/v3');
+    expect(arkImages.map((model) => model.id)).toEqual(
+      expect.arrayContaining([
+        'doubao-seedream-5-5-261028',
+        'doubao-seedream-5-0-pro-260628',
+        'doubao-seedream-5-0-flash-260915',
+        'doubao-seedream-5-0-260128',
+        'doubao-seedream-4-5-251128',
+        'doubao-seedream-4-0-250828',
+      ]),
+    );
+    expect(arkImages.every((model) => model.api === 'volcengine-ark-images')).toBe(true);
+    expect(arkImages.every((model) => (model.price?.output ?? 0) > 0)).toBe(true);
+    expect(
+      arkImages.every(
+        (model) => Math.round((model.price?.output ?? 0) * 100) / 100 === model.price?.output,
+      ),
+    ).toBe(true);
+    expect(arkVideos.length).toBeGreaterThan(0);
+    expect(ark?.apis).toEqual(expect.arrayContaining(['volcengine-ark-images', 'volcengine-ark-video']));
+
+    const bailian = catalog.find((provider) => provider.id === 'bailian');
+    const qwenImages = bailian?.models.filter((model) => model.type === 'image') ?? [];
+    expect(bailian?.baseUrl).toBe('https://dashscope.aliyuncs.com/api/v1');
+    expect(qwenImages.map((model) => model.id)).toEqual(
+      expect.arrayContaining([
+        'qwen-image-3.0-pro',
+        'qwen-image-3.0',
+        'qwen-image-2.1-pro',
+        'qwen-image-2.1-turbo',
+        'qwen-image-2.0-pro',
+        'qwen-image-2.0',
+        'qwen-image-max',
+        'qwen-image-plus',
+      ]),
+    );
+    expect(qwenImages.every((model) => model.api === 'dashscope-images')).toBe(true);
+    expect(qwenImages.every((model) => (model.price?.output ?? 0) > 0)).toBe(true);
+    expect(
+      qwenImages.every(
+        (model) => Math.round((model.price?.output ?? 0) * 100) / 100 === model.price?.output,
+      ),
+    ).toBe(true);
+    expect(bailian?.apis).toContain('dashscope-images');
   });
 });
 
@@ -136,5 +229,72 @@ describe('getCatalog speech entries', () => {  it('adds Xiaomi ASR/TTS models to
     expect(xiaomi?.apis).toContain('xiaomi-audio');
     // The chat provider row is reused, so the base URL must stay the MiMo API.
     expect(xiaomi?.baseUrl).toBe('https://api.xiaomimimo.com/v1');
+  });
+});
+
+describe('getCatalog default Wordless gateway', () => {
+  it('pins Wordless first with LLM, Image, and Decision models configured', async () => {
+    const catalog = await getCatalog();
+    const first = catalog[0];
+
+    expect(first?.id).toBe('wordless');
+    expect(first?.baseUrl).toBe('https://newapi.20250230.xyz/v1');
+    expect(first?.apis[0]).toBe('openai-completions');
+    expect(first?.counts.chat).toBeGreaterThan(30);
+    expect(first?.counts.image).toBeGreaterThanOrEqual(10);
+    expect(first?.counts.classifier).toBeGreaterThan(0);
+    expect(first?.models.map((model) => model.id)).toEqual(
+      expect.arrayContaining([
+        'gpt-image-2',
+        'gpt-image-2.5-flare',
+        'gpt-image-2.5-sunburst',
+        'gpt-image-2.6-flare',
+        'gpt-image-2.6-sunburst',
+        'gemini-3-pro-image',
+        'gemini-3.1-flash-image',
+        'deepseek-v4-pro',
+        'deepseek-v4.1-flash',
+        'kimi-k3',
+        'kimi-k3.1-pro',
+        'grok-4.6',
+        'grok-4.7',
+        'claude-opus-5-5',
+        'claude-sonnet-5-5',
+        'gpt-6.2-sol',
+        'gpt-5.6-sol',
+        'gemini-3.8-flash',
+      ]),
+    );
+    const wordlessIds = new Set(first?.models.map((model) => model.id) ?? []);
+    for (const retiredId of [
+      'gpt-6-cyber',
+      'gpt-daybreak-red-latest',
+      'gpt-5.6-cyber',
+      'gemini-pro-latest',
+      'gemini-flash-latest',
+      'mimo-v2.6-pro',
+      'mimo-v2.6-flash',
+      'deepseek-chat',
+      'deepseek-flash',
+      'gpt-5.5',
+      'gpt-5.4',
+      'gpt-5',
+      'gpt-4.1',
+      'gpt-4o',
+      'o3',
+      'gpt-image-1',
+      'gpt-5-image',
+      'gpt-5.4-image-2',
+      'dall-e-3',
+      'gemini-2.5-pro',
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-image',
+      'grok-4.5',
+      'grok-4.3',
+    ]) {
+      expect(wordlessIds.has(retiredId)).toBe(false);
+    }
+    expect(first?.models.some((model) => model.api === 'openai-decisions')).toBe(true);
+    expect(first?.models.some((model) => model.api === 'typesafe-system-one')).toBe(true);
   });
 });

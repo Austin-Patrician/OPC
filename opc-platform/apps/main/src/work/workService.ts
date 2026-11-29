@@ -323,6 +323,18 @@ export class WorkService {
       cleanupAbort?: () => void;
     }
   >();
+  /** Blocking browser tool-approval requests awaiting user decision, keyed by reportId. */
+  private readonly pendingToolApprovals = new Map<
+    string,
+    {
+      taskId: string;
+      threadId: string;
+      tool: string;
+      resolvers: Array<(allowed: boolean) => void>;
+      timer: ReturnType<typeof setTimeout>;
+      cleanupAbort?: () => void;
+    }
+  >();
   /**
    * The model-driven brain, when a model is configured. Kept as a field（不是构造
    * 函数里的临时变量）because 你中途改方向要能插进**正在跑**的那个会话，而那个
@@ -953,6 +965,17 @@ export class WorkService {
       this.deps.onApprovalResolved?.(reportId, 'denied');
       takeover.resolve({ completed: false, note: `任务已中止：${reason}` });
     }
+    for (const [reportId, approval] of [...this.pendingToolApprovals.entries()]) {
+      if (approval.threadId !== threadId) continue;
+      clearTimeout(approval.timer);
+      approval.cleanupAbort?.();
+      this.pendingToolApprovals.delete(reportId);
+      this.threads.markReportRead(reportId);
+      this.deps.onApprovalResolved?.(reportId, 'denied');
+      for (const resolve of approval.resolvers) {
+        resolve(false);
+      }
+    }
     let abortedTasks = 0;
 
     for (const task of pending) {
@@ -1318,6 +1341,91 @@ export class WorkService {
   }
 
   /**
+   * Suspends a gated browser tool call until the user approves/denies the card,
+   * supporting once/task/always permits and abort cancellation.
+   */
+  requestToolApproval = async (input: {
+    taskId: string;
+    tool: string;
+    title: string;
+    browser?: NonNullable<WorkServiceDeps['onApprovalCard']> extends (arg: infer T) => void ? T extends { browser?: infer B } ? B : never : never;
+    signal?: AbortSignal;
+  }): Promise<boolean> => {
+    if (this.consumeToolPermit(input.taskId, input.tool)) return true;
+    if (input.signal?.aborted) return false;
+
+    const task = this.repository.getTask(input.taskId);
+    if (!task?.threadId) return false;
+
+    this.askForApproval({
+      taskId: input.taskId,
+      tool: input.tool,
+      title: input.title,
+      ...(input.browser ? { browser: input.browser } : {}),
+    });
+
+    const report = this.threads.pendingApproval(task.id, input.tool);
+    if (!report) return false;
+
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const settle = (allowed: boolean) => {
+        if (settled) return;
+        settled = true;
+        resolve(allowed);
+      };
+
+      const existing = this.pendingToolApprovals.get(report.id);
+      if (existing) {
+        existing.resolvers.push(settle);
+        return;
+      }
+
+      const finishAll = (allowed: boolean) => {
+        const entry = this.pendingToolApprovals.get(report.id);
+        if (!entry) return;
+        clearTimeout(entry.timer);
+        entry.cleanupAbort?.();
+        this.pendingToolApprovals.delete(report.id);
+        for (const cb of entry.resolvers) {
+          cb(allowed);
+        }
+      };
+
+      const timer = setTimeout(() => {
+        this.threads.markReportRead(report.id);
+        this.deps.onApprovalResolved?.(report.id, 'denied');
+        this.repository.addStep(task.id, `审批等待超时：${input.title}`);
+        if (task.threadId) this.threads.setState(task.threadId, 'running');
+        finishAll(false);
+      }, 10 * 60_000);
+      timer.unref?.();
+
+      const onAbort = () => {
+        this.threads.markReportRead(report.id);
+        this.deps.onApprovalResolved?.(report.id, 'denied');
+        finishAll(false);
+      };
+      if (input.signal) {
+        input.signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      this.pendingToolApprovals.set(report.id, {
+        taskId: task.id,
+        threadId: task.threadId!,
+        tool: input.tool,
+        resolvers: [settle],
+        timer,
+        ...(input.signal
+          ? {
+              cleanupAbort: () => input.signal?.removeEventListener('abort', onAbort),
+            }
+          : {}),
+      });
+    });
+  };
+
+  /**
    * Pauses a browser or desktop tool call while the user completes login, QR scan,
    * CAPTCHA, confirmation, or payment in the real window.
    */
@@ -1614,6 +1722,30 @@ export class WorkService {
         completed: allow,
         ...(text ? { note: text } : {}),
       });
+      return { ok: true, delivered: 'live' };
+    }
+
+    const pendingToolApproval = this.pendingToolApprovals.get(report.id);
+    if (pendingToolApproval) {
+      clearTimeout(pendingToolApproval.timer);
+      pendingToolApproval.cleanupAbort?.();
+      this.pendingToolApprovals.delete(report.id);
+      if (allow && scope !== 'once') {
+        grantApprovalPermit(task.id);
+      }
+      this.threads.markReportRead(report.id);
+      this.deps.onApprovalResolved?.(report.id, allow ? 'allowed' : 'denied');
+      const note = allow
+        ? `放行（${tool}）：${text || '可以'}`
+        : `不放行（${tool}）：${text || '不许'}`;
+      this.repository.addSteering(task.id, note, 'answer');
+      this.repository.addStep(task.id, allow ? `你允许了：${tool}` : `你不允许：${tool}`);
+      if (task.threadId) this.threads.setState(task.threadId, 'running');
+      const updated = this.repository.getTask(task.id);
+      if (updated) this.emit(updated);
+      for (const resolve of pendingToolApproval.resolvers) {
+        resolve(allow);
+      }
       return { ok: true, delivered: 'live' };
     }
 
@@ -2014,6 +2146,15 @@ export class WorkService {
       this.pendingTakeovers.delete(reportId);
       this.deps.onApprovalResolved?.(reportId, 'denied');
       takeover.resolve({ completed: false, note: '工作台已关闭' });
+    }
+    for (const [reportId, approval] of [...this.pendingToolApprovals.entries()]) {
+      clearTimeout(approval.timer);
+      approval.cleanupAbort?.();
+      this.pendingToolApprovals.delete(reportId);
+      this.deps.onApprovalResolved?.(reportId, 'denied');
+      for (const resolve of approval.resolvers) {
+        resolve(false);
+      }
     }
     const context = await getBackgroundContext();
     for (const entry of this.harnesses.values()) {
@@ -2460,12 +2601,16 @@ export class WorkService {
               },
               imageProcessor: this.imageProcessor,
               requestTakeover: (req) => this.requestBrowserTakeover(req),
-              authorize: (tool, title, metadata) => {
+              authorize: (tool, title, metadata, signal) => {
                 const taskId = currentTask();
                 if (!taskId) return false;
-                if (this.repository.hasMcpPermit(taskId, tool)) return true;
-                this.askForApproval({ taskId, tool, title, ...(metadata ? { browser: metadata } : {}) });
-                return false;
+                return this.requestToolApproval({
+                  taskId,
+                  tool,
+                  title,
+                  ...(metadata ? { browser: metadata } : {}),
+                  ...(signal ? { signal } : {}),
+                });
               },
             }),
           }

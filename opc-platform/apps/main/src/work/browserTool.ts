@@ -3,7 +3,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Context } from '@earendil-works/chord/context';
 import { defineExtension, defineTool, section, type ToolExecutionResult } from '@earendil-works/pi-durable';
-import type { BrowserBroker, BrowserSessionInput, QrLoginSwitchResult } from '../browser/broker';
+import {
+  detectLoginGate,
+  isLoginAuthUrl,
+  type BrowserBroker,
+  type BrowserSessionInput,
+  type QrLoginSwitchResult,
+} from '../browser/broker';
 import { compressImageForToolOutput, createWorkerImageProcessor, type ImageProcessor } from './imageProcessor';
 
 export type BrowserTakeoverKind = 'login' | 'captcha' | 'registration' | 'payment' | 'other';
@@ -33,7 +39,8 @@ export interface BrowserToolDeps {
     tool: string,
     title: string,
     metadata?: { action: string; url?: string; preview?: string; sessionId?: string },
-  ) => boolean;
+    signal?: AbortSignal,
+  ) => boolean | Promise<boolean>;
 }
 
 const MAX_INLINE_SCREENSHOT_BYTES = 10 * 1024 * 1024;
@@ -50,6 +57,31 @@ function extractCurrentUrl(text: string | undefined): string | undefined {
     .find((line) => /^https?:\/\//i.test(line) || line === 'about:blank');
 }
 
+function resolveOriginKey(url?: string): string {
+  if (!url) return 'current-page';
+  try {
+    return new URL(url).hostname.toLowerCase() || 'current-page';
+  } catch {
+    return 'current-page';
+  }
+}
+
+function snapshotFingerprint(text: string): string {
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, 60)
+    .join('\n');
+}
+
+function hasInteractiveSnapshotRefs(text: string): boolean {
+  return /@e\d+\b/.test(text) || /\[ref=e\d+\]/i.test(text);
+}
+
+const STALL_VISUAL_NOTICE =
+  '\n\n[防空转提示] 检测到当前页面缺少可交互元素或连续多次停留在同一页面未推进，已附带当前最新画面截图。如果画面显示登录弹窗、扫码二维码、手机/短信验证码或安全验证拦截，请立即调用 browser_request_takeover 将二维码或操作交由用户审批，切勿继续点击、重复快照或等待。';
+
 export function createBrowserToolExtension(deps: BrowserToolDeps) {
   const session = (): BrowserSessionInput => {
     const taskId = deps.taskId();
@@ -57,11 +89,359 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
     const threadId = deps.threadId?.();
     return { taskId, ...(threadId ? { threadId } : {}), workerId: deps.workerId, userId: deps.userId };
   };
-  const gated = (
+  const gated = async (
     tool: string,
     title: string,
     metadata?: { action: string; url?: string; preview?: string; sessionId?: string },
-  ): boolean => deps.authorize?.(tool, title, metadata) ?? true;
+    signal?: AbortSignal,
+  ): Promise<boolean> => (await deps.authorize?.(tool, title, metadata, signal)) ?? true;
+
+  const autoTakeoverState = new Map<
+    string,
+    {
+      declinedOrigins: Set<string>;
+      autoTriggerCountByOrigin: Map<string, number>;
+      stall?: { url: string; lastSnapshotFp: string; count: number; lastScreenshotCount: number };
+    }
+  >();
+  const getAutoState = (taskKey: string) => {
+    let state = autoTakeoverState.get(taskKey);
+    if (!state) {
+      state = { declinedOrigins: new Set<string>(), autoTriggerCountByOrigin: new Map<string, number>() };
+      autoTakeoverState.set(taskKey, state);
+    }
+    return state;
+  };
+  const resetTaskStall = (taskKey: string, url = '') => {
+    const state = getAutoState(taskKey);
+    state.stall = { url, lastSnapshotFp: '', count: 0, lastScreenshotCount: -1 };
+  };
+  const readInlineImage = async (
+    filePath?: string,
+  ): Promise<{ type: 'image'; data: string; mimeType: string } | null> => {
+    if (!filePath) return null;
+    try {
+      const stat = await fs.promises.stat(filePath);
+      if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_INLINE_SCREENSHOT_BYTES) return null;
+      const bytes = await fs.promises.readFile(filePath);
+      const compressed = await compressImageForToolOutput(
+        bytes,
+        'image/png',
+        deps.imageProcessor ?? createWorkerImageProcessor(),
+      );
+      if (compressed) {
+        return { type: 'image', data: compressed.data, mimeType: compressed.mimeType };
+      }
+      return { type: 'image', data: bytes.toString('base64'), mimeType: 'image/png' };
+    } catch {
+      return null;
+    }
+  };
+  const withStallVisualFallback = async (input: {
+    current: BrowserSessionInput;
+    tool: 'snapshot' | 'click' | 'wait' | 'read';
+    text: string;
+    url?: string;
+    snapshotText?: string;
+  }): Promise<ToolExecutionResult> => {
+    const state = getAutoState(input.current.taskId);
+    let resolvedUrl = input.url ?? extractCurrentUrl(input.snapshotText);
+    const stall = (state.stall ??= {
+      url: resolvedUrl ?? '',
+      lastSnapshotFp: '',
+      count: 0,
+      lastScreenshotCount: -1,
+    });
+    if (resolvedUrl && stall.url && resolvedUrl !== stall.url) {
+      stall.url = resolvedUrl;
+      stall.lastSnapshotFp = '';
+      stall.count = 0;
+      stall.lastScreenshotCount = -1;
+    } else if (resolvedUrl && !stall.url) {
+      stall.url = resolvedUrl;
+    }
+
+    let forceVisual = false;
+    if (input.tool === 'snapshot') {
+      const snap = input.snapshotText ?? input.text;
+      const fp = snapshotFingerprint(snap);
+      if (!hasInteractiveSnapshotRefs(snap)) {
+        stall.count += 1;
+        stall.lastSnapshotFp = fp;
+        forceVisual = stall.lastScreenshotCount < 0;
+      } else if (stall.lastSnapshotFp && fp === stall.lastSnapshotFp) {
+        stall.count += 1;
+      } else {
+        stall.count = 0;
+        stall.lastSnapshotFp = fp;
+        stall.lastScreenshotCount = -1;
+        return { output: [{ type: 'text', text: input.text }] };
+      }
+    } else {
+      stall.count += 1;
+    }
+
+    if (input.tool !== 'snapshot' && stall.count >= 2 && !resolvedUrl) {
+      const urlRes = await deps.broker.command(input.current, 'get', ['url']).catch(() => undefined);
+      resolvedUrl = urlRes?.ok ? extractCurrentUrl(urlRes.text) : undefined;
+      if (resolvedUrl && stall.url && resolvedUrl !== stall.url) {
+        resetTaskStall(input.current.taskId, resolvedUrl);
+        return { output: [{ type: 'text', text: input.text }] };
+      }
+      if (resolvedUrl) stall.url = resolvedUrl;
+    }
+
+    const shouldAttach =
+      forceVisual ||
+      (stall.count >= 2 && (stall.lastScreenshotCount < 0 || stall.count - stall.lastScreenshotCount >= 2));
+    if (!shouldAttach) {
+      return { output: [{ type: 'text', text: input.text }] };
+    }
+
+    stall.lastScreenshotCount = stall.count;
+    const output: NonNullable<ToolExecutionResult['output']> = [
+      { type: 'text', text: `${input.text}${STALL_VISUAL_NOTICE}` },
+    ];
+    if (typeof deps.broker.screenshot === 'function') {
+      const shot = await deps.broker.screenshot(input.current).catch(() => undefined);
+      if (shot?.ok) {
+        const image = await readInlineImage(shot.path);
+        if (image) output.push(image);
+      }
+    }
+    return { output };
+  };
+  const authEnforcementEnabled = (): boolean =>
+    Boolean(deps.requestTakeover) && deps.broker.settings().requireApprovalFor.includes('authentication');
+
+  const runBrowserTakeover = async (input: {
+    current: BrowserSessionInput;
+    reason: string;
+    instructions: string;
+    kind: BrowserTakeoverKind;
+    preferQrLogin?: boolean;
+    captureScreenshot?: boolean;
+    screenshotSelector?: string;
+    qrConfirmed?: boolean;
+    signal?: AbortSignal;
+    currentUrlHint?: string;
+  }): Promise<{ result: ToolExecutionResult; completed: boolean; urlBefore?: string }> => {
+    const { current, kind } = input;
+    try {
+      const selector = input.screenshotSelector?.trim() || undefined;
+      const qrOutcome: QrLoginSwitchResult =
+        kind === 'login' &&
+        input.preferQrLogin !== false &&
+        !selector &&
+        typeof deps.broker.trySwitchToQrLogin === 'function'
+          ? await deps.broker.trySwitchToQrLogin(current).catch(() => ({ switched: false }))
+          : { switched: false };
+
+      const urlBeforeRes = await deps.broker.command(current, 'get', ['url']).catch(() => undefined);
+      const liveUrlBefore = urlBeforeRes?.ok ? extractCurrentUrl(urlBeforeRes.text) : undefined;
+      const urlBefore =
+        liveUrlBefore && liveUrlBefore !== 'about:blank' ? liveUrlBefore : (input.currentUrlHint ?? liveUrlBefore);
+
+      let screenshot: { taskId: string; relPath: string } | undefined;
+      if (input.captureScreenshot !== false) {
+        let shot = await deps.broker
+          .screenshot(current, selector ? { selector } : {})
+          .catch(() => ({ ok: false, text: '', path: undefined, relPath: undefined }));
+        if (!shot.ok && selector) {
+          shot = await deps.broker
+            .screenshot(current)
+            .catch(() => ({ ok: false, text: '', path: undefined, relPath: undefined }));
+        }
+        if (!shot.ok) {
+          await deps.broker.command(current, 'wait', ['500']).catch(() => undefined);
+          if (urlBefore && /^https?:\/\//i.test(urlBefore)) {
+            const liveUrlRes = await deps.broker.command(current, 'get', ['url']).catch(() => undefined);
+            const liveUrl = liveUrlRes?.ok ? extractCurrentUrl(liveUrlRes.text) : undefined;
+            if (!liveUrl || liveUrl === 'about:blank') {
+              await deps.broker.open(current, urlBefore, { allowUnlisted: true }).catch(() => undefined);
+            }
+          }
+          shot = await deps.broker
+            .screenshot(current)
+            .catch(() => ({ ok: false, text: '', path: undefined, relPath: undefined }));
+        }
+        let relPath = shot.ok ? shot.relPath : undefined;
+        if (!relPath && shot.ok && shot.path) {
+          const workspaceRoot = deps.workspace();
+          if (workspaceRoot) {
+            const resolvedRoot = path.resolve(workspaceRoot);
+            const resolvedShot = path.resolve(shot.path);
+            const prefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : `${resolvedRoot}${path.sep}`;
+            if (resolvedShot.startsWith(prefix)) {
+              relPath = path.relative(resolvedRoot, resolvedShot).replace(/\\/g, '/');
+            }
+          }
+        }
+        if (shot.ok && relPath) {
+          screenshot = { taskId: current.taskId, relPath };
+        }
+      }
+
+      const qrCaptureReliable =
+        !qrOutcome.passwordOnly &&
+        !qrOutcome.hasCrossOriginLoginIframe &&
+        (Boolean(selector) || Boolean(qrOutcome.switched) || Boolean(qrOutcome.qrVisible) || Boolean(input.qrConfirmed));
+      if (!(kind === 'login' && Boolean(screenshot) && qrCaptureReliable)) {
+        await deps.broker.show(current.taskId).catch(() => undefined);
+      }
+
+      if (!deps.requestTakeover) {
+        return {
+          completed: false,
+          ...(urlBefore ? { urlBefore } : {}),
+          result: fail('当前宿主环境未挂载浏览器人工接管通道，请通过 escalate 请示用户手动操作。'),
+        };
+      }
+
+      const noteAdditions: string[] = [];
+      const baseInstructions = input.instructions.trim();
+      if (qrOutcome.switched && !/扫码|二维码|qr/i.test(baseInstructions)) {
+        noteAdditions.push('（已自动切换至扫码登录视图，可直接手机扫码；如需改用密码登录请点击下方「打开 / 聚焦浏览器」。）');
+      }
+      if (qrOutcome.hasCrossOriginLoginIframe && !qrOutcome.switched && !/打开|聚焦浏览器/i.test(baseInstructions)) {
+        noteAdditions.push('（登录表单位于第三方跨域嵌入式窗口内，如需切换扫码或账密方式可点击下方「打开 / 聚焦浏览器」操作。）');
+      }
+      if (input.captureScreenshot !== false && !screenshot) {
+        noteAdditions.push('（当前未能自动截取页面二维码，已尝试打开浏览器窗口；你也可以点击下方「获取画面截图」重试，或直接点击「打开 / 聚焦浏览器」完成操作。）');
+      }
+      const effectiveInstructions =
+        noteAdditions.length > 0 ? `${baseInstructions}\n${noteAdditions.join('\n')}` : baseInstructions;
+
+      const outcome = await deps.requestTakeover({
+        taskId: current.taskId,
+        title: input.reason.trim(),
+        instructions: effectiveInstructions,
+        kind,
+        ...(urlBefore ? { url: urlBefore } : {}),
+        sessionId: deps.broker.sessionId(current),
+        ...(screenshot ? { screenshot } : {}),
+        ...(selector ? { screenshotSelector: selector } : {}),
+        ...(input.signal ? { signal: input.signal } : {}),
+      });
+
+      if (!outcome.completed) {
+        return {
+          completed: false,
+          ...(urlBefore ? { urlBefore } : {}),
+          result: {
+            output: [
+              {
+                type: 'text',
+                text: `用户未继续本次浏览器接管（${input.reason}）${outcome.note ? `：${outcome.note}` : ''}。请勿自行绕过或重试，如实向用户汇报当前状态或调整方案。`,
+              },
+            ],
+          },
+        };
+      }
+
+      const afterUrlRes = await deps.broker.command(current, 'get', ['url']).catch(() => undefined);
+      const afterUrl = (afterUrlRes?.ok ? extractCurrentUrl(afterUrlRes.text) : undefined) ?? urlBefore ?? '';
+      const afterSnap = await deps.broker.command(current, 'snapshot', ['-i']).catch(() => undefined);
+      resetTaskStall(current.taskId, afterUrl);
+
+      const summaryLines = [
+        `用户在真实浏览器中已完成「${input.reason}」操作${outcome.note ? `（用户附言：${outcome.note}）` : ''}。`,
+        ...(afterUrl ? [`当前页面 URL：${afterUrl}`] : []),
+        ...(afterSnap?.ok && afterSnap.text.trim() ? [`\n当前页面可交互元素快照：\n${afterSnap.text}`] : []),
+      ];
+      return {
+        completed: true,
+        ...(urlBefore ? { urlBefore } : {}),
+        result: { output: [{ type: 'text', text: summaryLines.join('\n') }] },
+      };
+    } catch (error) {
+      return {
+        completed: false,
+        result: fail(error instanceof Error ? error.message : String(error)),
+      };
+    }
+  };
+
+  const maybeAutoEnforceAuthGate = async (input: {
+    current: BrowserSessionInput;
+    url?: string;
+    snapshotText?: string;
+    sourceTool: string;
+    forceKind?: 'login' | 'captcha';
+    forceReason?: string;
+    signal?: AbortSignal;
+  }): Promise<ToolExecutionResult | null> => {
+    if (!authEnforcementEnabled()) return null;
+
+    let gate = detectLoginGate({
+      ...(input.url ? { url: input.url } : {}),
+      ...(input.snapshotText ? { snapshotText: input.snapshotText } : {}),
+    });
+    if (!gate.detected && input.forceKind) {
+      gate = {
+        detected: true,
+        kind: input.forceKind,
+        reason: input.forceReason ?? '检测到需要用户本人登录或完成安全验证',
+        hasQrHint: false,
+        hasCredentialInput: true,
+        isAuthUrl: Boolean(input.url && isLoginAuthUrl(input.url)),
+      };
+    }
+    if (!gate.detected) {
+      if (input.url) {
+        autoTakeoverState.get(input.current.taskId)?.autoTriggerCountByOrigin.delete(resolveOriginKey(input.url));
+      }
+      return null;
+    }
+
+    let resolvedUrl = input.url;
+    if (!resolvedUrl) {
+      const urlRes = await deps.broker.command(input.current, 'get', ['url']).catch(() => undefined);
+      resolvedUrl = urlRes?.ok ? extractCurrentUrl(urlRes.text) : undefined;
+    }
+
+    const state = getAutoState(input.current.taskId);
+    const originKey = resolveOriginKey(resolvedUrl);
+
+    if (state.declinedOrigins.has(originKey)) {
+      return fail('用户此前已取消该站点的登录/验证接管，请勿继续尝试登录或空转，立即向用户如实汇报当前状态。');
+    }
+
+    const attempts = state.autoTriggerCountByOrigin.get(originKey) ?? 0;
+    if (attempts >= 2) {
+      return fail('该站点连续多次仍停留在登录/验证页面，已停止自动重试。请向用户如实汇报当前登录状态，或等待用户进一步指示。');
+    }
+    state.autoTriggerCountByOrigin.set(originKey, attempts + 1);
+
+    const hostLabel = originKey !== 'current-page' ? `（${originKey}）` : '';
+    const title =
+      gate.kind === 'captcha'
+        ? `请完成人机/安全验证${hostLabel}`
+        : `需要登录平台账号${hostLabel}`;
+    const instructions =
+      gate.kind === 'captcha'
+        ? `检测到${gate.reason}${hostLabel}，请在接管窗口完成安全验证后点击「我已完成，继续执行」。`
+        : `检测到${gate.reason}${hostLabel}，已自动为您弹出登录接管卡片；请扫码或完成登录后点击「我已完成，继续执行」。`;
+
+    const takeover = await runBrowserTakeover({
+      current: input.current,
+      reason: title,
+      instructions,
+      kind: gate.kind,
+      preferQrLogin: true,
+      captureScreenshot: true,
+      qrConfirmed: gate.hasQrHint,
+      ...(resolvedUrl ? { currentUrlHint: resolvedUrl } : {}),
+      ...(input.signal ? { signal: input.signal } : {}),
+    });
+
+    if (!takeover.completed) {
+      state.declinedOrigins.add(originKey);
+      return takeover.result;
+    }
+
+    return takeover.result;
+  };
 
   return defineExtension({
     name: 'opc.browser',
@@ -71,7 +451,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
           '## Personal Agent 真实浏览器操作规范',
           '当前工作台运行的是真实桌面浏览器（带持久化登录态或直连用户日常 Chrome 专属标签页）：',
           '1. **高效合并**：打开页面后先用 `browser_snapshot` 获取 `@e...` ref；多步填表/点击尽量使用 `browser_batch` 在 1 次调用内串行执行并带回最新快照。搜索框或 SPA 富文本输入请优先使用 `browser_type`（触发真实按键事件）。',
-          '2. **账号注册 / 登录 / 扫码 / 验证码 / 支付（严禁猜密码或强行绕过）**：一旦页面出现未登录态、二维码登录、短信/邮箱验证码、人机校验（CAPTCHA）、账号注册最后确认或支付环节，**立即调用 `browser_request_takeover`**。如果登录页默认展示账号/密码/短信输入框但页面顶部或右上角有「扫码登录 / 二维码图标」，**优先先切换到扫码视图后再请求接管**（`snapshot -i` 未看到角落图标时可用 `browser_screenshot({ annotate: true })` 识别，或直接调用 `browser_request_takeover(kind: "login")` 自动切换）。工具默认会在聊天接管卡片里附带当前视口截图（传 `screenshotSelector` 可直接截二维码特写），用户无需切窗即可扫码；用户点“我已完成，继续执行”后你会立刻收到最新 URL 与交互快照。',
+          '2. **账号注册 / 登录 / 扫码 / 验证码 / 支付（严禁猜密码或强行绕过）**：`browser_request_takeover` 已直接挂载无需额外检索。一旦页面或截图出现未登录态、二维码登录、短信/邮箱验证码、人机校验（CAPTCHA）、账号注册最后确认或支付环节，**立即调用 `browser_request_takeover`**（切勿反复点登录、刷新或猜测密码空转）。如果用户取消接管或连续两次仍停留在登录页，立即如实汇报停止尝试。',
         ].join('\n'),
       ),
     ],
@@ -81,22 +461,47 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
         description: '在真实浏览器（或当前连接会话的专属标签页）中打开网页。未在允许域名列表时需先经用户审批。',
         deferred: true,
         parameters: Type.Object({ url: Type.String({ description: '要打开的完整 URL' }) }),
-        execute: async (args): Promise<ToolExecutionResult> => {
+        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
           const settings = deps.broker.settings();
           const current = session();
-          const needsApproval =
-            !deps.broker.isUrlAllowed(args.url) || settings.requireApprovalFor.includes('navigation');
+          const allowedNow =
+            typeof deps.broker.isUrlAllowedForSession === 'function'
+              ? deps.broker.isUrlAllowedForSession(current, args.url)
+              : deps.broker.isUrlAllowed(args.url);
+          const needsApproval = !allowedNow || settings.requireApprovalFor.includes('navigation');
           const approved = needsApproval
-            ? gated('browser_open', `打开网页 ${args.url}`, {
-                action: 'navigation',
-                url: args.url,
-                preview: args.url,
-                sessionId: deps.broker.sessionId(current),
-              })
+            ? await gated(
+                'browser_open',
+                `打开网页 ${args.url}`,
+                {
+                  action: 'navigation',
+                  url: args.url,
+                  preview: args.url,
+                  sessionId: deps.broker.sessionId(current),
+                },
+                context?.abortSignal,
+              )
             : false;
+          if (needsApproval && !approved) {
+            return fail(`打开网页 ${args.url} 需要用户审批。`);
+          }
           try {
             const result = await deps.broker.open(current, args.url, { allowUnlisted: approved });
-            return result.ok ? { output: [{ type: 'text', text: result.text }] } : fail(result.text);
+            if (!result.ok) return fail(result.text);
+            let landedUrl = extractCurrentUrl(result.text);
+            if (!landedUrl && authEnforcementEnabled()) {
+              const urlRes = await deps.broker.command(current, 'get', ['url']).catch(() => undefined);
+              landedUrl = urlRes?.ok ? extractCurrentUrl(urlRes.text) : undefined;
+            }
+            const gateResult = await maybeAutoEnforceAuthGate({
+              current,
+              url: landedUrl ?? args.url,
+              sourceTool: 'browser_open',
+              signal: context?.abortSignal,
+            });
+            if (gateResult) return gateResult;
+            resetTaskStall(current.taskId, landedUrl ?? args.url);
+            return { output: [{ type: 'text', text: result.text }] };
           } catch (error) {
             return fail(error instanceof Error ? error.message : String(error));
           }
@@ -108,14 +513,38 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
         description: '读取当前网页的 Accessibility Snapshot（默认仅交互元素，可用 interactiveOnly: false 查看全树）及 @ref。',
         deferred: true,
         parameters: Type.Object({ interactiveOnly: Type.Optional(Type.Boolean()) }),
-        execute: async (args): Promise<ToolExecutionResult> => {
+        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
+          const current = session();
           try {
             const result = await deps.broker.command(
-              session(),
+              current,
               'snapshot',
               args.interactiveOnly === false ? [] : ['-i'],
             );
-            return result.ok ? { output: [{ type: 'text', text: result.text }] } : fail(result.text);
+            if (!result.ok) return fail(result.text);
+            const currentUrl =
+              extractCurrentUrl(result.text) ??
+              (authEnforcementEnabled()
+                ? await deps.broker
+                    .command(current, 'get', ['url'])
+                    .then((res) => (res.ok ? extractCurrentUrl(res.text) : undefined))
+                    .catch(() => undefined)
+                : undefined);
+            const gateResult = await maybeAutoEnforceAuthGate({
+              current,
+              ...(currentUrl ? { url: currentUrl } : {}),
+              snapshotText: result.text,
+              sourceTool: 'browser_snapshot',
+              signal: context?.abortSignal,
+            });
+            if (gateResult) return gateResult;
+            return await withStallVisualFallback({
+              current,
+              tool: 'snapshot',
+              text: result.text,
+              ...(currentUrl ? { url: currentUrl } : {}),
+              snapshotText: result.text,
+            });
           } catch (error) {
             return fail(error instanceof Error ? error.message : String(error));
           }
@@ -128,12 +557,21 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
         deferred: true,
         parameters: Type.Object({ target: Type.Optional(Type.Union([Type.Literal('text'), Type.Literal('url')])) }),
         execute: async (args): Promise<ToolExecutionResult> => {
+          const current = session();
           try {
             const result =
               args.target === 'url'
-                ? await deps.broker.command(session(), 'get', ['url'])
-                : await deps.broker.command(session(), 'read');
-            return result.ok ? { output: [{ type: 'text', text: result.text }] } : fail(result.text);
+                ? await deps.broker.command(current, 'get', ['url'])
+                : await deps.broker.command(current, 'read');
+            if (!result.ok) return fail(result.text);
+            if (args.target === 'url') {
+              return { output: [{ type: 'text', text: result.text }] };
+            }
+            return await withStallVisualFallback({
+              current,
+              tool: 'read',
+              text: result.text,
+            });
           } catch (error) {
             return fail(error instanceof Error ? error.message : String(error));
           }
@@ -148,23 +586,69 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
           ref: Type.String({ description: '例如 @e1' }),
           consequential: Type.Optional(Type.Boolean()),
         }),
-        execute: async (args): Promise<ToolExecutionResult> => {
+        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
           const current = session();
           const risk = await deps.broker.clickRisk(current, args.ref);
           const consequential = args.consequential === true || risk.consequential;
           if (
             consequential &&
-            !gated('browser_click', `点击可能产生外部影响的元素 ${args.ref}`, {
-              action: risk.consequential ? 'external-submit' : 'destructive',
-              preview: risk.preview,
-              sessionId: deps.broker.sessionId(current),
-            })
+            !(await gated(
+              'browser_click',
+              `点击可能产生外部影响的元素 ${args.ref}`,
+              {
+                action: risk.consequential ? 'external-submit' : 'destructive',
+                preview: risk.preview,
+                sessionId: deps.broker.sessionId(current),
+              },
+              context?.abortSignal,
+            ))
           ) {
             return fail('此点击需要用户审批。');
           }
           try {
             const result = await deps.broker.command(current, 'click', [args.ref]);
-            return result.ok ? { output: [{ type: 'text', text: result.text }] } : fail(result.text);
+            if (!result.ok) return fail(result.text);
+            const authRedirectUrl =
+              typeof result.details?.authRedirectUrl === 'string' ? result.details.authRedirectUrl : undefined;
+            if (authRedirectUrl) {
+              const gateResult = await maybeAutoEnforceAuthGate({
+                current,
+                url: authRedirectUrl,
+                sourceTool: 'browser_click',
+                signal: context?.abortSignal,
+              });
+              if (gateResult) return gateResult;
+            } else if (authEnforcementEnabled() && risk.preview && /(?:登录|扫码|sign\s*in|log\s*in)/i.test(risk.preview)) {
+              const postSnap = await deps.broker.command(current, 'snapshot', ['-i']).catch(() => undefined);
+              const postUrl =
+                extractCurrentUrl(postSnap?.ok ? postSnap.text : undefined) ??
+                (await deps.broker
+                  .command(current, 'get', ['url'])
+                  .then((res) => (res.ok ? extractCurrentUrl(res.text) : undefined))
+                  .catch(() => undefined));
+              const gateResult = await maybeAutoEnforceAuthGate({
+                current,
+                ...(postUrl ? { url: postUrl } : {}),
+                ...(postSnap?.ok ? { snapshotText: postSnap.text } : {}),
+                sourceTool: 'browser_click',
+                signal: context?.abortSignal,
+              });
+              if (gateResult) return gateResult;
+              if (postSnap?.ok) {
+                return await withStallVisualFallback({
+                  current,
+                  tool: 'snapshot',
+                  text: `${result.text}\n\n${postSnap.text}`,
+                  ...(postUrl ? { url: postUrl } : {}),
+                  snapshotText: postSnap.text,
+                });
+              }
+            }
+            return await withStallVisualFallback({
+              current,
+              tool: 'click',
+              text: result.text,
+            });
           } catch (error) {
             return fail(error instanceof Error ? error.message : String(error));
           }
@@ -193,8 +677,13 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
         parameters: Type.Object({ ref: Type.String(), value: Type.String() }),
         execute: async (args): Promise<ToolExecutionResult> => {
           try {
-            const result = await deps.broker.command(session(), 'select', [args.ref, args.value]);
-            return result.ok ? { output: [{ type: 'text', text: result.text }] } : fail(result.text);
+            const current = session();
+            const result = await deps.broker.command(current, 'select', [args.ref, args.value]);
+            if (result.ok) {
+              resetTaskStall(current.taskId, getAutoState(current.taskId).stall?.url ?? '');
+              return { output: [{ type: 'text', text: result.text }] };
+            }
+            return fail(result.text);
           } catch (error) {
             return fail(error instanceof Error ? error.message : String(error));
           }
@@ -210,13 +699,32 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
           value: Type.String(),
           sensitive: Type.Optional(Type.Boolean()),
         }),
-        execute: async (args): Promise<ToolExecutionResult> => {
+        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
           if (args.sensitive) {
             return fail('密码、支付信息、验证码和密钥字段必须由用户在浏览器窗口中手动填写，请调用 browser_request_takeover。');
           }
+          const current = session();
+          if (typeof deps.broker.inputFieldRisk === 'function') {
+            const risk = await deps.broker.inputFieldRisk(current, args.ref);
+            if (risk.sensitive) {
+              const gateResult = await maybeAutoEnforceAuthGate({
+                current,
+                sourceTool: 'browser_fill',
+                forceKind: 'login',
+                forceReason: '检测到敏感凭据或验证码输入框',
+                signal: context?.abortSignal,
+              });
+              if (gateResult) return gateResult;
+              return fail('检测到敏感凭据/验证码输入框，必须由用户在浏览器窗口中手动填写，请调用 browser_request_takeover。');
+            }
+          }
           try {
-            const result = await deps.broker.command(session(), 'fill', [args.ref, args.value]);
-            return result.ok ? { output: [{ type: 'text', text: result.text }] } : fail(result.text);
+            const result = await deps.broker.command(current, 'fill', [args.ref, args.value]);
+            if (result.ok) {
+              resetTaskStall(current.taskId, getAutoState(current.taskId).stall?.url ?? '');
+              return { output: [{ type: 'text', text: result.text }] };
+            }
+            return fail(result.text);
           } catch (error) {
             return fail(error instanceof Error ? error.message : String(error));
           }
@@ -232,13 +740,32 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
           value: Type.String({ description: '要输入的文本' }),
           sensitive: Type.Optional(Type.Boolean()),
         }),
-        execute: async (args): Promise<ToolExecutionResult> => {
+        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
           if (args.sensitive) {
             return fail('密码、支付信息、验证码和密钥字段必须由用户在浏览器窗口中手动填写，请调用 browser_request_takeover。');
           }
+          const current = session();
+          if (typeof deps.broker.inputFieldRisk === 'function') {
+            const risk = await deps.broker.inputFieldRisk(current, args.ref);
+            if (risk.sensitive) {
+              const gateResult = await maybeAutoEnforceAuthGate({
+                current,
+                sourceTool: 'browser_type',
+                forceKind: 'login',
+                forceReason: '检测到敏感凭据或验证码输入框',
+                signal: context?.abortSignal,
+              });
+              if (gateResult) return gateResult;
+              return fail('检测到敏感凭据/验证码输入框，必须由用户在浏览器窗口中手动填写，请调用 browser_request_takeover。');
+            }
+          }
           try {
-            const result = await deps.broker.command(session(), 'type', [args.ref, args.value]);
-            return result.ok ? { output: [{ type: 'text', text: result.text }] } : fail(result.text);
+            const result = await deps.broker.command(current, 'type', [args.ref, args.value]);
+            if (result.ok) {
+              resetTaskStall(current.taskId, getAutoState(current.taskId).stall?.url ?? '');
+              return { output: [{ type: 'text', text: result.text }] };
+            }
+            return fail(result.text);
           } catch (error) {
             return fail(error instanceof Error ? error.message : String(error));
           }
@@ -292,7 +819,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
           target: Type.Optional(Type.String()),
           url: Type.Optional(Type.String()),
         }),
-        execute: async (args): Promise<ToolExecutionResult> => {
+        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
           const action = args.action ?? 'list';
           const command =
             action === 'list'
@@ -304,13 +831,23 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
                   : ['tab', 'close', ...(args.target ? [args.target] : [])];
           const current = session();
           let allowUnlisted = false;
-          if (action === 'new' && args.url && !deps.broker.isUrlAllowed(args.url)) {
-            allowUnlisted = gated('browser_tabs', `打开新标签页 ${args.url}`, {
-              action: 'navigation',
-              url: args.url,
-              preview: args.url,
-              sessionId: deps.broker.sessionId(current),
-            });
+          const urlAllowed =
+            !args.url ||
+            (typeof deps.broker.isUrlAllowedForSession === 'function'
+              ? deps.broker.isUrlAllowedForSession(current, args.url)
+              : deps.broker.isUrlAllowed(args.url));
+          if (action === 'new' && args.url && !urlAllowed) {
+            allowUnlisted = await gated(
+              'browser_tabs',
+              `打开新标签页 ${args.url}`,
+              {
+                action: 'navigation',
+                url: args.url,
+                preview: args.url,
+                sessionId: deps.broker.sessionId(current),
+              },
+              context?.abortSignal,
+            );
             if (!allowUnlisted) return fail('打开新标签页需要用户审批。');
           }
           try {
@@ -328,9 +865,15 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
         deferred: true,
         parameters: Type.Object({ value: Type.String() }),
         execute: async (args): Promise<ToolExecutionResult> => {
+          const current = session();
           try {
-            const result = await deps.broker.command(session(), 'wait', [args.value]);
-            return result.ok ? { output: [{ type: 'text', text: result.text }] } : fail(result.text);
+            const result = await deps.broker.command(current, 'wait', [args.value]);
+            if (!result.ok) return fail(result.text);
+            return await withStallVisualFallback({
+              current,
+              tool: 'wait',
+              text: result.text,
+            });
           } catch (error) {
             return fail(error instanceof Error ? error.message : String(error));
           }
@@ -367,7 +910,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
           ),
           snapshotAfter: Type.Optional(Type.Boolean({ description: '是否在批量操作结束后自动附带一次 snapshot -i，默认 true' })),
         }),
-        execute: async (args): Promise<ToolExecutionResult> => {
+        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
           const current = session();
           const settings = deps.broker.settings();
           let allowUnlisted = false;
@@ -380,15 +923,23 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
             if (step.action === 'open') {
               const targetUrl = step.url?.trim() ?? '';
               if (!targetUrl) return fail('batch 中 open 步骤缺少 url');
-              const needsApproval =
-                !deps.broker.isUrlAllowed(targetUrl) || settings.requireApprovalFor.includes('navigation');
+              const urlAllowed =
+                typeof deps.broker.isUrlAllowedForSession === 'function'
+                  ? deps.broker.isUrlAllowedForSession(current, targetUrl)
+                  : deps.broker.isUrlAllowed(targetUrl);
+              const needsApproval = !urlAllowed || settings.requireApprovalFor.includes('navigation');
               if (needsApproval) {
-                const approved = gated('browser_open', `打开网页 ${targetUrl}`, {
-                  action: 'navigation',
-                  url: targetUrl,
-                  preview: targetUrl,
-                  sessionId: deps.broker.sessionId(current),
-                });
+                const approved = await gated(
+                  'browser_open',
+                  `打开网页 ${targetUrl}`,
+                  {
+                    action: 'navigation',
+                    url: targetUrl,
+                    preview: targetUrl,
+                    sessionId: deps.broker.sessionId(current),
+                  },
+                  context?.abortSignal,
+                );
                 if (!approved) return fail(`打开未允许域名 ${targetUrl} 需要用户审批。`);
                 allowUnlisted = true;
               }
@@ -399,21 +950,56 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
               const risk = await deps.broker.clickRisk(current, ref);
               if (
                 risk.consequential &&
-                !gated('browser_click', `点击可能产生外部影响的元素 ${ref}`, {
-                  action: 'external-submit',
-                  preview: risk.preview,
-                  sessionId: deps.broker.sessionId(current),
-                })
+                !(await gated(
+                  'browser_click',
+                  `点击可能产生外部影响的元素 ${ref}`,
+                  {
+                    action: 'external-submit',
+                    preview: risk.preview,
+                    sessionId: deps.broker.sessionId(current),
+                  },
+                  context?.abortSignal,
+                ))
               ) {
                 return fail(`批量操作中的高风险点击 ${ref} 需要用户审批。`);
               }
               commands.push(['click', ref]);
             } else if (step.action === 'fill') {
-              if (!step.ref?.trim()) return fail('batch 中 fill 步骤缺少 ref');
-              commands.push(['fill', step.ref.trim(), step.value ?? '']);
+              const ref = step.ref?.trim() ?? '';
+              if (!ref) return fail('batch 中 fill 步骤缺少 ref');
+              if (typeof deps.broker.inputFieldRisk === 'function') {
+                const risk = await deps.broker.inputFieldRisk(current, ref);
+                if (risk.sensitive) {
+                  const gateResult = await maybeAutoEnforceAuthGate({
+                    current,
+                    sourceTool: 'browser_batch',
+                    forceKind: 'login',
+                    forceReason: '检测到敏感凭据或验证码输入框',
+                    signal: context?.abortSignal,
+                  });
+                  if (gateResult) return gateResult;
+                  return fail('检测到敏感凭据/验证码输入框，禁止传入 browser_batch，请改用 browser_request_takeover。');
+                }
+              }
+              commands.push(['fill', ref, step.value ?? '']);
             } else if (step.action === 'type') {
-              if (!step.ref?.trim()) return fail('batch 中 type 步骤缺少 ref');
-              commands.push(['type', step.ref.trim(), step.value ?? '']);
+              const ref = step.ref?.trim() ?? '';
+              if (!ref) return fail('batch 中 type 步骤缺少 ref');
+              if (typeof deps.broker.inputFieldRisk === 'function') {
+                const risk = await deps.broker.inputFieldRisk(current, ref);
+                if (risk.sensitive) {
+                  const gateResult = await maybeAutoEnforceAuthGate({
+                    current,
+                    sourceTool: 'browser_batch',
+                    forceKind: 'login',
+                    forceReason: '检测到敏感凭据或验证码输入框',
+                    signal: context?.abortSignal,
+                  });
+                  if (gateResult) return gateResult;
+                  return fail('检测到敏感凭据/验证码输入框，禁止传入 browser_batch，请改用 browser_request_takeover。');
+                }
+              }
+              commands.push(['type', ref, step.value ?? '']);
             } else if (step.action === 'press') {
               commands.push(['press', step.value?.trim() || 'Enter']);
             } else if (step.action === 'select') {
@@ -439,10 +1025,31 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
           try {
             const batchRes = await deps.broker.batch(current, commands, { allowUnlisted, bail: true });
             if (!batchRes.ok) return fail(batchRes.text);
+            const authRedirectUrl =
+              typeof batchRes.details?.authRedirectUrl === 'string'
+                ? batchRes.details.authRedirectUrl
+                : undefined;
             if (args.snapshotAfter === false) {
+              if (authRedirectUrl) {
+                const gateResult = await maybeAutoEnforceAuthGate({
+                  current,
+                  url: authRedirectUrl,
+                  sourceTool: 'browser_batch',
+                  signal: context?.abortSignal,
+                });
+                if (gateResult) return gateResult;
+              }
               return { output: [{ type: 'text', text: batchRes.text || '批量操作执行完成。' }] };
             }
             const snap = await deps.broker.command(current, 'snapshot', ['-i']);
+            const gateResult = await maybeAutoEnforceAuthGate({
+              current,
+              ...(authRedirectUrl ? { url: authRedirectUrl } : {}),
+              ...(snap.ok ? { snapshotText: snap.text } : {}),
+              sourceTool: 'browser_batch',
+              signal: context?.abortSignal,
+            });
+            if (gateResult) return gateResult;
             const parts = [batchRes.text || '批量操作执行完成。'];
             if (snap.ok && snap.text.trim()) {
               parts.push(`最新页面快照：\n${snap.text}`);
@@ -457,9 +1064,8 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
       defineTool({
         name: 'browser_request_takeover',
         description:
-          '当遇到需要用户本人处理的环节（如账号登录、微信/App扫码、手机短信验证码、人机验证 CAPTCHA、账号注册提交确认或支付）时调用。' +
-          '工具默认截取当前页面（或指定二维码区域）在聊天接管卡片中展示以便用户直接扫码，必要时置顶真实浏览器窗口并暂停等待；用户在扫码或浏览器内操作完毕点击「我已完成，继续执行」后，工具会立刻返回操作后的最新 URL 与交互快照。',
-        deferred: true,
+          '当遇到需要用户本人处理的环节（login / signin / auth / QR / captcha / 登录 / 扫码 / 二维码 / 微信扫码 / 手机短信验证码 / 人机验证 / 账号注册提交确认 / 支付）时调用。' +
+          '工具会自动切换并截取当前页面或二维码在聊天接管卡片中展示以便用户直接扫码，必要时置顶真实浏览器窗口并暂停等待；用户点击「我已完成，继续执行」后立刻返回操作后的最新 URL 与交互快照。',
         parameters: Type.Object({
           reason: Type.String({ description: '简短标题，例如「需要登录小红书账号」或「请完成手机号注册验证」' }),
           instructions: Type.String({
@@ -494,97 +1100,21 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
         }),
         execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
           const current = session();
-          const kind: BrowserTakeoverKind = args.kind ?? 'other';
-          try {
-            const selector = args.screenshotSelector?.trim() || undefined;
-            const qrOutcome: QrLoginSwitchResult =
-              kind === 'login' &&
-              args.preferQrLogin !== false &&
-              !selector &&
-              typeof deps.broker.trySwitchToQrLogin === 'function'
-                ? await deps.broker.trySwitchToQrLogin(current).catch(() => ({ switched: false }))
-                : { switched: false };
-
-            const urlBeforeRes = await deps.broker.command(current, 'get', ['url']).catch(() => undefined);
-            const urlBefore = urlBeforeRes?.ok ? extractCurrentUrl(urlBeforeRes.text) : undefined;
-
-            let screenshot: { taskId: string; relPath: string } | undefined;
-            if (args.captureScreenshot !== false) {
-              let shot = await deps.broker
-                .screenshot(current, selector ? { selector } : {})
-                .catch(() => ({ ok: false, text: '', path: undefined, relPath: undefined }));
-              if (!shot.ok && selector) {
-                shot = await deps.broker
-                  .screenshot(current)
-                  .catch(() => ({ ok: false, text: '', path: undefined, relPath: undefined }));
-              }
-              let relPath = shot.ok ? shot.relPath : undefined;
-              if (!relPath && shot.ok && shot.path) {
-                const workspaceRoot = deps.workspace();
-                if (workspaceRoot) {
-                  const resolvedRoot = path.resolve(workspaceRoot);
-                  const resolvedShot = path.resolve(shot.path);
-                  const prefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : `${resolvedRoot}${path.sep}`;
-                  if (resolvedShot.startsWith(prefix)) {
-                    relPath = path.relative(resolvedRoot, resolvedShot).replace(/\\/g, '/');
-                  }
-                }
-              }
-              if (shot.ok && relPath) {
-                screenshot = { taskId: current.taskId, relPath };
-              }
-            }
-
-            if (!(kind === 'login' && Boolean(screenshot) && !qrOutcome.passwordOnly)) {
-              await deps.broker.show(current.taskId).catch(() => undefined);
-            }
-
-            if (!deps.requestTakeover) {
-              return fail('当前宿主环境未挂载浏览器人工接管通道，请通过 escalate 请示用户手动操作。');
-            }
-
-            const baseInstructions = args.instructions.trim();
-            const effectiveInstructions =
-              qrOutcome.switched && !/扫码|二维码|qr/i.test(baseInstructions)
-                ? `${baseInstructions}\n（已自动切换至扫码登录视图，可直接手机扫码；如需改用密码登录请点击下方「打开 / 聚焦浏览器」。）`
-                : baseInstructions;
-
-            const outcome = await deps.requestTakeover({
-              taskId: current.taskId,
-              title: args.reason.trim(),
-              instructions: effectiveInstructions,
-              kind,
-              ...(urlBefore ? { url: urlBefore } : {}),
-              sessionId: deps.broker.sessionId(current),
-              ...(screenshot ? { screenshot } : {}),
-              ...(selector ? { screenshotSelector: selector } : {}),
-              ...(context?.abortSignal ? { signal: context.abortSignal } : {}),
-            });
-
-            if (!outcome.completed) {
-              return {
-                output: [
-                  {
-                    type: 'text',
-                    text: `用户未继续本次浏览器接管（${args.reason}）${outcome.note ? `：${outcome.note}` : ''}。请勿自行绕过或重试，如实向用户汇报当前状态或调整方案。`,
-                  },
-                ],
-              };
-            }
-
-            const afterUrlRes = await deps.broker.command(current, 'get', ['url']).catch(() => undefined);
-            const afterUrl = (afterUrlRes?.ok ? extractCurrentUrl(afterUrlRes.text) : undefined) ?? urlBefore ?? '';
-            const afterSnap = await deps.broker.command(current, 'snapshot', ['-i']).catch(() => undefined);
-
-            const summaryLines = [
-              `用户在真实浏览器中已完成「${args.reason}」操作${outcome.note ? `（用户附言：${outcome.note}）` : ''}。`,
-              ...(afterUrl ? [`当前页面 URL：${afterUrl}`] : []),
-              ...(afterSnap?.ok && afterSnap.text.trim() ? [`\n当前页面可交互元素快照：\n${afterSnap.text}`] : []),
-            ];
-            return { output: [{ type: 'text', text: summaryLines.join('\n') }] };
-          } catch (error) {
-            return fail(error instanceof Error ? error.message : String(error));
+          const takeover = await runBrowserTakeover({
+            current,
+            reason: args.reason,
+            instructions: args.instructions,
+            kind: args.kind ?? 'other',
+            ...(args.preferQrLogin !== undefined ? { preferQrLogin: args.preferQrLogin } : {}),
+            ...(args.captureScreenshot !== undefined ? { captureScreenshot: args.captureScreenshot } : {}),
+            ...(args.screenshotSelector ? { screenshotSelector: args.screenshotSelector } : {}),
+            ...(context?.abortSignal ? { signal: context.abortSignal } : {}),
+          });
+          if (!takeover.completed) {
+            const originKey = resolveOriginKey(takeover.urlBefore);
+            getAutoState(current.taskId).declinedOrigins.add(originKey);
           }
+          return takeover.result;
         },
       }),
 
@@ -612,26 +1142,8 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
             const output: NonNullable<ToolExecutionResult['output']> = [
               { type: 'text', text: `${result.text}\n产物：${result.path ?? ''}` },
             ];
-            if (result.path) {
-              try {
-                const stat = await fs.promises.stat(result.path);
-                if (stat.isFile() && stat.size > 0 && stat.size <= MAX_INLINE_SCREENSHOT_BYTES) {
-                  const bytes = await fs.promises.readFile(result.path);
-                  const compressed = await compressImageForToolOutput(
-                    bytes,
-                    'image/png',
-                    deps.imageProcessor ?? createWorkerImageProcessor(),
-                  );
-                  if (compressed) {
-                    output.unshift({ type: 'image', data: compressed.data, mimeType: compressed.mimeType });
-                  } else {
-                    output.unshift({ type: 'image', data: bytes.toString('base64'), mimeType: 'image/png' });
-                  }
-                }
-              } catch {
-                // Keep text fallback if file could not be read.
-              }
-            }
+            const image = await readInlineImage(result.path);
+            if (image) output.unshift(image);
             return { output, details: { artifact: result.path ?? '' } };
           } catch (error) {
             return fail(error instanceof Error ? error.message : String(error));
@@ -644,15 +1156,20 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
         description: '下载当前页面文件到任务产物目录，需要用户审批。',
         deferred: true,
         parameters: Type.Object({ selector: Type.String({ description: '触发下载的链接或按钮选择器/ref' }), filename: Type.Optional(Type.String()) }),
-        execute: async (args): Promise<ToolExecutionResult> => {
+        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
           const current = session();
           if (
             deps.broker.settings().requireApprovalFor.includes('download') &&
-            !gated('browser_download', '下载网页文件', {
-              action: 'download',
-              preview: args.selector,
-              sessionId: deps.broker.sessionId(current),
-            })
+            !(await gated(
+              'browser_download',
+              '下载网页文件',
+              {
+                action: 'download',
+                preview: args.selector,
+                sessionId: deps.broker.sessionId(current),
+              },
+              context?.abortSignal,
+            ))
           ) {
             return fail('下载需要用户审批。');
           }
@@ -672,7 +1189,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
         description: '将当前任务工作区内的文件上传到网页，需要用户审批。不能访问工作区之外的路径。',
         deferred: true,
         parameters: Type.Object({ selector: Type.String(), path: Type.String() }),
-        execute: async (args): Promise<ToolExecutionResult> => {
+        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
           const root = deps.workspace();
           if (!root) return fail('当前任务没有可用工作区');
           const target = path.resolve(root, args.path);
@@ -688,11 +1205,16 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
             const current = session();
             if (
               deps.broker.settings().requireApprovalFor.includes('upload') &&
-              !gated('browser_upload', `上传文件 ${args.path}`, {
-                action: 'upload',
-                preview: args.path,
-                sessionId: deps.broker.sessionId(current),
-              })
+              !(await gated(
+                'browser_upload',
+                `上传文件 ${args.path}`,
+                {
+                  action: 'upload',
+                  preview: args.path,
+                  sessionId: deps.broker.sessionId(current),
+                },
+                context?.abortSignal,
+              ))
             ) {
               return fail('上传需要用户审批。');
             }

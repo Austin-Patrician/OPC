@@ -1,4 +1,5 @@
 import type { CatalogModel, CatalogProvider, ModelOption, ProviderConfig } from '@opc/shared/domain';
+import { WORDLESS_PROVIDER_ID } from '@opc/shared/domain';
 
 /** One row in the image-model table: built-in, stored, or both. */
 export interface ImageModelView {
@@ -119,7 +120,11 @@ export function buildImageProviders(
     });
   }
 
-  return entries.sort((a, b) => a.name.localeCompare(b.name));
+  return entries.sort((a, b) => {
+    if (a.id === WORDLESS_PROVIDER_ID && b.id !== WORDLESS_PROVIDER_ID) return -1;
+    if (b.id === WORDLESS_PROVIDER_ID && a.id !== WORDLESS_PROVIDER_ID) return 1;
+    return a.name.localeCompare(b.name);
+  });
 }
 
 /** Chat protocol first: image rows carry their own `api` anyway. */
@@ -181,6 +186,11 @@ export function mergeImageModels(
       contextWindow: converted.contextWindow ?? model.contextWindow,
       vision: converted.vision ?? model.vision,
       reasoning: converted.reasoning ?? model.reasoning,
+      inputUsdPerM: model.inputUsdPerM ?? converted.inputUsdPerM,
+      outputUsdPerM: model.outputUsdPerM ?? converted.outputUsdPerM,
+      cacheReadUsdPerM: model.cacheReadUsdPerM ?? converted.cacheReadUsdPerM,
+      cacheWriteUsdPerM: model.cacheWriteUsdPerM ?? converted.cacheWriteUsdPerM,
+      tiers: model.tiers ?? converted.tiers,
     };
   });
 

@@ -93,4 +93,9 @@ describe('Router Worker capability directory', () => {
     expect(text).toContain('已启用办公技能');
     expect(text).toContain('PDF 工具箱、表格工具箱');
   });
+
+  it('exposes browser_request_takeover in Router capability summary', () => {
+    const result = summarizeWorkerTools(['browser_open', 'browser_request_takeover', 'bash']);
+    expect(result.tools).toEqual(['browser_open', 'browser_request_takeover', 'bash']);
+  });
 });

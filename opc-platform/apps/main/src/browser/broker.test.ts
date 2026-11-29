@@ -7,9 +7,11 @@ import {
   browserDomainAllowed,
   BrowserBroker,
   buildAgentBrowserArgs,
+  detectLoginGate,
   extractExecFailureText,
   findQrLoginSwitchRef,
   isBrowserActionRisky,
+  isLoginAuthUrl,
   isStaleDaemonError,
   isTabGoneError,
 } from './broker';
@@ -241,6 +243,13 @@ describe('BrowserBroker snapshot cache', () => {
       relPath: expect.stringMatching(/^browser\/screenshot-.*\.png$/),
       url: 'https://creator.xiaohongshu.com/login',
     });
+
+    // When artifact registrar reports missing PNG on disk, screenshot/capturePreview fail cleanly instead of throwing
+    broker.setArtifactRegistrar(() => {
+      throw new Error('浏览器产物文件不存在');
+    });
+    const missingFileRes = await broker.capturePreview('task-qr');
+    expect(missingFileRes).toEqual({ ok: false, error: '浏览器产物文件不存在' });
 
     await broker.dispose();
     db.close();
@@ -484,6 +493,254 @@ describe('BrowserBroker error clarity & self-healing', () => {
     expect(clickCalls).toBe(1);
     expect(clickFailed.text).toContain('已自动重置会话');
     expect(broker.sessionId(input)).toBe(`${initialSessionId}-r2`);
+
+    await broker.dispose();
+    db.close();
+  });
+});
+
+describe('Login gate detection, session domains, and QR resilience', () => {
+  it('isLoginAuthUrl 与 detectLoginGate 精准识别登录/认证/验证码门禁并避免普通页面误报', () => {
+    expect(isLoginAuthUrl('https://passport.jd.com/new/login.aspx')).toBe(true);
+    expect(isLoginAuthUrl('https://open.weixin.qq.com/connect/qrconnect?appid=wx123')).toBe(true);
+    expect(isLoginAuthUrl('https://www.xiaohongshu.com/login')).toBe(true);
+    expect(isLoginAuthUrl('https://app.example.com/#/login')).toBe(true);
+    expect(isLoginAuthUrl('https://sso.feishu.cn/accounts/page/login')).toBe(true);
+
+    expect(isLoginAuthUrl('https://id.wikipedia.org/wiki/Main_Page')).toBe(false);
+    expect(isLoginAuthUrl('https://blog.example.com/posts/login-design-guide')).toBe(false);
+    expect(isLoginAuthUrl('https://www.xiaohongshu.com/explore')).toBe(false);
+
+    expect(detectLoginGate({ url: 'https://passport.jd.com/new/login.aspx' })).toMatchObject({
+      detected: true,
+      kind: 'login',
+      isAuthUrl: true,
+    });
+    expect(
+      detectLoginGate({
+        url: 'https://www.xiaohongshu.com/explore',
+        snapshotText: '@e1 img "微信扫码二维码"\n@e2 button "刷新二维码"',
+      }),
+    ).toMatchObject({
+      detected: true,
+      kind: 'login',
+      hasQrHint: true,
+    });
+    expect(
+      detectLoginGate({
+        url: 'https://app.example.com/home',
+        snapshotText: '@e1 textbox "手机号"\n@e2 textbox "短信验证码"\n@e3 button "验证码登录"',
+      }),
+    ).toMatchObject({
+      detected: true,
+      kind: 'login',
+      hasCredentialInput: true,
+    });
+    expect(
+      detectLoginGate({
+        url: 'https://www.example.com/explore',
+        snapshotText: '@e1 textbox "手机号"\n@e2 button "获取验证码"\n@e3 button "登录"',
+      }),
+    ).toMatchObject({
+      detected: true,
+      kind: 'login',
+      hasCredentialInput: true,
+    });
+    expect(
+      detectLoginGate({
+        url: 'https://www.xiaohongshu.com/explore',
+        snapshotText: '@e1 tab "扫码登录" selected\n@e2 button "关闭"',
+      }),
+    ).toMatchObject({
+      detected: true,
+      kind: 'login',
+      hasQrHint: true,
+    });
+    expect(
+      detectLoginGate({
+        url: 'https://www.example.com/modal',
+        snapshotText: '@e1 generic "打开 App 扫一扫登录"\n@e2 img "扫码"',
+      }),
+    ).toMatchObject({
+      detected: true,
+      kind: 'login',
+      hasQrHint: true,
+    });
+    expect(
+      detectLoginGate({
+        url: 'https://www.example.com/article',
+        snapshotText: '@e1 heading "请完成安全验证"\n@e2 button "拖动滑块完成验证"',
+      }),
+    ).toMatchObject({
+      detected: true,
+      kind: 'captcha',
+    });
+
+    // Public search page with top-nav login link & newsletter email field must NOT trigger takeover
+    expect(
+      detectLoginGate({
+        url: 'https://www.example.com/search',
+        snapshotText: '@e1 searchbox "搜索内容"\n@e2 link "登录"\n@e3 textbox "输入邮箱订阅周报"\n@e4 button "Subscribe"',
+      }),
+    ).toMatchObject({ detected: false });
+  });
+
+  it('放行已批准站点的子域跳转、放行非黑名单跨站 SSO 登录页并保留 back 拦截', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'opc-broker-sso-'));
+    cleanupDirs.push(dir);
+    const db = openCompanyDatabase(path.join(dir, 'company.db'));
+    const install = new BrowserInstallService(db, dir);
+    install.setSettings({
+      enabled: true,
+      allowAllDomains: false,
+      allowedDomains: [],
+      blockedDomains: ['evil-sso.example.com', '*.evil-sso.example.com'],
+    });
+    const broker = new BrowserBroker(install, dir);
+    const input = { taskId: 'task-sso', threadId: 'th-sso', workerId: 'w-sso', userId: 'user' };
+
+    let nextGetUrl = 'https://creator.xiaohongshu.com/publish';
+    const runSpy = vi
+      .spyOn(broker as unknown as { run: (i: unknown, cmd: readonly string[]) => Promise<{ ok: boolean; text: string }> }, 'run')
+      .mockImplementation(async (_i, cmd) => {
+        if (cmd[0] === 'open') return { ok: true, text: 'https://www.xiaohongshu.com/explore' };
+        if (cmd[0] === 'get' && cmd[1] === 'url') return { ok: true, text: nextGetUrl };
+        return { ok: true, text: 'ok' };
+      });
+
+    // 1. User approves main domain -> *.xiaohongshu.com recorded for session
+    const openRes = await broker.open(input, 'https://www.xiaohongshu.com/explore', { allowUnlisted: true });
+    expect(openRes.ok).toBe(true);
+
+    // 2. Click navigates to creator.xiaohongshu.com -> allowed without back
+    nextGetUrl = 'https://creator.xiaohongshu.com/publish';
+    const subRes = await broker.command(input, 'click', ['@e2']);
+    expect(subRes.ok).toBe(true);
+    expect(runSpy).not.toHaveBeenCalledWith(input, ['back']);
+
+    // 3. Click redirects to cross-domain WeChat OAuth -> NOT bounced back, flagged with authRedirectUrl
+    nextGetUrl = 'https://open.weixin.qq.com/connect/qrconnect?appid=wx1';
+    const ssoRes = await broker.command(input, 'click', ['@e3']);
+    expect(ssoRes.ok).toBe(true);
+    expect(ssoRes.details?.authRedirectUrl).toBe('https://open.weixin.qq.com/connect/qrconnect?appid=wx1');
+    expect(runSpy).not.toHaveBeenCalledWith(input, ['back']);
+
+    // 4. Unrelated external non-auth domain still bounces back
+    nextGetUrl = 'https://ads.unrelated.example/promo';
+    const blockedExt = await broker.command(input, 'click', ['@e4']);
+    expect(blockedExt.ok).toBe(false);
+    expect(runSpy).toHaveBeenCalledWith(input, ['back']);
+
+    // 5. Blocked domain still bounces back even if its URL looks like /login
+    runSpy.mockClear();
+    nextGetUrl = 'https://login.evil-sso.example.com/login';
+    const blockedAuth = await broker.command(input, 'click', ['@e5']);
+    expect(blockedAuth.ok).toBe(false);
+    expect(runSpy).toHaveBeenCalledWith(input, ['back']);
+
+    await broker.dispose();
+    db.close();
+  });
+
+  it('inputFieldRisk 准确识别密码/手机号/验证码等敏感输入框且放行普通搜索框', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'opc-broker-input-risk-'));
+    cleanupDirs.push(dir);
+    const db = openCompanyDatabase(path.join(dir, 'company.db'));
+    const install = new BrowserInstallService(db, dir);
+    const broker = new BrowserBroker(install, dir);
+    const input = { taskId: 'task-ir', threadId: 'th-ir', workerId: 'w-ir', userId: 'user' };
+
+    vi.spyOn(
+      broker as unknown as { run: (i: unknown, cmd: readonly string[]) => Promise<{ ok: boolean; text: string }> },
+      'run',
+    ).mockResolvedValue({
+      ok: true,
+      text: [
+        '- searchbox "搜索文章" [ref=e1]',
+        '- textbox "请输入密码" [ref=e2]',
+        '- textbox "请输入手机号" [ref=e3]',
+        '- textbox "短信验证码" [ref=e4]',
+        '- button "验证码登录" [ref=e5]',
+      ].join('\n'),
+    });
+
+    expect((await broker.inputFieldRisk(input, '@e1')).sensitive).toBe(false);
+    expect((await broker.inputFieldRisk(input, '@e2')).sensitive).toBe(true);
+    expect((await broker.inputFieldRisk(input, '@e3')).sensitive).toBe(true);
+    expect((await broker.inputFieldRisk(input, '@e4')).sensitive).toBe(true);
+
+    await broker.dispose();
+    db.close();
+  });
+
+  it('trySwitchToQrLogin 检测跨域登录 iframe 并在切换扫码后轮询等待二维码渲染就绪', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'opc-broker-iframe-qr-'));
+    cleanupDirs.push(dir);
+    const db = openCompanyDatabase(path.join(dir, 'company.db'));
+    const install = new BrowserInstallService(db, dir);
+    const broker = new BrowserBroker(install, dir);
+    const input = { taskId: 'task-iframe', threadId: 'th-iframe', workerId: 'w-iframe', userId: 'user' };
+
+    let evalCount = 0;
+    const runSpy = vi
+      .spyOn(
+        broker as unknown as {
+          run: (i: unknown, cmd: readonly string[], opts?: { stdin?: string }) => Promise<{ ok: boolean; text: string }>;
+        },
+        'run',
+      )
+      .mockImplementation(async (_i, cmd) => {
+        if (cmd[0] === 'snapshot') {
+          return { ok: true, text: '- document' };
+        }
+        if (cmd[0] === 'eval') {
+          evalCount += 1;
+          if (evalCount === 1) {
+            return {
+              ok: true,
+              text: JSON.stringify({
+                clicked: false,
+                hasCredentialInput: false,
+                qrVisible: false,
+                hasCrossOriginLoginIframe: true,
+              }),
+            };
+          }
+          if (evalCount === 2) {
+            return {
+              ok: true,
+              text: JSON.stringify({ clicked: true, label: 'icon-qrcode', hasCredentialInput: true, qrVisible: false }),
+            };
+          }
+          if (evalCount === 3) {
+            return {
+              ok: true,
+              text: JSON.stringify({ qrVisible: false, hasCrossOriginLoginIframe: false, loading: true }),
+            };
+          }
+          return {
+            ok: true,
+            text: JSON.stringify({ qrVisible: true, hasCrossOriginLoginIframe: false, loading: false }),
+          };
+        }
+        return { ok: true, text: 'ok' };
+      });
+
+    const crossOriginRes = await broker.trySwitchToQrLogin(input);
+    expect(crossOriginRes).toEqual({
+      switched: false,
+      passwordOnly: false,
+      hasCrossOriginLoginIframe: true,
+    });
+
+    const readyPollRes = await broker.trySwitchToQrLogin(input);
+    expect(readyPollRes).toEqual({ switched: true, method: 'dom', label: 'icon-qrcode' });
+    expect(runSpy).toHaveBeenCalledWith(input, ['wait', '900']);
+    expect(runSpy).toHaveBeenCalledWith(input, ['wait', '700']);
+
+    runSpy.mockResolvedValueOnce({ ok: true, text: '@e1 img "扫码登录二维码"' });
+    const alreadyQrRes = await broker.trySwitchToQrLogin(input);
+    expect(alreadyQrRes).toEqual({ switched: false, passwordOnly: false, qrVisible: true });
 
     await broker.dispose();
     db.close();

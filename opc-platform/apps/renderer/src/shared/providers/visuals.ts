@@ -23,6 +23,7 @@ export interface ProviderVisual {
  * show up" rather than as an error.
  */
 export const PROVIDER_VISUALS: Record<string, ProviderVisual> = {
+  wordless: { color: '#18181B', initials: 'WL' },
   openai: { icon: 'openai.svg', color: '#10A37F', initials: 'AI' },
   anthropic: { icon: 'anthropic.svg', color: '#D97757', initials: 'AN' },
   google: { icon: 'gemini-color.svg', color: '#4285F4', initials: 'G' },
@@ -91,6 +92,7 @@ const ALIASES: Record<string, string> = {
   'xiaomi-token-plan-sgp': 'xiaomi',
   'minimax-cn': 'minimax',
   'volcengine-ark': 'volcengine',
+  dashscope: 'bailian',
   'openai-video': 'openai',
   'moonshotai-cn': 'moonshotai',
   'zai-coding-cn': 'zai',
@@ -113,6 +115,7 @@ const normalize = (value: string) => value.toLowerCase().replaceAll('_', '-').tr
 const VENDOR_PROVIDERS: Record<string, string> = {
   'black forest labs': 'black-forest-labs',
   'bytedance seed': 'bytedance',
+  'bytedance-seed': 'bytedance',
   bytedance: 'bytedance',
   google: 'google',
   krea: 'krea',

@@ -238,6 +238,23 @@ export function AppearancePage() {
           </Row>
         </Section>
 
+        <Section title={t('settings.language')}>
+          <Row label={t('settings.language')}>
+            <SelectField
+              ariaLabel={t('settings.language')}
+              value={prefs.locale}
+              onChange={(next) => prefs.setLocale(next as Locale)}
+              className="w-[11rem]"
+            >
+              {LOCALES.map((locale) => (
+                <option key={locale} value={locale}>
+                  {t(`settings.language.${locale}`)}
+                </option>
+              ))}
+            </SelectField>
+          </Row>
+        </Section>
+
         <Section
           title={t('settings.background')}
           description={t('settings.backgroundHint', {
@@ -536,23 +553,6 @@ export function AppearancePage() {
             >
               {t('settings.buddyResetPosAction')}
             </button>
-          </Row>
-        </Section>
-
-        <Section title={t('settings.language')}>
-          <Row label={t('settings.language')}>
-            <SelectField
-              ariaLabel={t('settings.language')}
-              value={prefs.locale}
-              onChange={(next) => prefs.setLocale(next as Locale)}
-              className="w-[11rem]"
-            >
-              {LOCALES.map((locale) => (
-                <option key={locale} value={locale}>
-                  {t(`settings.language.${locale}`)}
-                </option>
-              ))}
-            </SelectField>
           </Row>
         </Section>
 

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { ToolExecutionResult } from '@earendil-works/pi-durable';
@@ -44,6 +44,8 @@ function makeBrokerStub() {
   );
   const clickRisk = vi.fn(async () => ({ consequential: false }));
 
+  const open = vi.fn(async (_input: unknown, url: string) => ({ ok: true, text: url }));
+  const inputFieldRisk = vi.fn(async (_input: unknown, _ref: string) => ({ sensitive: false }));
   const broker = {
     settings: () => ({
       enabled: true,
@@ -60,15 +62,18 @@ function makeBrokerStub() {
       maxOutputBytes: 32_000,
     }),
     isUrlAllowed: (url: string) => url.includes('xiaohongshu.com'),
+    isUrlAllowedForSession: (_input: unknown, url: string) => url.includes('xiaohongshu.com'),
     sessionId: () => 'opc-session-1',
     show,
+    open,
     command,
     batch,
     screenshot,
     clickRisk,
+    inputFieldRisk,
   } as unknown as BrowserBroker;
 
-  return { broker, show, command, batch, screenshot, clickRisk };
+  return { broker, show, open, command, batch, screenshot, clickRisk, inputFieldRisk };
 }
 
 function getTool(ext: ReturnType<typeof createBrowserToolExtension>, name: string) {
@@ -493,6 +498,315 @@ describe('browserTool 人机接管与高效工具集', () => {
     await work.answerFor({ reportId: cards[2]!.reportId, text: '已完成', allow: true, scope: 'once' });
     await p3;
 
+    // 4. Cross-origin login iframe without verified QR calls show() even when screenshot succeeds
+    show.mockClear();
+    trySwitchToQrLogin.mockResolvedValueOnce({
+      switched: false,
+      passwordOnly: false,
+      hasCrossOriginLoginIframe: true,
+    } as never);
+    const p4 = takeoverTool.execute({
+      reason: '需要完成第三方扫码登录',
+      instructions: '请在弹窗中扫码完成登录。',
+      kind: 'login',
+    });
+    for (let i = 0; i < 20 && cards.length < 4; i += 1) {
+      await new Promise((r) => setImmediate(r));
+    }
+    expect(show).toHaveBeenCalledWith(created.id);
+    await work.answerFor({ reportId: cards[3]!.reportId, text: '已完成', allow: true, scope: 'once' });
+    await p4;
+
     await work.dispose();
+  });
+
+  it('browser_request_takeover 直接挂载（非 deferred）且自动拦截登录页/SSO跳转/敏感输入框并阻止空转', async () => {
+    const takeovers: BrowserTakeoverRequest[] = [];
+    let takeoverCompleted = true;
+    const requestTakeover = vi.fn(async (req: BrowserTakeoverRequest) => {
+      takeovers.push(req);
+      return { completed: takeoverCompleted, ...(takeoverCompleted ? { note: '已完成扫码' } : { note: '暂不登录' }) };
+    });
+
+    const { broker, open, command, screenshot, show, inputFieldRisk } = makeBrokerStub();
+    let currentUrl = 'https://www.xiaohongshu.com/login';
+    let postSnapshot = '@e1 textbox "搜索"\n@e2 button "发布"';
+    open.mockImplementation(async (_i, _u) => ({ ok: true, text: currentUrl }));
+    command.mockImplementation(async (_i, cmd) => {
+      if (cmd === 'get') return { ok: true, text: currentUrl };
+      if (cmd === 'snapshot') return { ok: true, text: postSnapshot };
+      return { ok: true, text: 'ok' };
+    });
+    screenshot.mockResolvedValue({
+      ok: true,
+      text: 'ok',
+      path: path.join(dir, 'browser/shot-qr.png'),
+      relPath: 'browser/shot-qr.png',
+    } as never);
+
+    const ext = createBrowserToolExtension({
+      broker,
+      taskId: () => 't-auth-1',
+      threadId: () => 'th-auth-1',
+      workerId: 'w-auth',
+      userId: 'user',
+      workspace: () => dir,
+      requestTakeover,
+    });
+
+    // 1. browser_request_takeover is NOT deferred so models always see it upfront
+    const takeoverDef = ext.tools?.find((t) => t.name === 'browser_request_takeover');
+    expect(takeoverDef?.deferred).not.toBe(true);
+
+    // 2. browser_open landing on /login automatically invokes takeover without waiting for LLM
+    const openTool = getTool(ext, 'browser_open');
+    const openRes = await openTool.execute({ url: 'https://www.xiaohongshu.com/explore' });
+    expect(requestTakeover).toHaveBeenCalledTimes(1);
+    expect(takeovers[0]?.kind).toBe('login');
+    expect((openRes.output?.[0] as { text: string }).text).toContain('已完成扫码');
+
+    // 3. browser_snapshot seeing QR login modal auto-triggers takeover; 2nd consecutive time on same origin stays at attempt #2; 3rd trips circuit breaker
+    postSnapshot = '@e1 img "微信扫码二维码"\n@e2 button "刷新二维码"';
+    currentUrl = 'https://www.xiaohongshu.com/explore';
+    const snapTool = getTool(ext, 'browser_snapshot');
+    const snapAuto1 = await snapTool.execute({});
+    expect(requestTakeover).toHaveBeenCalledTimes(2);
+    expect((snapAuto1.output?.[0] as { text: string }).text).toContain('已完成扫码');
+
+    const snapCircuitBroken = await snapTool.execute({});
+    expect(requestTakeover).toHaveBeenCalledTimes(2);
+    expect(snapCircuitBroken.isError).toBe(true);
+    expect((snapCircuitBroken.output?.[0] as { text: string }).text).toContain('已停止自动重试');
+
+    // 4. browser_click with cross-domain authRedirectUrl triggers takeover on new origin; cancelling marks origin declined
+    currentUrl = 'https://open.weixin.qq.com/connect/qrconnect';
+    command.mockImplementationOnce(async () => ({
+      ok: true,
+      text: 'clicked',
+      details: { authRedirectUrl: 'https://open.weixin.qq.com/connect/qrconnect' },
+    }));
+    takeoverCompleted = false;
+    const clickTool = getTool(ext, 'browser_click');
+    const clickDeclined = await clickTool.execute({ ref: '@e5' });
+    expect(requestTakeover).toHaveBeenCalledTimes(3);
+    expect((clickDeclined.output?.[0] as { text: string }).text).toContain('用户未继续本次浏览器接管');
+
+    const snapAfterDecline = await snapTool.execute({});
+    expect(requestTakeover).toHaveBeenCalledTimes(3);
+    expect(snapAfterDecline.isError).toBe(true);
+    expect((snapAfterDecline.output?.[0] as { text: string }).text).toContain('此前已取消');
+
+    // 5. browser_fill / browser_type intercept password field even when sensitive flag is omitted
+    takeoverCompleted = true;
+    currentUrl = 'https://accounts.freshsite.test/signin';
+    postSnapshot = '@e1 textbox "搜索"\n@e2 button "开始"';
+    inputFieldRisk.mockResolvedValue({ sensitive: true, preview: '- textbox "请输入密码" [ref=e4]' } as never);
+    const fillTool = getTool(ext, 'browser_fill');
+    await fillTool.execute({ ref: '@e4', value: 'guess-123' });
+    expect(command).not.toHaveBeenCalledWith(expect.anything(), 'fill', expect.anything());
+    expect(requestTakeover).toHaveBeenCalledTimes(4);
+
+    // 6. Screenshot failure adds explicit guidance note in instructions and focuses browser window
+    currentUrl = 'https://passport.another-site.test/login';
+    screenshot.mockResolvedValue({ ok: false, text: 'timeout', path: '' } as never);
+    await openTool.execute({ url: 'https://www.xiaohongshu.com/other' });
+    expect(show).toHaveBeenCalledWith('t-auth-1');
+    expect(takeovers[4]?.instructions).toContain('未能自动截取页面二维码');
+  });
+
+  it('WorkService 对未放行域名发起阻塞审批并在用户仅本次放行（once）后立即放行当前调用且不持久化到下一次', async () => {
+    const cards: Array<{ reportId: string; tool: string }> = [];
+    const work = new WorkService({
+      db,
+      threads,
+      paths: {
+        userData: dir,
+        database: path.join(dir, 'company.db'),
+        workspaceDir: path.join(dir, 'workspace'),
+        agentsDir: path.join(dir, 'agents'),
+        artifactsDir: path.join(dir, 'artifacts'),
+        attachmentsDir: path.join(dir, 'attachments'),
+      } as never,
+      upsertTaskCard: () => undefined,
+      onApprovalCard: ({ report, tool }) => {
+        cards.push({ reportId: report.id, tool });
+      },
+    });
+
+    const template = threads.createWorker({ name: '浏览助手', template: 'research' });
+    const thread = threads.createThread({ title: '访问新站点', goal: '打开目标站点' });
+    const first = work.createTask({
+      title: thread.title,
+      contract: {
+        objective: thread.goal,
+        deliverable: 'output/page.md',
+        outputs: [{ kind: 'file', path: 'output/page.md', description: '页面摘要' }],
+      },
+      assigneeId: template.id,
+      threadId: thread.id,
+      estTokens: 5_000,
+    });
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    const created = first.task;
+    tasks.setStatus(created.id, 'running');
+
+    const { broker, open } = makeBrokerStub();
+    const ext = createBrowserToolExtension({
+      broker,
+      taskId: () => created.id,
+      threadId: () => thread.id,
+      workerId: created.workerId!,
+      userId: 'user',
+      workspace: () => dir,
+      authorize: (tool, title, metadata, signal) =>
+        work.requestToolApproval({
+          taskId: created.id,
+          tool,
+          title,
+          ...(metadata ? { browser: metadata } : {}),
+          ...(signal ? { signal } : {}),
+        }),
+    });
+
+    const openTool = getTool(ext, 'browser_open');
+    let settled = false;
+    const firstOpenPromise = openTool.execute({ url: 'https://new-platform.example.com/home' }).then((res) => {
+      settled = true;
+      return res;
+    });
+
+    for (let i = 0; i < 20 && cards.length === 0; i += 1) {
+      await new Promise((r) => setImmediate(r));
+    }
+    expect(settled).toBe(false);
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.tool).toBe('browser_open');
+    expect(threads.getThread(thread.id)?.state).toBe('waiting');
+
+    await work.answerFor({ reportId: cards[0]!.reportId, text: '', allow: true, scope: 'once' });
+    const firstResult = await firstOpenPromise;
+    expect(firstResult.isError).toBeUndefined();
+    expect(open).toHaveBeenCalledWith(expect.anything(), 'https://new-platform.example.com/home', {
+      allowUnlisted: true,
+    });
+
+    // Because scope was 'once', a second unlisted open prompts again instead of auto-passing
+    const secondOpenPromise = openTool.execute({ url: 'https://another-platform.example.com' });
+    for (let i = 0; i < 20 && cards.length < 2; i += 1) {
+      await new Promise((r) => setImmediate(r));
+    }
+    expect(cards).toHaveLength(2);
+    await work.answerFor({ reportId: cards[1]!.reportId, text: '不许打开', allow: false, scope: 'once' });
+    const secondResult = await secondOpenPromise;
+    expect(secondResult.isError).toBe(true);
+
+    await work.dispose();
+  });
+
+  it('同页空转或无交互快照自动附带截图提示，点击同URL登录弹出接管，且状态按 taskId 隔离并支持复位', async () => {
+    const pngPath = path.join(dir, 'stall-screen.png');
+    writeFileSync(
+      pngPath,
+      Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
+    );
+
+    const requestTakeover = vi.fn(async (_req: BrowserTakeoverRequest) => ({ completed: true, note: '已登录' }));
+    const { broker, open, command, screenshot, clickRisk } = makeBrokerStub();
+    let activeTaskId = 't-stall-1';
+    let currentUrl = 'https://www.xiaohongshu.com/explore';
+    let currentSnap = '@e1 link "登录"\n@e2 button "发现"';
+
+    open.mockImplementation(async (_i, _u) => ({ ok: true, text: currentUrl }));
+    command.mockImplementation(async (_i, cmd) => {
+      if (cmd === 'get') return { ok: true, text: currentUrl };
+      if (cmd === 'snapshot') return { ok: true, text: currentSnap };
+      return { ok: true, text: 'ok' };
+    });
+    screenshot.mockResolvedValue({ ok: true, text: 'ok', path: pngPath, relPath: 'stall-screen.png' } as never);
+
+    const ext = createBrowserToolExtension({
+      broker,
+      taskId: () => activeTaskId,
+      threadId: () => 'th-shared',
+      workerId: 'w-stall',
+      userId: 'user',
+      workspace: () => dir,
+      requestTakeover,
+    });
+
+    const openTool = getTool(ext, 'browser_open');
+    const snapTool = getTool(ext, 'browser_snapshot');
+    const clickTool = getTool(ext, 'browser_click');
+    const waitTool = getTool(ext, 'browser_wait');
+
+    // 1. Empty / non-interactive snapshot (e.g. iframe/canvas modal) immediately attaches screenshot + stop-spinning guidance
+    await openTool.execute({ url: 'https://www.xiaohongshu.com/explore' });
+    currentSnap = '- document';
+    const emptySnap = await snapTool.execute({});
+    expect((emptySnap.output?.[0] as { text: string }).text).toContain('[防空转提示]');
+    expect(emptySnap.output?.some((item) => item.type === 'image')).toBe(true);
+
+    // 2. Normal page: 1st snapshot has no image; repeated click + unchanged snapshot on same URL triggers stall screenshot
+    await openTool.execute({ url: 'https://www.xiaohongshu.com/explore' });
+    screenshot.mockClear();
+    currentSnap = '@e1 button "发现"\n@e2 link "笔记"';
+    const snap1 = await snapTool.execute({});
+    expect(snap1.output?.some((item) => item.type === 'image')).toBe(false);
+    await waitTool.execute({ value: '1000' });
+    expect(screenshot).not.toHaveBeenCalled();
+    const snapStalled = await snapTool.execute({});
+    expect(screenshot).toHaveBeenCalledTimes(1);
+    expect((snapStalled.output?.[0] as { text: string }).text).toContain('[防空转提示]');
+    expect(snapStalled.output?.some((item) => item.type === 'image')).toBe(true);
+
+    // 3. Clicking a login button that pops a same-URL login modal triggers takeover even without authRedirectUrl
+    clickRisk.mockResolvedValueOnce({ consequential: false, preview: '@e1 button "登录"' } as never);
+    command.mockImplementationOnce(async () => ({ ok: true, text: 'clicked' }));
+    command.mockImplementationOnce(async () => ({
+      ok: true,
+      text: '@e1 textbox "手机号"\n@e2 button "获取验证码"\n@e3 button "登录"',
+    }));
+    const clickModalRes = await clickTool.execute({ ref: '@e1' });
+    expect(requestTakeover).toHaveBeenCalledTimes(1);
+    expect((clickModalRes.output?.[0] as { text: string }).text).toContain('已登录');
+
+    // 4. Clean logged-in snapshot resets auto-trigger counter; taskId switch isolates declinedOrigins across tasks in same threadId
+    currentSnap = '@e10 textbox "搜索笔记"\n@e11 button "发布"';
+    const cleanSnap = await snapTool.execute({});
+    expect(cleanSnap.isError).toBeUndefined();
+
+    // Cancel twice? First cancel in t-stall-1 only blocks t-stall-1, NOT t-stall-2 in same threadId
+    requestTakeover.mockResolvedValueOnce({ completed: false, note: '暂不登录' });
+    currentUrl = 'https://www.xiaohongshu.com/login';
+    const declinedInTask1 = await openTool.execute({ url: 'https://www.xiaohongshu.com/login' });
+    expect((declinedInTask1.output?.[0] as { text: string }).text).toContain('用户未继续');
+
+    activeTaskId = 't-stall-2';
+    requestTakeover.mockResolvedValueOnce({ completed: true, note: '新任务已扫码' });
+    const allowedInTask2 = await openTool.execute({ url: 'https://www.xiaohongshu.com/login' });
+    expect(allowedInTask2.isError).toBeUndefined();
+    expect((allowedInTask2.output?.[0] as { text: string }).text).toContain('新任务已扫码');
+
+    // 5. Retry after failed takeover screenshot reopens urlBefore when reset session falls back to about:blank
+    activeTaskId = 't-stall-3';
+    open.mockReset();
+    open.mockImplementation(async (_i, url) => ({ ok: true, text: url }));
+    command.mockImplementation(async (_i, cmd) => {
+      if (cmd === 'get') return { ok: true, text: 'about:blank' };
+      if (cmd === 'snapshot') return { ok: true, text: '@e1 img "扫码"' };
+      return { ok: true, text: 'ok' };
+    });
+    screenshot.mockClear();
+    screenshot
+      .mockResolvedValueOnce({ ok: false, text: 'daemon reset', path: '' } as never)
+      .mockResolvedValueOnce({ ok: true, text: 'ok', path: pngPath, relPath: 'stall-screen.png' } as never);
+    requestTakeover.mockResolvedValueOnce({ completed: true, note: '恢复截屏完成' });
+    const reopenRes = await openTool.execute({ url: 'https://www.xiaohongshu.com/login' });
+    expect(reopenRes.isError).toBeUndefined();
+    expect(open).toHaveBeenCalledWith(expect.anything(), 'https://www.xiaohongshu.com/login', {
+      allowUnlisted: true,
+    });
+    expect(screenshot).toHaveBeenCalledTimes(2);
   });
 });

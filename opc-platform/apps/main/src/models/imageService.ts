@@ -1,14 +1,18 @@
-import type { ProviderConfig } from "@opc/shared/domain";
+import {
+  WORDLESS_BASE_URL,
+  type ImageModelCapabilities,
+  type ProviderConfig,
+} from "@opc/shared/domain";
 import type { ModelConfigService } from "./modelConfigService";
 import { generateImage } from "./imageGeneration";
 import {
   defaultNetworkClient,
   type NetworkClient,
 } from "../network/networkClient";
-import type { ImageModelCapabilities } from "@opc/shared/domain";
 import { imageCapabilitiesForModel } from "./imageCapabilities";
 import type { GenerateImageOptions } from "./imageGeneration";
 import type { UsageRepository } from "../data/usageRepository";
+import { resolveProviderBaseUrl } from "./wordless";
 import crypto from "node:crypto";
 
 interface ResolvedTarget {
@@ -148,7 +152,9 @@ export class ImageService {
         : undefined) ??
       providers
         .find((provider) => provider.id === providerId)
-        ?.models.find((model) => model.capability === "image")?.id;
+        ?.models.find(
+          (model) => model.capability === "image" && model.imageEnabled === true,
+        )?.id;
 
     if (!providerId || !modelId) {
       return { error: "请先添加并选择一个图像模型（设置 → 模型 → Image）" };
@@ -179,15 +185,17 @@ export class ImageService {
     const protocol =
       provider.models.find((model) => model.id === modelId)?.api ??
       "openai-images";
+    const rawBaseUrl =
+      provider.baseUrl ||
+      DEFAULT_BASE_URLS[protocol] ||
+      DEFAULT_BASE_URLS["openai-images"] ||
+      WORDLESS_BASE_URL;
     return {
       providerId,
       modelId,
       // A row saved without a base URL still has to reach the right host; it
       // follows the model's protocol rather than always defaulting to OpenRouter.
-      baseUrl:
-        provider.baseUrl ||
-        DEFAULT_BASE_URLS[protocol] ||
-        DEFAULT_BASE_URLS["openai-images"]!,
+      baseUrl: resolveProviderBaseUrl(providerId, rawBaseUrl, protocol),
       apiKey,
       protocol,
     };
@@ -198,4 +206,6 @@ const DEFAULT_BASE_URLS: Record<string, string> = {
   "openai-images": "https://api.openai.com/v1",
   "openrouter-images": "https://openrouter.ai/api/v1",
   "google-images": "https://generativelanguage.googleapis.com/v1beta",
+  "volcengine-ark-images": "https://ark.cn-beijing.volces.com/api/v3",
+  "dashscope-images": "https://dashscope.aliyuncs.com/api/v1",
 };

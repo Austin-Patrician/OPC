@@ -3,6 +3,7 @@ import { KeyRound, Link2, Loader2, Plus, Search, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useModels } from '@/features/models/model/useModels';
 import { useCatalog } from '@/features/models/model/useCatalog';
+import { useModelToggle } from '@/features/settings/model/useModelToggle';
 import { providerMeta } from '@/shared/providers/catalog';
 import { ProviderMark } from '@/shared/ui/ProviderMark';
 import { ModelPicker } from '@/shared/ui/ModelPicker';
@@ -72,6 +73,7 @@ export function VoicePage() {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
+  const rowToggles = useModelToggle();
 
   const providers = useMemo(
     () =>
@@ -186,54 +188,56 @@ export function VoicePage() {
    * flips `voiceEnabled`. Turning off the current default clears it, so the mic
    * and read-aloud buttons never resolve to a model that cannot run.
    */
-  const setModelEnabled = async (entry: VoiceProviderView, model: VoiceModelView, enabled: boolean) => {
+  const setModelEnabled = (entry: VoiceProviderView, model: VoiceModelView, enabled: boolean) => {
     if (!entry.hasKey) return;
-    setSaveError(null);
-    setSaving(true);
-    try {
-      await ensureProvider(entry);
-      const current = entry.config?.models ?? [];
-      const previous = current.find((candidate) => candidate.id === model.id);
-      // One row per id: a `/models` refresh or the LLM page may have stored this
-      // voice id as a chat model, so replace it instead of appending a twin.
-      const next = enabled
-        ? [
-            ...current.filter((candidate) => candidate.id !== model.id),
-            {
-              ...(previous ??
-                toVoiceModelOption(
-                  model.catalog ?? {
-                    id: model.id,
-                    name: model.name,
-                    type: role,
-                    api: model.api ?? VOICE_PROTOCOLS[0],
-                  },
-                  role,
-                )),
-              id: model.id,
-              name: model.name,
-              capability: role,
-              api: model.api ?? previous?.api,
-              voiceEnabled: true,
-            },
-          ]
-        : // Switching off keeps a row that already belongs to this capability
-          // (its prices/context stay); a chat row with the same id is left alone.
-          previous && previous.capability === role
-          ? current.map((candidate) =>
-              candidate.id === model.id ? { ...candidate, voiceEnabled: false } : candidate,
-            )
-          : current;
-      await models.setModels(entry.id, next);
+    return rowToggles.runToggle(`${entry.id}:${role}:${model.id}`, enabled, async () => {
+      const bridge = window.opc?.models;
+      setSaveError(null);
+      try {
+        await ensureProvider(entry);
+        const current =
+          (await bridge?.list())?.find((candidate) => candidate.id === entry.id)?.models ??
+          entry.config?.models ??
+          [];
+        const previous = current.find((candidate) => candidate.id === model.id);
+        // One row per id: a `/models` refresh or the LLM page may have stored this
+        // voice id as a chat model, so replace it instead of appending a twin.
+        const next = enabled
+          ? [
+              ...current.filter((candidate) => candidate.id !== model.id),
+              {
+                ...(previous ??
+                  toVoiceModelOption(
+                    model.catalog ?? {
+                      id: model.id,
+                      name: model.name,
+                      type: role,
+                      api: model.api ?? VOICE_PROTOCOLS[0],
+                    },
+                    role,
+                  )),
+                id: model.id,
+                name: model.name,
+                capability: role,
+                api: model.api ?? previous?.api,
+                voiceEnabled: true,
+              },
+            ]
+          : // Switching off keeps a row that already belongs to this capability
+            // (its prices/context stay); a chat row with the same id is left alone.
+            previous && previous.capability === role
+            ? current.map((candidate) =>
+                candidate.id === model.id ? { ...candidate, voiceEnabled: false } : candidate,
+              )
+            : current;
+        await models.setModels(entry.id, next);
 
-      const isDefault = defaultRef?.providerId === entry.id && defaultRef.modelId === model.id;
-      if (!enabled && isDefault) await models.setDefault(role, null);
-      await models.reload();
-    } catch (error) {
-      setSaveError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setSaving(false);
-    }
+        const isDefault = defaultRef?.providerId === entry.id && defaultRef.modelId === model.id;
+        if (!enabled && isDefault) await models.setDefault(role, null);
+      } catch (error) {
+        setSaveError(error instanceof Error ? error.message : String(error));
+      }
+    });
   };
 
   const customRowFilled = Object.values(customModel).some((value) => String(value).trim() !== '');
@@ -659,8 +663,11 @@ export function VoicePage() {
                                   <div className="flex items-center justify-center">
                                     <Toggle
                                       label={`${model.name} ${t('settings.voice.enabled')}`}
-                                      checked={selected.hasKey && model.enabled}
-                                      disabled={!selected.hasKey || saving}
+                                      checked={
+                                        selected.hasKey &&
+                                        rowToggles.checkedOf(`${selected.id}:${role}:${model.id}`, model.enabled)
+                                      }
+                                      disabled={!selected.hasKey}
                                       title={selected.hasKey ? undefined : t('settings.voice.enableNeedsKey')}
                                       onChange={(next) => void setModelEnabled(selected, model, next)}
                                     />

@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { KeyRound, Link2, Loader2, Plus, Search, X } from 'lucide-react';
+import { ChevronDown, KeyRound, Link2, Loader2, Plus, Search, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { WORDLESS_PROVIDER_ID } from '@opc/shared/domain';
 import { useModels } from '@/features/models/model/useModels';
 import { useCatalog } from '@/features/models/model/useCatalog';
+import { useModelToggle } from '@/features/settings/model/useModelToggle';
 import { providerMeta } from '@/shared/providers/catalog';
 import { ProviderMark } from '@/shared/ui/ProviderMark';
 import { ModelPicker } from '@/shared/ui/ModelPicker';
@@ -27,9 +29,27 @@ import {
   type ImageModelView,
   type ImageProviderView,
 } from './imageProviders';
+import { summarizePricingApply, type PricingFeedback } from './pricingNotice';
 
 /** Protocols an image model can speak. */
-const IMAGE_PROTOCOLS = ['openai-images', 'openrouter-images', 'google-images'] as const;
+const IMAGE_PROTOCOLS = [
+  'openai-images',
+  'openrouter-images',
+  'google-images',
+  'volcengine-ark-images',
+  'dashscope-images',
+] as const;
+
+type ImageProtocol = (typeof IMAGE_PROTOCOLS)[number];
+
+/** Picks the best default wire protocol when adding a custom model under a provider. */
+function defaultImageProtocol(entry?: ImageProviderView): ImageProtocol {
+  const candidate =
+    entry?.images.find((model) => model.api)?.api ??
+    entry?.catalogImages.find((model) => model.api)?.api ??
+    entry?.api;
+  return IMAGE_PROTOCOLS.find((protocol) => protocol === candidate) ?? IMAGE_PROTOCOLS[0];
+}
 
 /** A blank row at the bottom of the model table; its columns are edited in place. */
 const EMPTY_IMAGE_MODEL_DRAFT = {
@@ -42,10 +62,25 @@ const EMPTY_IMAGE_MODEL_DRAFT = {
   cacheWrite: '',
 };
 
-/** The four price columns, in table order. Same set the LLM table edits. */
-const PRICE_FIELDS = ['input', 'output', 'cacheRead', 'cacheWrite'] as const;
+/** Remembers whether the cache price columns are expanded. */
+const COLUMNS_STORAGE_KEY = 'opc.image.columns.v1';
+
+/** Price columns always shown; the cache pair is behind the column switch (mirrors LlmPage). */
+const BASE_PRICE_FIELDS = ['input', 'output'] as const;
+const ADVANCED_PRICE_FIELDS = ['cacheRead', 'cacheWrite'] as const;
+const PRICE_FIELDS = [...BASE_PRICE_FIELDS, ...ADVANCED_PRICE_FIELDS] as const;
 type PriceField = (typeof PRICE_FIELDS)[number];
 type PriceDraft = Record<PriceField, number>;
+
+const PRICE_COL_LABEL: Record<PriceField, string> = {
+  input: 'settings.pricing.input',
+  output: 'settings.pricing.output',
+  cacheRead: 'settings.pricing.cacheRead',
+  cacheWrite: 'settings.pricing.cacheWrite',
+};
+
+const PRICE_INPUT_CLASS =
+  'h-6 w-full rounded border bg-surface px-1.5 text-right font-mono text-2xs tabular-nums text-ink outline-none focus:border-accent [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none';
 
 /**
  * Settings → 模型 → Image, same shape as LLM: providers on the left; on the right
@@ -75,9 +110,24 @@ export function ImagePage() {
   const [customModel, setCustomModel] = useState(EMPTY_IMAGE_MODEL_DRAFT);
   const customRowRef = useRef<HTMLTableRowElement>(null);
   const [customError, setCustomError] = useState<string | null>(null);
+  const [pricingNotice, setPricingNotice] = useState<PricingFeedback | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
+  const rowToggles = useModelToggle();
+  const [showAdvancedColumns, setShowAdvancedColumns] = useState(
+    () => localStorage.getItem(COLUMNS_STORAGE_KEY) === 'all',
+  );
+
+  const priceFields: readonly PriceField[] = showAdvancedColumns ? PRICE_FIELDS : BASE_PRICE_FIELDS;
+
+  const toggleAdvancedColumns = () => {
+    setShowAdvancedColumns((previous) => {
+      const next = !previous;
+      localStorage.setItem(COLUMNS_STORAGE_KEY, next ? 'all' : 'base');
+      return next;
+    });
+  };
 
   // Starts from pi's catalog, so providers that own built-in image models show
   // up before they have been configured (OpenRouter is the main one).
@@ -114,9 +164,12 @@ export function ImagePage() {
   const visibleProviders = providersWithImages.filter(
     (entry) =>
       !needle ||
-      entry.id.includes(needle) ||
+      entry.id.toLowerCase().includes(needle) ||
       entry.name.toLowerCase().includes(needle) ||
-      entry.images.some((model) => model.id.toLowerCase().includes(needle)),
+      entry.images.some(
+        (model) =>
+          model.id.toLowerCase().includes(needle) || model.name.toLowerCase().includes(needle),
+      ),
   );
 
   // Load the stored key lazily per selection; the field stays masked until the
@@ -143,15 +196,18 @@ export function ImagePage() {
 
   useEffect(() => setBaseUrlDraft(selectedBaseUrl ?? ''), [activeProviderId, selectedBaseUrl]);
 
+  const defaultProtocol = defaultImageProtocol(selected);
+
   // A half-filled draft row belongs to the provider it was started on.
   useEffect(() => {
     setCustomOpen(false);
-    setCustomModel(EMPTY_IMAGE_MODEL_DRAFT);
+    setCustomModel({ ...EMPTY_IMAGE_MODEL_DRAFT, api: defaultProtocol });
     setCustomError(null);
+    setPricingNotice(null);
     setPriceDraft({});
     setSaveError(null);
     setSavedNotice(false);
-  }, [activeProviderId]);
+  }, [activeProviderId, defaultProtocol]);
 
   // The draft row lives at the bottom of a scrollable table: bring it into view.
   useEffect(() => {
@@ -203,45 +259,47 @@ export function ImagePage() {
    * SQLite), off = removed. Turning off the current default clears it, so the
    * agent never resolves to a model that is no longer enabled.
    */
-  const setModelEnabled = async (entry: ImageProviderView, model: ImageModelView, enabled: boolean) => {
+  const setModelEnabled = (entry: ImageProviderView, model: ImageModelView, enabled: boolean) => {
     if (!entry.hasKey) return;
-    setSaveError(null);
-    setSaving(true);
-    try {
-      await ensureProvider(entry);
-      const current = entry.config?.models ?? [];
-      // A row outlives the switch: the same id may be a chat model for this
-      // provider, so disabling it for images must not delete it.
-      const base = model.stored
-        ? current
-        : [
-            ...current,
-            toImageModelOption(
-              model.catalog ?? {
-                id: model.id,
-                name: model.name,
-                type: 'image',
-                api: model.api ?? IMAGE_PROTOCOLS[0],
-              },
-              enabled,
-            ),
-          ];
-      const next = base.map((candidate) =>
-        candidate.id === model.id
-          ? { ...candidate, capability: 'image' as const, imageEnabled: enabled }
-          : candidate,
-      );
-      await models.setModels(entry.id, next);
+    return rowToggles.runToggle(`${entry.id}:${model.id}`, enabled, async () => {
+      const bridge = window.opc?.models;
+      setSaveError(null);
+      try {
+        await ensureProvider(entry);
+        const current =
+          (await bridge?.list())?.find((candidate) => candidate.id === entry.id)?.models ??
+          entry.config?.models ??
+          [];
+        // A row outlives the switch: the same id may be a chat model for this
+        // provider, so disabling it for images must not delete it.
+        const base = current.some((candidate) => candidate.id === model.id)
+          ? current
+          : [
+              ...current,
+              toImageModelOption(
+                model.catalog ?? {
+                  id: model.id,
+                  name: model.name,
+                  type: 'image',
+                  api: model.api ?? defaultProtocol,
+                },
+                enabled,
+              ),
+            ];
+        const next = base.map((candidate) =>
+          candidate.id === model.id
+            ? { ...candidate, capability: 'image' as const, imageEnabled: enabled }
+            : candidate,
+        );
+        await models.setModels(entry.id, next);
 
-      const isDefault =
-        models.defaults.image?.providerId === entry.id && models.defaults.image.modelId === model.id;
-      if (!enabled && isDefault) await models.setDefault('image', null);
-      await models.reload();
-    } catch (error) {
-      setSaveError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setSaving(false);
-    }
+        const isDefault =
+          models.defaults.image?.providerId === entry.id && models.defaults.image.modelId === model.id;
+        if (!enabled && isDefault) await models.setDefault('image', null);
+      } catch (error) {
+        setSaveError(error instanceof Error ? error.message : String(error));
+      }
+    });
   };
 
   const priceOf = (model: ImageModelView): PriceDraft =>
@@ -252,7 +310,14 @@ export function ImagePage() {
       cacheWrite: storedById.get(model.id)?.cacheWriteUsdPerM ?? model.catalog?.price?.cacheWrite ?? 0,
     };
 
-  const customRowFilled = Object.values(customModel).some((value) => String(value).trim() !== '');
+  const customRowFilled = Boolean(
+    customModel.id.trim() ||
+      customModel.name.trim() ||
+      customModel.input.trim() ||
+      customModel.output.trim() ||
+      customModel.cacheRead.trim() ||
+      customModel.cacheWrite.trim(),
+  );
   const keyDirty = Boolean(selected) && keyDraft !== savedKey;
   const baseUrlDirty = baseUrlDraft.trim() !== (selectedBaseUrl ?? '').trim();
   const pricesDirty = Object.keys(priceDraft).length > 0;
@@ -260,7 +325,7 @@ export function ImagePage() {
 
   const cancelCustomModel = () => {
     setCustomOpen(false);
-    setCustomModel(EMPTY_IMAGE_MODEL_DRAFT);
+    setCustomModel({ ...EMPTY_IMAGE_MODEL_DRAFT, api: defaultProtocol });
     setCustomError(null);
   };
 
@@ -269,30 +334,39 @@ export function ImagePage() {
     setBaseUrlDraft(selectedBaseUrl ?? '');
     setPriceDraft({});
     setCustomOpen(false);
-    setCustomModel(EMPTY_IMAGE_MODEL_DRAFT);
+    setCustomModel({ ...EMPTY_IMAGE_MODEL_DRAFT, api: defaultProtocol });
     setCustomError(null);
+    setPricingNotice(null);
     setSaveError(null);
     setSavedNotice(false);
   };
 
   /**
-   * "Use official prices": copies pi's costs onto the rows that are switched on.
-   * Staged cell edits are dropped afterwards, because that is what the official
-   * prices just replaced.
+   * "Use official prices": materializes any built-in catalog image rows
+   * (preserving their current enabled state), applies official catalog rates,
+   * and summarizes the image-scoped outcome inline.
    */
   const applyOfficialPrices = async () => {
-    if (!selected) return;
+    const bridge = window.opc?.models;
+    if (!selected || !bridge) return;
     setSaveError(null);
+    setPricingNotice(null);
     setSaving(true);
     try {
       await ensureProvider(selected);
-      const result = await window.opc!.models.applyBuiltinPricing(selected.id);
+      if (selected.catalogImages.length > 0) {
+        const stored = (await bridge.list()).find((entry) => entry.id === selected.id)?.models ?? [];
+        const byId = new Map(stored.map((item) => [item.id, item]));
+        if (selected.catalogImages.some((item) => byId.get(item.id)?.capability !== 'image')) {
+          await bridge.setModels(selected.id, mergeImageModels(stored, selected.catalogImages));
+        }
+      }
+      const result = await models.applyBuiltinPricing(selected.id);
       setPriceDraft({});
-      await models.reload();
-      if (result.unmatched.length > 0) {
-        setSaveError(t('settings.image.unmatchedPricing', { count: result.unmatched.length }));
-      } else {
-        setSavedNotice(true);
+      const feedback = summarizePricingApply(t, result, selected.id, 'image');
+      if (feedback) {
+        setPricingNotice(feedback);
+        if (feedback.applied > 0) setSavedNotice(true);
       }
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : String(error));
@@ -328,7 +402,7 @@ export function ImagePage() {
           name: selected.name,
           baseUrl: baseUrlDraft.trim() || selected.baseUrl,
           api: selectedConfig?.api ?? selected.api,
-          isCustom: selectedConfig?.isCustom ?? false,
+          isCustom: selected.id === WORDLESS_PROVIDER_ID ? false : (selectedConfig?.isCustom ?? false),
           icon: selectedConfig?.icon,
         });
       }
@@ -363,7 +437,7 @@ export function ImagePage() {
           cacheReadUsdPerM: Math.max(0, Number(customModel.cacheRead) || 0),
           cacheWriteUsdPerM: Math.max(0, Number(customModel.cacheWrite) || 0),
         });
-        setCustomModel(EMPTY_IMAGE_MODEL_DRAFT);
+        setCustomModel({ ...EMPTY_IMAGE_MODEL_DRAFT, api: defaultProtocol });
         setCustomOpen(false);
       }
 
@@ -615,7 +689,29 @@ export function ImagePage() {
                       <span className="text-sm font-medium text-ink-secondary">
                         {t('settings.image.modelsTitle')}
                       </span>
-                      <div className="flex items-center gap-3">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <button
+                          type="button"
+                          data-testid="toggle-image-columns"
+                          aria-pressed={showAdvancedColumns}
+                          title={
+                            showAdvancedColumns
+                              ? t('settings.llm.columnsHide')
+                              : t('settings.llm.columnsShow')
+                          }
+                          onClick={toggleAdvancedColumns}
+                          className="flex items-center gap-0.5 text-xs text-accent-ink hover:text-accent"
+                        >
+                          {showAdvancedColumns
+                            ? t('settings.llm.columnsHide')
+                            : t('settings.llm.columnsShow')}
+                          <ChevronDown
+                            className={cn(
+                              'size-3 transition-transform',
+                              showAdvancedColumns && 'rotate-180',
+                            )}
+                          />
+                        </button>
                         <button
                           type="button"
                           data-testid="add-custom-model"
@@ -648,63 +744,62 @@ export function ImagePage() {
                       </div>
                     </div>
                     {customError ? <p className="mb-2 text-xs text-danger">{customError}</p> : null}
+                    {pricingNotice ? (
+                      <p
+                        data-testid="pricing-notice"
+                        className={cn(
+                          'mb-2 text-2xs',
+                          pricingNotice.tone === 'warning' ? 'text-danger' : 'text-ink-tertiary',
+                        )}
+                      >
+                        {pricingNotice.message}
+                      </p>
+                    ) : null}
 
                     <div className="overflow-hidden rounded-lg border border-line">
-                      {/* Header and body are separate tables so the scrollbar starts
-                          below the column titles instead of running past them. Both
-                          reserve the same gutter, which keeps the columns aligned. */}
-                      <div className="overflow-y-auto border-b border-line bg-surface-muted [scrollbar-gutter:stable]">
-                        <table className="w-full table-fixed border-collapse text-sm">
+                      {/* One table in one scroller (same pattern as LlmPage): horizontal
+                          scrolling keeps the sticky header aligned when cache columns expand,
+                          and 5.75rem columns give 6-decimal prices full room without clipping. */}
+                      <div
+                        data-testid="image-model-table"
+                        className="max-h-[22rem] overflow-x-auto overflow-y-auto [scrollbar-gutter:stable]"
+                      >
+                        <table
+                          className="w-full table-fixed border-collapse text-sm"
+                          style={showAdvancedColumns ? { minWidth: '41.5rem' } : undefined}
+                        >
                           <colgroup>
                             <col />
-                            <col style={{ width: '3.75rem' }} />
-                            <col style={{ width: '3.75rem' }} />
-                            <col style={{ width: '3.75rem' }} />
-                            <col style={{ width: '3.75rem' }} />
+                            {priceFields.map((field) => (
+                              <col key={field} style={{ width: '5.75rem' }} />
+                            ))}
                             <col style={{ width: '3.25rem' }} />
                           </colgroup>
                           <thead>
                             <tr className="text-2xs text-ink-tertiary">
-                              <th className="px-3 py-1.5 text-left font-medium">
+                              <th className="sticky top-0 z-10 border-b border-line bg-surface-muted px-3 py-1.5 text-left font-medium">
                                 {t('settings.llm.col.name')}
                               </th>
-                              <th className="px-1 py-1.5 text-right font-medium">
-                                {t('settings.pricing.input')}
-                              </th>
-                              <th className="px-1 py-1.5 text-right font-medium">
-                                {t('settings.pricing.output')}
-                              </th>
-                              <th className="px-1 py-1.5 text-right font-medium">
-                                {t('settings.pricing.cacheRead')}
-                              </th>
-                              <th className="px-1 py-1.5 text-right font-medium">
-                                {t('settings.pricing.cacheWrite')}
-                              </th>
-                              <th className="px-1 py-1.5 text-center font-medium">
+                              {priceFields.map((field) => (
+                                <th
+                                  key={field}
+                                  className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-right font-medium"
+                                >
+                                  {t(PRICE_COL_LABEL[field])}
+                                </th>
+                              ))}
+                              <th className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-center font-medium">
                                 <span className="sr-only">{t('settings.image.enabled')}</span>
                               </th>
                             </tr>
                           </thead>
-                        </table>
-                      </div>
-
-                      <div
-                        data-testid="image-model-table"
-                        className="max-h-[22rem] overflow-y-auto [scrollbar-gutter:stable]"
-                      >
-                        <table className="w-full table-fixed border-collapse text-sm">
-                          <colgroup>
-                            <col />
-                            <col style={{ width: '3.75rem' }} />
-                            <col style={{ width: '3.75rem' }} />
-                            <col style={{ width: '3.75rem' }} />
-                            <col style={{ width: '3.75rem' }} />
-                            <col style={{ width: '3.25rem' }} />
-                          </colgroup>
                           <tbody className="[&>tr:first-child]:border-t-0">
                             {selected.images.map((model) => {
                               const price = priceOf(model);
                               const rowPriced = Boolean(priceDraft[model.id]);
+                              const rowEnabled =
+                                selected.hasKey &&
+                                rowToggles.checkedOf(`${selected.id}:${model.id}`, model.enabled);
                               return (
                                 <tr
                                   key={model.id}
@@ -721,24 +816,25 @@ export function ImagePage() {
                                         )}
                                         size="sm"
                                       />
-                                      <span className="min-w-0">
-                                        <span className="block truncate text-sm-plus text-ink">
+                                      <span className="min-w-0 flex-1">
+                                        <span className="block truncate text-sm-plus text-ink" title={model.name}>
                                           {model.name}
                                         </span>
-                                        <span className="block truncate font-mono text-2xs text-ink-tertiary">
+                                        <span className="block truncate font-mono text-2xs text-ink-tertiary" title={model.id}>
                                           {model.id}
                                         </span>
                                       </span>
                                     </div>
                                   </td>
-                                  {PRICE_FIELDS.map((field) => (
+                                  {priceFields.map((field) => (
                                     <td key={field} className="px-1 py-1.5">
                                       <input
                                         type="number"
-                                        step="0.001"
+                                        step="any"
                                         min={0}
                                         aria-label={`${model.id} ${field}`}
-                                        disabled={!model.enabled}
+                                        title={String(price[field])}
+                                        disabled={!rowEnabled}
                                         value={price[field]}
                                         onChange={(event) =>
                                           setPriceDraft((previous) => ({
@@ -747,7 +843,8 @@ export function ImagePage() {
                                           }))
                                         }
                                         className={cn(
-                                          'h-6 w-full rounded border bg-surface px-1 text-right font-mono text-2xs text-ink outline-none focus:border-accent disabled:cursor-not-allowed disabled:opacity-45',
+                                          PRICE_INPUT_CLASS,
+                                          'disabled:cursor-not-allowed disabled:opacity-45',
                                           rowPriced
                                             ? 'border-accent'
                                             : 'border-transparent hover:border-line',
@@ -762,8 +859,8 @@ export function ImagePage() {
                                     <div className="flex items-center justify-center">
                                       <Toggle
                                         label={`${model.name} ${t('settings.image.enabled')}`}
-                                        checked={selected.hasKey && model.enabled}
-                                        disabled={!selected.hasKey || saving}
+                                        checked={rowEnabled}
+                                        disabled={!selected.hasKey}
                                         title={
                                           selected.hasKey ? undefined : t('settings.image.enableNeedsKey')
                                         }
@@ -839,11 +936,11 @@ export function ImagePage() {
                                     </button>
                                   </div>
                                 </td>
-                                {PRICE_FIELDS.map((field) => (
+                                {priceFields.map((field) => (
                                   <td key={field} className="px-1 py-1.5">
                                     <input
                                       type="number"
-                                      step="0.001"
+                                      step="any"
                                       min={0}
                                       value={customModel[field]}
                                       onChange={(event) =>
@@ -854,7 +951,7 @@ export function ImagePage() {
                                       }
                                       aria-label={`${t('settings.llm.modelId')} ${field}`}
                                       placeholder="0"
-                                      className="h-6 w-full rounded border border-line bg-surface px-1 text-right font-mono text-2xs text-ink outline-none focus:border-accent"
+                                      className={cn(PRICE_INPUT_CLASS, 'border-line')}
                                     />
                                   </td>
                                 ))}
@@ -865,9 +962,6 @@ export function ImagePage() {
                         </table>
                       </div>
                     </div>
-                    <p className="mt-1.5 text-xs text-ink-tertiary">{t('settings.pricing.hint')}</p>
-                    <p className="mt-1 text-xs text-ink-tertiary">{t('settings.image.protocolHint')}</p>
-                    <p className="mt-1 text-xs text-ink-tertiary">{t('settings.image.configHint')}</p>
                   </div>
 
                   {models.error ? <p className="text-xs text-danger">{models.error}</p> : null}

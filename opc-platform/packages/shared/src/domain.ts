@@ -596,12 +596,16 @@ export type ImageParameterName =
   | 'style'
   | 'background'
   | 'output_format'
+  | 'frame_count'
+  | 'frame_duration_ms'
+  | 'complexity'
   | 'seed'
   | 'negative_prompt';
 
 export interface ImageParameterSpec {
   type: 'string' | 'number' | 'integer' | 'boolean' | 'enum';
   values?: string[];
+  format?: 'gpt-image-size' | 'dashscope-image-size';
   minimum?: number;
   maximum?: number;
   default?: string | number | boolean;
@@ -796,6 +800,11 @@ export interface ProviderConfig {
   models: ModelOption[];
   updatedAt: number;
 }
+
+/** Default built-in AI aggregation gateway provider (immutable, shared across LLM/Image/Decision). */
+export const WORDLESS_PROVIDER_ID = 'wordless';
+export const WORDLESS_PROVIDER_NAME = 'Wordless';
+export const WORDLESS_BASE_URL = 'https://newapi.20250230.xyz/v1';
 
 /**
  * Which default slot a model can be written to.

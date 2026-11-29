@@ -10,7 +10,7 @@ export const CHAT_MEDIA_ORIGIN = `${CHAT_MEDIA_SCHEME}://asset`;
 const MAX_IMAGE = 25 * 1024 * 1024;
 const MAX_AV = 200 * 1024 * 1024;
 const MIME_EXT: Record<string, string[]> = {
-  image: ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif'],
+  image: ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.svg'],
   video: ['.mp4', '.webm', '.ogv'], audio: ['.mp3', '.wav', '.ogg', '.m4a', '.aac', '.flac', '.webm'],
 };
 
@@ -41,7 +41,14 @@ export function handleChatMediaProtocol(session: Session, _workspaceRoot: string
         let remote = new URL(item.url);
         for (let i = 0; i < 6; i++) {
           if (remote.protocol !== 'https:' || await isPrivateHost(remote.hostname)) return new Response('forbidden', { status: 403 });
-          response = await fetch(remote, { redirect: 'manual', signal: AbortSignal.timeout(15000), headers: { accept: `${item.kind}/*` } });
+          response = await fetch(remote, {
+            redirect: 'manual',
+            signal: AbortSignal.timeout(15000),
+            headers: {
+              accept: `${item.kind}/*,*/*;q=0.8`,
+              'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            },
+          });
           if ([301,302,303,307,308].includes(response.status)) {
             const location = response.headers.get('location');
             if (!location) return new Response('bad redirect', { status: 502 });
@@ -84,13 +91,17 @@ export function handleChatMediaProtocol(session: Session, _workspaceRoot: string
       const allowed = MIME_EXT[item.kind]!.includes(ext);
       const max = item.kind === 'image' ? MAX_IMAGE : MAX_AV;
       if (!allowed || st.size > max) return new Response('unsupported artifact', { status: 415 });
-      const types: Record<string,string> = { '.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.gif':'image/gif','.webp':'image/webp','.avif':'image/avif','.mp4':'video/mp4','.webm': item.kind === 'audio' ? 'audio/webm' : 'video/webm','.ogv':'video/ogg','.mp3':'audio/mpeg','.wav':'audio/wav','.ogg':'audio/ogg','.m4a':'audio/mp4','.aac':'audio/aac','.flac':'audio/flac' };
+      const types: Record<string,string> = { '.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.gif':'image/gif','.webp':'image/webp','.avif':'image/avif','.svg':'image/svg+xml','.mp4':'video/mp4','.webm': item.kind === 'audio' ? 'audio/webm' : 'video/webm','.ogv':'video/ogg','.mp3':'audio/mpeg','.wav':'audio/wav','.ogg':'audio/ogg','.m4a':'audio/mp4','.aac':'audio/aac','.flac':'audio/flac' };
       const range = request.headers.get('range');
       const match = range && /^bytes=(\d*)-(\d*)$/.exec(range);
       let start = 0, end = st.size - 1, status = 200;
       if (match) { start = match[1] ? Number(match[1]) : 0; end = match[2] ? Math.min(Number(match[2]), end) : end; if (start > end || start >= st.size) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${st.size}` } }); status = 206; }
       const stream = Readable.toWeb(createReadStream(file, { start, end })) as ReadableStream<Uint8Array>;
       const headers = new Headers({ 'Content-Type': types[ext], 'Content-Length': String(end-start+1), 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' });
+      if (ext === '.svg') {
+        headers.set('Content-Security-Policy', "sandbox; default-src 'none'");
+        headers.set('X-Content-Type-Options', 'nosniff');
+      }
       if (status === 206) headers.set('Content-Range', `bytes ${start}-${end}/${st.size}`);
       return new Response(stream, { status, headers });
     } catch { return new Response('media unavailable', { status: 400 }); }
@@ -121,8 +132,8 @@ export function registerArtifactMedia(_taskId: string, workspaceRelPath: string,
   return `${CHAT_MEDIA_ORIGIN}/${token}`;
 }
 
-const REGISTRATION_TTL_MS = 15 * 60 * 1000;
-const MAX_REGISTRATIONS = 500;
+const REGISTRATION_TTL_MS = 2 * 60 * 60 * 1000;
+const MAX_REGISTRATIONS = 1000;
 const registrations = new Map<string, { kind: 'image'|'video'|'audio'; url?: string; file?: string; expiresAt: number }>();
 function rememberRegistration(token: string, value: { kind: 'image'|'video'|'audio'; url?: string; file?: string }): void {
   const now = Date.now();

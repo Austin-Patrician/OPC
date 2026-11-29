@@ -1,15 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import { createImageToolExtension } from './imageTool';
 import type { ImageModelCapabilities } from '@opc/shared/domain';
+import { GPT_IMAGE_2_6_CAPABILITIES, QWEN_IMAGE_FLEX_CAPABILITIES } from '../models/imageCapabilities';
 
 interface FakeApi {
   env: { writeFile: (path: string, content: Uint8Array) => Promise<{ ok: boolean }> };
 }
 
 function runTool(
-  generate: (input: { prompt: string; options?: Record<string, string | number | boolean> }) => Promise<{ ok: boolean; bytes?: Uint8Array; error?: string; model?: string }>,
+  generate: (input: {
+    prompt: string;
+    options?: Record<string, string | number | boolean>;
+  }) => Promise<{ ok: boolean; bytes?: Uint8Array; mimeType?: string; error?: string; model?: string }>,
   filename?: string,
   capabilities: ImageModelCapabilities | null = { parameters: { size: { type: 'enum', values: ['1024x1024', '1024x1536'] } } },
+  extraArgs: Record<string, unknown> = {},
 ) {
   const calls: { prompt: string; options?: Record<string, string | number | boolean> }[] = [];
   const extension = createImageToolExtension({
@@ -30,8 +35,8 @@ function runTool(
   return {
     writes,
     // The tool's execute is typed against pi's api; the fake only needs env.
-    result: (tool as unknown as { execute: (args: unknown, api: unknown, context: unknown) => Promise<{ isError?: boolean; output?: { text: string }[] }> })
-      .execute({ prompt: 'a cat', filename }, api, {}),
+    result: (tool as unknown as { execute: (args: unknown, api: unknown, context: unknown) => Promise<{ isError?: boolean; output?: { text: string }[]; details?: Record<string, unknown> }> })
+      .execute({ prompt: 'a cat', filename, ...extraArgs }, api, {}),
     calls,
   };
 }
@@ -112,5 +117,126 @@ describe('generate_image tool', () => {
     expect(writes).toEqual([]);
     expect(output.isError).toBe(true);
     expect(output.output?.[0]?.text).toContain('no key');
+  });
+
+  it('infers output_format from .gif / .svg filenames on 2.6 models and writes matching files', async () => {
+    const { result: gifResult, writes: gifWrites, calls: gifCalls } = runTool(
+      async () => ({
+        ok: true,
+        bytes: Buffer.from('GIF89a', 'latin1'),
+        mimeType: 'image/gif',
+        model: 'gpt-image-2.6-flare',
+      }),
+      'output/cat-wave.gif',
+      GPT_IMAGE_2_6_CAPABILITIES,
+      { frame_count: 10, frame_duration_ms: 150, complexity: 'high', size: '512x512' },
+    );
+    const gifOut = await gifResult;
+    expect(gifOut.isError).toBeUndefined();
+    expect(gifCalls[0]?.options).toMatchObject({
+      output_format: 'gif',
+      frame_count: 10,
+      frame_duration_ms: 150,
+      complexity: 'high',
+      size: '512x512',
+    });
+    expect(gifWrites).toEqual([{ path: 'output/cat-wave.gif', bytes: 6 }]);
+    expect(gifOut.details?.mimeType).toBe('image/gif');
+
+    const { result: svgResult, writes: svgWrites, calls: svgCalls } = runTool(
+      async () => ({
+        ok: true,
+        bytes: Buffer.from('<svg></svg>', 'utf8'),
+        mimeType: 'image/svg+xml',
+        model: 'gpt-image-2.6-sunburst',
+      }),
+      'output/logo.svg',
+      GPT_IMAGE_2_6_CAPABILITIES,
+      { complexity: 'low', quality: 'xhigh' },
+    );
+    const svgOut = await svgResult;
+    expect(svgOut.isError).toBeUndefined();
+    expect(svgCalls[0]?.options).toMatchObject({
+      output_format: 'svg',
+      complexity: 'low',
+      quality: 'xhigh',
+    });
+    expect(svgWrites).toEqual([{ path: 'output/logo.svg', bytes: 11 }]);
+  });
+
+  it('realigns mismatched filename extensions with actual GIF/SVG mimeType', async () => {
+    const { result, writes } = runTool(
+      async () => ({
+        ok: true,
+        bytes: Buffer.from('GIF89a', 'latin1'),
+        mimeType: 'image/gif',
+        model: 'gpt-image-2.6-flare',
+      }),
+      'output/cat.png',
+      GPT_IMAGE_2_6_CAPABILITIES,
+      { output_format: 'gif' },
+    );
+    const output = await result;
+    expect(output.isError).toBeUndefined();
+    expect(writes).toEqual([{ path: 'output/cat.gif', bytes: 6 }]);
+  });
+
+  it('enforces official 2.6 bounds and cross-field constraints', async () => {
+    const rejectCases: Array<{ filename?: string; args: Record<string, unknown>; msg: RegExp }> = [
+      { args: { frame_count: 8, output_format: 'png' }, msg: /output_format 为 "gif"/ },
+      { args: { frame_count: 20, output_format: 'gif' }, msg: /frame_count 超出允许范围/ },
+      { args: { frame_duration_ms: 10, output_format: 'gif' }, msg: /frame_duration_ms 超出允许范围/ },
+      { args: { background: 'transparent', output_format: 'jpeg' }, msg: /transparent/ },
+      { args: { background: 'transparent', output_format: 'gif' }, msg: /transparent/ },
+      { args: { size: '1000x1000' }, msg: /16 的倍数/ },
+    ];
+    for (const testCase of rejectCases) {
+      const { result, calls } = runTool(
+        async () => ({ ok: true, bytes: new Uint8Array([1]) }),
+        testCase.filename ?? 'output/test.png',
+        GPT_IMAGE_2_6_CAPABILITIES,
+        testCase.args,
+      );
+      const out = await result;
+      expect(out.isError).toBe(true);
+      expect(out.output?.[0]?.text).toMatch(testCase.msg);
+      expect(calls).toHaveLength(0);
+    }
+
+    const legacy = runTool(
+      async () => ({ ok: true, bytes: new Uint8Array([1]) }),
+      'output/cat.gif',
+      { parameters: { output_format: { type: 'enum', values: ['png', 'jpeg', 'webp'] } } },
+    );
+    const legacyOut = await legacy.result;
+    expect(legacyOut.isError).toBe(true);
+    expect(legacyOut.output?.[0]?.text).toContain('不支持 .gif');
+  });
+
+  it('validates DashScope image size bounds and forwards Qwen options', async () => {
+    const okRun = runTool(
+      async () => ({ ok: true, bytes: new Uint8Array([1, 2]), mimeType: 'image/png', model: 'qwen-image-3.0-pro' }),
+      'output/poster.png',
+      QWEN_IMAGE_FLEX_CAPABILITIES,
+      { size: '1664*928', negative_prompt: 'blurry', seed: 123 },
+    );
+    const okOut = await okRun.result;
+    expect(okOut.isError).toBeUndefined();
+    expect(okRun.calls[0]?.options).toEqual({
+      size: '1664*928',
+      negative_prompt: 'blurry',
+      seed: 123,
+    });
+
+    const badRun = runTool(
+      async () => ({ ok: true, bytes: new Uint8Array([1]) }),
+      'output/poster.png',
+      QWEN_IMAGE_FLEX_CAPABILITIES,
+      { size: '256*256' },
+    );
+    const badOut = await badRun.result;
+    expect(badOut.isError).toBe(true);
+    expect(badOut.output?.[0]?.text).toContain('512*512');
+    expect(badRun.calls).toHaveLength(0);
   });
 });

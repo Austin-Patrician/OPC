@@ -177,14 +177,14 @@ describe('NotificationService', () => {
     expect(fakeWin.calls).toContain('flash:true');
     expect(fake.badgeCounts).toEqual([1]);
 
-    // Simulate click -> restores & focuses window, clears cues, dispatches observatory deep-link.
+    // Simulate click -> restores & focuses window, clears cues, navigates back to chat.
     fake.created[0]?.emit('click');
     expect(fakeWin.calls).toEqual(['flash:true', 'restore', 'show', 'focus', 'flash:false']);
     expect(fake.badgeCounts).toEqual([1, 0]);
     expect(actions).toEqual([
       {
         category: 'error',
-        target: { kind: 'observatory', threadId: 'thread-1', taskId: 'task-9' },
+        target: { kind: 'chat' },
       },
     ]);
 

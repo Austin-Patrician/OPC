@@ -143,19 +143,45 @@ describe('verifyDeclaredOutputs 双层交付物校验', () => {
     expect(multiPdfCheck.reason).toContain('缺少文件交付物');
   });
 
-  it('拒绝 0 字节二进制交付物', () => {
+  it('拒绝 0 字节二进制交付物（含 pdf / gif / svg）', () => {
     const ws = makeWorkspace();
     fs.mkdirSync(path.join(ws, 'output'), { recursive: true });
     fs.writeFileSync(path.join(ws, 'output', 'empty.pdf'), '');
+    fs.writeFileSync(path.join(ws, 'output', 'empty.gif'), '');
+    fs.writeFileSync(path.join(ws, 'output', 'empty.svg'), '');
+
+    const files = listWorkspaceFiles(ws);
+    for (const file of ['output/empty.pdf', 'output/empty.gif', 'output/empty.svg']) {
+      const result = verifyDeclaredOutputs({
+        outputs: [{ kind: 'file', path: file, description: file }],
+        workspaceDir: ws,
+        files,
+        answer: '',
+      });
+      expect(result.ok).toBe(false);
+      expect(result.reason).toContain('0 字节');
+    }
+  });
+
+  it('支持 .gif 唯一扩展名自动映射', () => {
+    const ws = makeWorkspace();
+    fs.mkdirSync(path.join(ws, 'output'), { recursive: true });
+    fs.writeFileSync(path.join(ws, 'output', 'cat-wave.gif'), 'GIF89a');
 
     const result = verifyDeclaredOutputs({
-      outputs: [{ kind: 'file', path: 'output/empty.pdf', description: 'PDF' }],
+      outputs: [{ kind: 'file', path: 'outputs/animation.gif', description: '动图' }],
       workspaceDir: ws,
       files: listWorkspaceFiles(ws),
       answer: '',
     });
 
-    expect(result.ok).toBe(false);
-    expect(result.reason).toContain('0 字节');
+    expect(result.ok).toBe(true);
+    expect(result.mapped).toEqual([
+      {
+        declared: 'outputs/animation.gif',
+        actual: 'output/cat-wave.gif',
+        strategy: 'unique-extension',
+      },
+    ]);
   });
 });

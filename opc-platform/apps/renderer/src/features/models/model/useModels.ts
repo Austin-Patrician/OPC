@@ -132,7 +132,23 @@ export function useModels() {
     setRouterThinking: (level: string | null) => run(() => bridge?.setRouterThinking(level)),
     setModels: (providerId: string, models: ModelOption[]) =>
       run(() => bridge?.setModels(providerId, models)),
-    applyBuiltinPricing: (providerId: string) => run(() => bridge?.applyBuiltinPricing(providerId)),
+    applyBuiltinPricing: async (providerId: string) => {
+      try {
+        const result = await bridge?.applyBuiltinPricing(providerId);
+        setState((previous) => ({
+          ...previous,
+          providers: result?.providers ?? previous.providers,
+          error: null,
+        }));
+        return result;
+      } catch (error) {
+        setState((previous) => ({
+          ...previous,
+          error: error instanceof Error ? error.message : String(error),
+        }));
+        return undefined;
+      }
+    },
     setModelPricing: (
       providerId: string,
       modelId: string,

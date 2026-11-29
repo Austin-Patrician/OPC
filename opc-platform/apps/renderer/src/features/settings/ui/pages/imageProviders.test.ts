@@ -200,6 +200,23 @@ describe('buildImageProviders', () => {
 
     expect(buildImageProviders(catalog, providers, () => undefined)).toEqual([]);
   });
+
+  it('pins Wordless first above alphabetically earlier image providers', () => {
+    const catalog = [
+      catalogProvider({ id: 'bailian', models: [imageModel('qwen-image-max')] }),
+      catalogProvider({
+        id: 'wordless',
+        baseUrl: 'https://newapi.20250230.xyz/v1',
+        models: [imageModel('gpt-image-1')],
+      }),
+    ];
+
+    const entries = buildImageProviders(catalog, [], (id) =>
+      id === 'wordless' ? 'Wordless' : id === 'bailian' ? 'Alibaba Bailian' : undefined,
+    );
+
+    expect(entries.map((entry) => entry.id)).toEqual(['wordless', 'bailian']);
+  });
 });
 
 describe('mergeImageModels', () => {

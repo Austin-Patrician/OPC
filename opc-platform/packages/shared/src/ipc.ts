@@ -1112,6 +1112,7 @@ export type DocPreviewKind =
   | "docx"
   | "spreadsheet"
   | "pptx"
+  | "html"
   | "text"
   | "image"
   | "unsupported";

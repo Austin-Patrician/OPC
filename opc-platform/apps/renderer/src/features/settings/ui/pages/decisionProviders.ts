@@ -1,4 +1,5 @@
 import type { CatalogModel, CatalogProvider, ModelOption, ProviderConfig } from '@opc/shared/domain';
+import { WORDLESS_PROVIDER_ID } from '@opc/shared/domain';
 
 /** Wire protocols a decision model can speak (pi ships one adapter each). */
 export const DECISION_PROTOCOLS = [
@@ -139,7 +140,11 @@ export function buildDecisionProviders(
     });
   }
 
-  return entries.sort((a, b) => a.name.localeCompare(b.name));
+  return entries.sort((a, b) => {
+    if (a.id === WORDLESS_PROVIDER_ID && b.id !== WORDLESS_PROVIDER_ID) return -1;
+    if (b.id === WORDLESS_PROVIDER_ID && a.id !== WORDLESS_PROVIDER_ID) return 1;
+    return a.name.localeCompare(b.name);
+  });
 }
 
 /** Chat protocol first: decision rows carry their own `api` anyway. */

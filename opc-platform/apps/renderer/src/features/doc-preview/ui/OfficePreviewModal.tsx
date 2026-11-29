@@ -21,6 +21,7 @@ const PdfPreviewViewer = lazy(() => import('./PdfPreviewViewer'));
 const DocxPreviewViewer = lazy(() => import('./DocxPreviewViewer'));
 const SpreadsheetPreviewViewer = lazy(() => import('./SpreadsheetPreviewViewer'));
 const PptxPreviewViewer = lazy(() => import('./PptxPreviewViewer'));
+const HtmlPreviewViewer = lazy(() => import('./HtmlPreviewViewer'));
 const TextPreviewViewer = lazy(() => import('./TextPreviewViewer'));
 
 const ZOOMABLE_KINDS: ReadonlySet<DocPreviewKind> = new Set(['pdf', 'docx', 'pptx', 'image']);
@@ -436,6 +437,8 @@ export function OfficePreviewModal() {
                   onZoomChange={setZoom}
                   onPageStateChange={handlePageStateChange}
                 />
+              ) : session.kind === 'html' ? (
+                <HtmlPreviewViewer docUrl={session.docUrl} fileName={fileName} />
               ) : (
                 <TextPreviewViewer docUrl={session.docUrl} ext={session.ext ?? ''} />
               )}

@@ -6,6 +6,13 @@ import { generateImage } from './imageGeneration';
 // 1×1 transparent PNG.
 const PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+// Minimal GIF89a header + trailer.
+const GIF_BASE64 = Buffer.from('GIF89a\x01\x00\x01\x00\x00\x00\x00;', 'latin1').toString('base64');
+// Minimal SVG document.
+const SVG_BASE64 = Buffer.from(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>',
+  'utf8',
+).toString('base64');
 
 let server: http.Server;
 let baseUrl = '';
@@ -14,6 +21,8 @@ let lastHeaders: http.IncomingHttpHeaders = {};
 let lastPath = '';
 type Mode =
   | 'b64'
+  | 'gif-b64'
+  | 'svg-b64'
   | 'url'
   | 'http500'
   | 'garbage'
@@ -26,15 +35,15 @@ let mode: Mode = 'b64';
 
 beforeAll(async () => {
   server = http.createServer((request, response) => {
-    lastPath = request.url ?? '';
-    lastHeaders = request.headers;
-
     if (request.url?.endsWith('/image.png')) {
       response
         .writeHead(200, { 'content-type': 'image/png' })
         .end(Buffer.from(PNG_BASE64, 'base64'));
       return;
     }
+
+    lastPath = request.url ?? '';
+    lastHeaders = request.headers;
 
     let body = '';
     request.on('data', (chunk) => (body += chunk));
@@ -45,7 +54,7 @@ beforeAll(async () => {
         lastBody = body;
       }
 
-      if (request.url === '/v1/images/generations') {
+      if (request.url === '/v1/images/generations' || request.url === '/api/v3/images/generations') {
         if (mode === 'http500') {
           response.writeHead(500, { 'content-type': 'text/plain' }).end('boom');
           return;
@@ -55,7 +64,42 @@ beforeAll(async () => {
           return;
         }
         const payload =
-          mode === 'url' ? { data: [{ url: `${baseUrl}/image.png` }] } : { data: [{ b64_json: PNG_BASE64 }] };
+          mode === 'url'
+            ? { data: [{ url: `${baseUrl}/image.png` }] }
+            : mode === 'gif-b64'
+              ? { output_format: 'gif', data: [{ b64_json: GIF_BASE64 }] }
+              : mode === 'svg-b64'
+                ? { output_format: 'svg', data: [{ b64_json: SVG_BASE64 }] }
+                : { data: [{ b64_json: PNG_BASE64 }] };
+        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(payload));
+        return;
+      }
+
+      if (request.url === '/api/v1/services/aigc/multimodal-generation/generation') {
+        const payload =
+          mode === 'chat-text'
+            ? {
+                code: 'InvalidParameter',
+                message: 'invalid size',
+                output: { choices: [{ message: { content: [{ text: 'refused' }] } }] },
+              }
+            : mode === 'url'
+              ? {
+                  output: {
+                    choices: [{ message: { content: [{ image: `${baseUrl}/image.png` }] } }],
+                  },
+                }
+              : {
+                  output: {
+                    choices: [
+                      {
+                        message: {
+                          content: [{ image: `data:image/png;base64,${PNG_BASE64}` }],
+                        },
+                      },
+                    ],
+                  },
+                };
         response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(payload));
         return;
       }
@@ -154,6 +198,64 @@ describe('generateImage · openai-images', () => {
       /不是 JSON/,
     );
   });
+
+  it('forwards GPT Image 2.6 GIF parameters, defaults size to auto, and sniffs image/gif bytes', async () => {
+    mode = 'gif-b64';
+    const result = await generateImage({
+      baseUrl,
+      apiKey: 'k',
+      model: 'gpt-image-2.6-flare',
+      prompt: 'an orange cat waving gently',
+      protocol: 'openai-images',
+      options: {
+        output_format: 'gif',
+        frame_count: 12,
+        frame_duration_ms: 156,
+        complexity: 'high',
+        quality: 'xhigh',
+      },
+    });
+
+    expect(lastBody).toMatchObject({
+      model: 'gpt-image-2.6-flare',
+      size: 'auto',
+      output_format: 'gif',
+      frame_count: 12,
+      frame_duration_ms: 160,
+      complexity: 'high',
+      quality: 'xhigh',
+    });
+    expect(result.mimeType).toBe('image/gif');
+    expect(result.bytes.subarray(0, 6).toString('ascii')).toBe('GIF89a');
+  });
+
+  it('supports SVG output on GPT Image 2.6 and strips GIF-only params when output_format is not gif', async () => {
+    mode = 'svg-b64';
+    const result = await generateImage({
+      baseUrl,
+      apiKey: 'k',
+      model: 'gpt-image-2.6-sunburst',
+      prompt: 'minimal geometric sun mark',
+      protocol: 'openai-images',
+      options: {
+        output_format: 'svg',
+        complexity: 'low',
+        frame_count: 8,
+        frame_duration_ms: 200,
+      },
+    });
+
+    expect(lastBody).toMatchObject({
+      model: 'gpt-image-2.6-sunburst',
+      size: 'auto',
+      output_format: 'svg',
+      complexity: 'low',
+    });
+    expect(lastBody).not.toHaveProperty('frame_count');
+    expect(lastBody).not.toHaveProperty('frame_duration_ms');
+    expect(result.mimeType).toBe('image/svg+xml');
+    expect(result.bytes.toString('utf8')).toContain('<svg');
+  });
 });
 
 describe('generateImage · openrouter-images', () => {
@@ -211,5 +313,120 @@ describe('generateImage · google-images', () => {
     await expect(
       generateImage({ baseUrl, apiKey: 'k', model: 'm', prompt: 'p', protocol: 'google-images' }),
     ).rejects.toThrow(/blocked by policy/);
+  });
+});
+
+describe('generateImage · volcengine-ark-images', () => {
+  it('posts Seedream payload to Ark /images/generations with 2K default and watermark=false', async () => {
+    mode = 'url';
+    const arkBase = baseUrl.replace(/\/v1$/, '/api/v3');
+    const result = await generateImage({
+      baseUrl: arkBase,
+      apiKey: 'ark-key',
+      model: 'doubao-seedream-5-5-261028',
+      prompt: 'a transparent sticker',
+      protocol: 'volcengine-ark-images',
+      options: { background: 'transparent' },
+    });
+
+    expect(lastPath).toBe('/api/v3/images/generations');
+    expect(lastHeaders.authorization).toBe('Bearer ark-key');
+    expect(lastBody).toEqual({
+      model: 'doubao-seedream-5-5-261028',
+      prompt: 'a transparent sticker',
+      size: '2K',
+      watermark: false,
+      output_format: 'png',
+      background: 'transparent',
+    });
+    expect(result.bytes.byteLength).toBeGreaterThan(0);
+    expect(result.mimeType).toBe('image/png');
+  });
+
+  it('defaults Seedream 3.0 to 1024x1024 and preserves explicit size', async () => {
+    mode = 'b64';
+    const arkBase = baseUrl.replace(/\/v1$/, '/api/v3');
+    await generateImage({
+      baseUrl: arkBase,
+      apiKey: 'ark-key',
+      model: 'doubao-seedream-3-0-t2i-250415',
+      prompt: 'a portrait',
+      protocol: 'volcengine-ark-images',
+    });
+    expect(lastBody).toMatchObject({ size: '1024x1024', watermark: false });
+
+    await generateImage({
+      baseUrl: arkBase,
+      apiKey: 'ark-key',
+      model: 'doubao-seedream-4-5-251128',
+      prompt: 'a skyline',
+      protocol: 'volcengine-ark-images',
+      options: { size: '2560x1440' },
+    });
+    expect(lastBody).toMatchObject({ size: '2560x1440', watermark: false });
+    expect(lastBody).not.toHaveProperty('output_format');
+  });
+});
+
+describe('generateImage · dashscope-images', () => {
+  it('calls Bailian multimodal-generation endpoint, normalizes size, and downloads output.choices image', async () => {
+    mode = 'url';
+    const dashBase = baseUrl.replace(/\/v1$/, '/api/v1');
+    const result = await generateImage({
+      baseUrl: dashBase,
+      apiKey: 'dash-key',
+      model: 'qwen-image-3.0-pro',
+      prompt: 'cyberpunk poster',
+      protocol: 'dashscope-images',
+      options: { size: '1664x928', negative_prompt: 'blurry', seed: 42 },
+    });
+
+    expect(lastPath).toBe('/api/v1/services/aigc/multimodal-generation/generation');
+    expect(lastHeaders.authorization).toBe('Bearer dash-key');
+    expect(lastBody).toEqual({
+      model: 'qwen-image-3.0-pro',
+      input: { messages: [{ role: 'user', content: [{ text: 'cyberpunk poster' }] }] },
+      parameters: {
+        n: 1,
+        watermark: false,
+        size: '1664*928',
+        negative_prompt: 'blurry',
+        seed: 42,
+      },
+    });
+    expect(result.bytes.byteLength).toBeGreaterThan(0);
+    expect(result.mimeType).toBe('image/png');
+  });
+
+  it('normalizes compatible-mode baseUrl and omits size when set to auto', async () => {
+    mode = 'b64';
+    const compatBase = baseUrl.replace(/\/v1$/, '/compatible-mode/v1');
+    const result = await generateImage({
+      baseUrl: compatBase,
+      apiKey: 'dash-key',
+      model: 'qwen-image-2.1-turbo',
+      prompt: 'neon city',
+      protocol: 'dashscope-images',
+      options: { size: 'auto' },
+    });
+
+    expect(lastPath).toBe('/api/v1/services/aigc/multimodal-generation/generation');
+    expect(lastBody).toMatchObject({ parameters: { n: 1, watermark: false } });
+    expect((lastBody as { parameters: Record<string, unknown> }).parameters).not.toHaveProperty('size');
+    expect(result.mimeType).toBe('image/png');
+  });
+
+  it('surfaces DashScope error code and message when no image is returned', async () => {
+    mode = 'chat-text';
+    const dashBase = baseUrl.replace(/\/v1$/, '/api/v1');
+    await expect(
+      generateImage({
+        baseUrl: dashBase,
+        apiKey: 'dash-key',
+        model: 'qwen-image-3.0',
+        prompt: 'test',
+        protocol: 'dashscope-images',
+      }),
+    ).rejects.toThrow(/InvalidParameter: invalid size/);
   });
 });

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Brain, ChevronDown, Eye, KeyRound, Search } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { CatalogModel, ModelOption } from '@opc/shared/domain';
-import { isChatModelEnabled, isLlmProvider } from '@opc/shared/domain';
+import { WORDLESS_PROVIDER_ID, isChatModelEnabled, isLlmProvider } from '@opc/shared/domain';
 import { useModels } from '@/features/models/model/useModels';
 import { useCatalog } from '@/features/models/model/useCatalog';
 import { AuthLoginPanel } from '@/features/settings/ui/pages/AuthLoginPanel';
@@ -12,6 +12,7 @@ import {
   LLM_PROVIDERS,
   PROVIDER_GROUPS,
   THINKING_LEVELS,
+  providerMeta,
   type ThinkingLevel,
 } from '@/shared/providers/catalog';
 import { ProviderMark } from '@/shared/ui/ProviderMark';
@@ -19,7 +20,17 @@ import { cn } from '@/shared/lib/cn';
 import { Block, ChoiceCard, StepHeader } from './onboardingUi';
 
 /** Popular providers shown before "查看全部". */
-const FEATURED = ['anthropic', 'openai', 'google', 'deepseek', 'openrouter', 'moonshotai', 'zai', 'groq'];
+const FEATURED = [
+  WORDLESS_PROVIDER_ID,
+  'anthropic',
+  'openai',
+  'google',
+  'deepseek',
+  'openrouter',
+  'moonshotai',
+  'zai',
+  'groq',
+];
 
 const DESIGN = new Map(LLM_PROVIDERS.map((provider) => [provider.id, provider]));
 
@@ -75,19 +86,26 @@ export function StepModel() {
     const fromCatalog = catalog.flatMap<DisplayProvider>((entry) => {
       if (entry.counts.chat === 0) return [];
       const design = DESIGN.get(entry.id);
+      const meta = design ?? providerMeta(entry.id);
       return [
         {
           id: entry.id,
-          name: design?.name ?? entry.id,
-          group: design?.group ?? 'other',
+          name: meta?.name ?? entry.id,
+          group: meta?.group ?? 'other',
           baseUrl: entry.baseUrl,
           api: entry.apis[0] ?? 'openai-completions',
-          description: design?.description,
+          description: meta?.description,
           auth: design ? design.auth.map((mode) => AUTH_MODE_LABEL[mode]).join(' / ') : (entry.apis[0] ?? ''),
           models: entry.models,
           modelCount: entry.counts.chat,
         },
       ];
+    });
+
+    fromCatalog.sort((a, b) => {
+      if (a.id === WORDLESS_PROVIDER_ID && b.id !== WORDLESS_PROVIDER_ID) return -1;
+      if (b.id === WORDLESS_PROVIDER_ID && a.id !== WORDLESS_PROVIDER_ID) return 1;
+      return 0;
     });
 
     const custom = models.providers
@@ -180,7 +198,7 @@ export function StepModel() {
       name: provider.name,
       baseUrl: provider.baseUrl,
       api: provider.api,
-      isCustom: provider.group === 'other',
+      isCustom: provider.id !== WORDLESS_PROVIDER_ID && provider.group === 'other',
     });
     if (provider.models.length > 0) {
       await models.setModels(

@@ -149,6 +149,66 @@ describe('DocPreviewService', () => {
     expect(big.sessionId).toBeUndefined();
   });
 
+  it('opens html preview sessions with entry URL, resolves workspace sibling assets, and blocks traversal or sibling access on attachments', () => {
+    const { workspaceRoot, taskDir, userAttachment } = setupWorkspace();
+    const outsideDir = path.dirname(userAttachment);
+    const htmlEntry = path.join(taskDir, 'output', 'report.html');
+    const siblingCss = path.join(taskDir, 'output', 'assets', 'style.css');
+    const siblingSecret = path.join(outsideDir, 'external-sibling.css');
+    const userHtml = path.join(outsideDir, 'standalone.html');
+    fs.mkdirSync(path.dirname(siblingCss), { recursive: true });
+    fs.writeFileSync(htmlEntry, '<!doctype html><link rel="stylesheet" href="assets/style.css"><h1>Hi</h1>');
+    fs.writeFileSync(siblingCss, 'body { color: #111; }');
+    fs.writeFileSync(siblingSecret, 'body { background: red; }');
+    fs.writeFileSync(userHtml, '<html><body>Attachment</body></html>');
+
+    const service = new DocPreviewService({
+      workspaceRoot,
+      getTask: (id) => (id === 't1' ? { workspaceRelPath: 'tasks/t1', artifacts: [] } : undefined),
+      findAttachment: (msgId, attId) =>
+        msgId === 'm-html' && attId === 'att-html'
+          ? { id: 'att-html', name: 'standalone.html', path: userHtml, size: 36, source: 'file' }
+          : null,
+      openPath: async () => '',
+    });
+
+    const artifactSession = service.openSession({
+      kind: 'artifact',
+      taskId: 't1',
+      relPath: 'output/report.html',
+    });
+    expect(artifactSession).toMatchObject({
+      ok: true,
+      kind: 'html',
+      fileName: 'report.html',
+    });
+    expect(artifactSession.docUrl).toBe(`opc-doc://asset/${artifactSession.sessionId}/report.html`);
+
+    expect(service.resolveProtocolFile(artifactSession.sessionId!, 'report.html')).toEqual({
+      filePath: fs.realpathSync(htmlEntry),
+      mimeType: 'text/html; charset=utf-8',
+    });
+    expect(service.resolveProtocolFile(artifactSession.sessionId!, 'assets/style.css')).toEqual({
+      filePath: fs.realpathSync(siblingCss),
+      mimeType: 'text/css; charset=utf-8',
+    });
+    expect(service.resolveProtocolFile(artifactSession.sessionId!, '../../../outside/external-sibling.css')).toBeUndefined();
+
+    const attachmentSession = service.openSession({
+      kind: 'attachment',
+      messageId: 'm-html',
+      attachmentId: 'att-html',
+    });
+    expect(attachmentSession.kind).toBe('html');
+    expect(service.resolveProtocolFile(attachmentSession.sessionId!, 'standalone.html')).toEqual({
+      filePath: path.resolve(userHtml),
+      mimeType: 'text/html; charset=utf-8',
+    });
+    expect(service.resolveProtocolFile(attachmentSession.sessionId!, 'external-sibling.css')).toBeUndefined();
+
+    service.dispose();
+  });
+
   it('delegates spreadsheet slicing to createWorker when configured and terminates on dispose', async () => {
     const { root, workspaceRoot, taskDir, docxFile } = setupWorkspace();
     const csvPath = path.join(taskDir, 'output', 'metrics.csv');

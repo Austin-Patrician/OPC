@@ -36,6 +36,17 @@ export interface QrLoginSwitchResult {
   method?: 'snapshot' | 'dom';
   label?: string;
   passwordOnly?: boolean;
+  hasCrossOriginLoginIframe?: boolean;
+  qrVisible?: boolean;
+}
+
+export interface BrowserLoginGateDetection {
+  detected: boolean;
+  kind: 'login' | 'captcha';
+  reason: string;
+  hasQrHint: boolean;
+  hasCredentialInput: boolean;
+  isAuthUrl: boolean;
 }
 
 interface Session extends BrowserSessionInput {
@@ -90,17 +101,143 @@ const RISKY_ACTION_WORDS =
 const CREDENTIAL_INPUT_RE =
   /(?:密码|password|手机号|手机|账号|用户名|邮箱|验证码|phone|mobile|account|username|email|verification)/i;
 const INTERACTIVE_INPUT_ROLE_RE = /\b(?:textbox|input|searchbox|combobox|password)\b/i;
-const SELECTED_STATE_RE = /\[(?:selected|active|checked|pressed)\]/i;
+const SELECTED_STATE_RE = /(?:^|\s|\[)(?:selected|active|checked|pressed)(?:\]|\b)/i;
 const CREDENTIAL_SELECTED_TAB_RE = /(?:密码|账号|手机|短信|password|phone|sms)/i;
 const QR_TEXT_RE = /(?:扫码|二维码|\bqr\b|qr\s*code|scan\s*qr)/i;
 const QR_STRONG_SWITCH_RE =
   /(?:扫码登录|二维码登录|微信扫码|app\s*扫码|手机扫码|使用二维码|qr\s*code\s*log\s*in|scan\s*qr|log\s*in\s*with\s*qr|sign\s*in\s*with\s*qr)/i;
 const QR_ALREADY_RENDERED_RE =
-  /(?:刷新二维码|重新获取二维码|二维码已失效|二维码已过期|refresh\s*qr)/i;
+  /(?:刷新二维码|重新获取二维码|二维码已失效|二维码已过期|refresh\s*qr|扫一扫登录|App\s*扫码|手机扫码登录|请使用.*?(?:扫码|扫一扫)|打开.*?(?:扫一扫|扫码)|scan\s*(?:the\s*)?qr\s*code\s*to)/i;
 const QR_NEGATIVE_RE =
   /(?:刷新|重新获取|失效|过期|下载|download|帮助|help|隐私|协议|注册|register|忘记|forgot)/i;
 const INTERACTIVE_CLICKABLE_ROLE_RE =
   /\b(?:button|tab|link|img|generic|menuitem|switch|radio)\b/i;
+const AUTH_HOST_PREFIX_RE =
+  /^(?:login|signin|sign-in|passport|sso|oauth2?|auth|accounts|cas|iam|uac|qrlogin)\./i;
+const AUTH_EXACT_HOSTS = new Set([
+  'open.weixin.qq.com',
+  'graph.qq.com',
+  'xui.ptlogin2.qq.com',
+  'ptlogin2.qq.com',
+  'ssl.ptlogin2.qq.com',
+  'auth.alipay.com',
+  'qr.alipay.com',
+  'login.dingtalk.com',
+  'login.work.weixin.qq.com',
+]);
+const AUTH_PATH_RE =
+  /(?:^|\/)(?:login|log-in|signin|sign-in|passport|oauth2?|authorize|sso|qr[-_]?login|scan[-_]?login|user\/login|account\/login|member\/login|connect\/qrconnect|connect\/oauth2)(?:\/|$|\.)/i;
+const CAPTCHA_GATE_RE =
+  /(?:请完成安全验证|滑动验证|拖动滑块|人机验证|行为验证|点击图中|verify\s+you\s+are\s+human|recaptcha|hcaptcha|turnstile|\bcaptcha\b)/i;
+const STRICT_CREDENTIAL_INPUT_RE =
+  /(?:密码|password|passcode|pin码|验证码|图形码|短信码|captcha|otp|sms\s*code|verification\s*code|security\s*code)/i;
+const SENSITIVE_INPUT_PREVIEW_RE =
+  /(?:密码|password|passcode|pin码|验证码|图形码|短信码|captcha|otp|sms\s*code|verification\s*code|security\s*code|cvv|卡号|银行卡|支付密码|secret|token|api[-_\s]?key)/i;
+const EXPLICIT_LOGIN_ACTION_RE =
+  /(?:扫码登录|二维码登录|微信扫码|手机扫码|验证码登录|密码登录|立即登录|账号登录|手机号登录|sign\s*in|log\s*in)/i;
+const LOGIN_SUBMIT_BUTTON_RE =
+  /\b(?:button|submit)\b.*?(?:["“'`]\s*(?:登录|登录\s*\/\s*注册|注册\s*\/\s*登录|获取验证码|发送验证码|获取短信验证码|sign\s*in|log\s*in)\s*["”'`])/i;
+const MULTI_PART_PUBLIC_SUFFIXES = new Set([
+  'com.cn',
+  'net.cn',
+  'org.cn',
+  'gov.cn',
+  'edu.cn',
+  'co.uk',
+  'co.jp',
+  'com.hk',
+  'com.tw',
+  'com.au',
+  'co.kr',
+  'com.sg',
+]);
+
+export function isLoginAuthUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const hostname = parsed.hostname.toLowerCase();
+    if (AUTH_EXACT_HOSTS.has(hostname) || AUTH_HOST_PREFIX_RE.test(hostname)) {
+      return true;
+    }
+    if (AUTH_PATH_RE.test(parsed.pathname)) {
+      return true;
+    }
+    if (parsed.hash.startsWith('#/')) {
+      const hashPath = parsed.hash.slice(1).split('?')[0] ?? '';
+      if (AUTH_PATH_RE.test(hashPath)) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function isSensitiveInputPreview(preview: string): boolean {
+  return SENSITIVE_INPUT_PREVIEW_RE.test(preview);
+}
+
+export function detectLoginGate(input: { url?: string; snapshotText?: string }): BrowserLoginGateDetection {
+  const snapshot = input.snapshotText ?? '';
+  const isAuthUrl = Boolean(input.url && isLoginAuthUrl(input.url));
+  const hasQrHint = Boolean(snapshot && hasRenderedQrHint(snapshot));
+  const hasCredentialInput = Boolean(snapshot && hasCredentialLoginInput(snapshot));
+  const hasCaptchaCue = Boolean(snapshot && CAPTCHA_GATE_RE.test(snapshot));
+  const lines = snapshot ? snapshot.split(/\r?\n/) : [];
+  const hasStrictCredentialGate =
+    lines.some((line) => INTERACTIVE_INPUT_ROLE_RE.test(line) && STRICT_CREDENTIAL_INPUT_RE.test(line)) ||
+    (hasCredentialInput &&
+      (EXPLICIT_LOGIN_ACTION_RE.test(snapshot) || lines.some((line) => LOGIN_SUBMIT_BUTTON_RE.test(line))));
+
+  if (hasCaptchaCue && !isAuthUrl && !hasQrHint) {
+    return {
+      detected: true,
+      kind: 'captcha',
+      reason: '页面出现人机/安全验证',
+      hasQrHint,
+      hasCredentialInput,
+      isAuthUrl,
+    };
+  }
+  if (isAuthUrl) {
+    return {
+      detected: true,
+      kind: 'login',
+      reason: '页面已跳转至平台登录/认证页',
+      hasQrHint,
+      hasCredentialInput,
+      isAuthUrl,
+    };
+  }
+  if (hasQrHint) {
+    return {
+      detected: true,
+      kind: 'login',
+      reason: '页面出现扫码/二维码登录界面',
+      hasQrHint,
+      hasCredentialInput,
+      isAuthUrl,
+    };
+  }
+  if (hasStrictCredentialGate) {
+    return {
+      detected: true,
+      kind: 'login',
+      reason: '页面出现登录/验证码表单',
+      hasQrHint,
+      hasCredentialInput,
+      isAuthUrl,
+    };
+  }
+  return {
+    detected: false,
+    kind: 'login',
+    reason: '',
+    hasQrHint,
+    hasCredentialInput,
+    isAuthUrl,
+  };
+}
 
 export function extractSnapshotRef(line: string): string | null {
   const atMatch = line.match(/@e(\d+)\b/);
@@ -123,7 +260,7 @@ export function hasRenderedQrHint(snapshotText: string): boolean {
   return snapshotText.split(/\r?\n/).some((line) => {
     if (SELECTED_STATE_RE.test(line) && QR_TEXT_RE.test(line)) return true;
     if (QR_ALREADY_RENDERED_RE.test(line)) return true;
-    return /\bimg\b/i.test(line) && /(?:二维码|qr\s*code|qrcode)/i.test(line);
+    return /\bimg\b/i.test(line) && /(?:二维码|扫码|qr\s*code|qrcode)/i.test(line);
   });
 }
 
@@ -153,16 +290,15 @@ export function findQrLoginSwitchRef(snapshotText: string): { ref: string; label
   return best ? { ref: best.ref, label: best.label } : null;
 }
 
-const TRY_SWITCH_QR_LOGIN_SCRIPT = `(() => {
-  const docs = [document];
-  for (const frame of document.querySelectorAll('iframe')) {
-    try {
-      if (frame.contentDocument) docs.push(frame.contentDocument);
-    } catch {
-      // Cross-origin frame
-    }
-  }
+const QR_ATTR_PATTERN_SOURCE =
+  '(?:qr[-_]?code|qr[-_]?login|login[-_]?qr|switch[-_]?qr|scan[-_]?login|icon[-_]?qr|erweima|saoma|qrcode)';
+const CROSS_ORIGIN_IFRAME_PATTERN_SOURCE =
+  '(?:login|signin|passport|auth|oauth|qr|qrcode|scan|ptlogin|weixin|wechat|alipay|sso)';
 
+function buildQrProbeScript(mode: 'switch' | 'check'): string {
+  return `(() => {
+  const mode = ${JSON.stringify(mode)};
+  const docs = [document];
   const isVisible = (el, win) => {
     if (!el || !(el instanceof win.Element)) return false;
     const style = win.getComputedStyle(el);
@@ -171,8 +307,32 @@ const TRY_SWITCH_QR_LOGIN_SCRIPT = `(() => {
     return rect.width > 4 && rect.height > 4;
   };
 
+  let hasCrossOriginLoginIframe = false;
+  const crossOriginIframeRe = new RegExp(${JSON.stringify(CROSS_ORIGIN_IFRAME_PATTERN_SOURCE)}, 'i');
+  for (const frame of document.querySelectorAll('iframe')) {
+    try {
+      if (frame.contentDocument) docs.push(frame.contentDocument);
+    } catch {
+      if (isVisible(frame, window)) {
+        const rect = frame.getBoundingClientRect();
+        if (rect.width >= 140 && rect.height >= 140) {
+          const frameMeta = [
+            frame.getAttribute('src') || '',
+            frame.id || '',
+            typeof frame.className === 'string' ? frame.className : (frame.getAttribute('class') || ''),
+            frame.getAttribute('title') || '',
+            frame.getAttribute('name') || '',
+          ].join(' ');
+          if (crossOriginIframeRe.test(frameMeta)) {
+            hasCrossOriginLoginIframe = true;
+          }
+        }
+      }
+    }
+  }
+
   const strongLabelRe = /(?:扫码登录|二维码登录|微信扫码|app\\s*扫码|扫码更安全|qr\\s*code|scan\\s*qr)/i;
-  const attrQrRe = /(?:qr[-_]?code|qr[-_]?login|login[-_]?qr|switch[-_]?qr|scan[-_]?login|icon[-_]?qr|erweima|saoma|qrcode)/i;
+  const attrQrRe = new RegExp(${JSON.stringify(QR_ATTR_PATTERN_SOURCE)}, 'i');
   const negativeRe = /(?:刷新|过期|失效|下载|协议|隐私|注册|忘记|refresh|download|help|terms|privacy)/i;
   const credentialSelector = [
     'input[type="password"]',
@@ -183,6 +343,42 @@ const TRY_SWITCH_QR_LOGIN_SCRIPT = `(() => {
     'input[placeholder*="验证码"]',
   ].join(',');
 
+  const hasVisibleQr = (root, win) =>
+    Array.from(root.querySelectorAll('img, canvas, svg')).some((el) => {
+      if (!isVisible(el, win)) return false;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 90 || rect.height < 90) return false;
+      const src = el.getAttribute('src') || '';
+      const meta = [
+        src,
+        el.getAttribute('alt') || '',
+        typeof el.className === 'string' ? el.className : (el.getAttribute('class') || ''),
+        el.id || '',
+        el.getAttribute('aria-label') || '',
+      ].join(' ');
+      if (/(?:qr|qrcode|erweima|scan)/i.test(meta)) return true;
+      const ratio = rect.height > 0 ? rect.width / rect.height : 0;
+      const isSquareQrSize = rect.width >= 110 && rect.width <= 420 && ratio >= 0.85 && ratio <= 1.18;
+      return isSquareQrSize && (el.tagName === 'CANVAS' || /^(?:data:image\\/|blob:)/i.test(src));
+    });
+
+  if (mode === 'check') {
+    let qrVisible = false;
+    let loading = false;
+    const loadingSelector = '.loading, [aria-busy="true"], .el-loading-mask, .ant-spin-spinning, [class*="loading" i], [class*="spinner" i]';
+    for (const doc of docs) {
+      const win = doc.defaultView || window;
+      if (hasVisibleQr(doc, win)) {
+        qrVisible = true;
+        break;
+      }
+      if (Array.from(doc.querySelectorAll(loadingSelector)).some((el) => isVisible(el, win))) {
+        loading = true;
+      }
+    }
+    return JSON.stringify({ qrVisible, hasCrossOriginLoginIframe, loading });
+  }
+
   let sawCredentialInput = false;
 
   for (const doc of docs) {
@@ -191,21 +387,14 @@ const TRY_SWITCH_QR_LOGIN_SCRIPT = `(() => {
     if (inputs.length === 0) continue;
     sawCredentialInput = true;
 
-    const qrPresent = Array.from(doc.querySelectorAll('img, canvas, svg')).some((el) => {
-      if (!isVisible(el, win)) return false;
-      const rect = el.getBoundingClientRect();
-      if (rect.width < 90 || rect.height < 90) return false;
-      const meta = [
-        el.getAttribute('src') || '',
-        el.getAttribute('alt') || '',
-        typeof el.className === 'string' ? el.className : '',
-        el.id || '',
-        el.getAttribute('aria-label') || '',
-      ].join(' ');
-      return /(?:qr|qrcode|erweima|scan)/i.test(meta);
-    });
-    if (qrPresent) {
-      return JSON.stringify({ clicked: false, hasCredentialInput: true, qrVisible: true, reason: 'qr-already-visible' });
+    if (hasVisibleQr(doc, win)) {
+      return JSON.stringify({
+        clicked: false,
+        hasCredentialInput: true,
+        qrVisible: true,
+        hasCrossOriginLoginIframe,
+        reason: 'qr-already-visible',
+      });
     }
 
     const anchorInput = inputs[0];
@@ -303,7 +492,13 @@ const TRY_SWITCH_QR_LOGIN_SCRIPT = `(() => {
       } else {
         target.dispatchEvent(new win.MouseEvent('click', { bubbles: true, cancelable: true }));
       }
-      return JSON.stringify({ clicked: true, label: best.label, hasCredentialInput: true, qrVisible: false });
+      return JSON.stringify({
+        clicked: true,
+        label: best.label,
+        hasCredentialInput: true,
+        qrVisible: false,
+        hasCrossOriginLoginIframe,
+      });
     }
   }
 
@@ -311,9 +506,18 @@ const TRY_SWITCH_QR_LOGIN_SCRIPT = `(() => {
     clicked: false,
     hasCredentialInput: sawCredentialInput,
     qrVisible: false,
-    reason: sawCredentialInput ? 'no-switch-found' : 'no-credential-input',
+    hasCrossOriginLoginIframe,
+    reason: hasCrossOriginLoginIframe
+      ? 'cross-origin-login-iframe'
+      : sawCredentialInput
+        ? 'no-switch-found'
+        : 'no-credential-input',
   });
 })()`;
+}
+
+const TRY_SWITCH_QR_LOGIN_SCRIPT = buildQrProbeScript('switch');
+const CHECK_QR_READY_SCRIPT = buildQrProbeScript('check');
 
 function parseEvalJson<T>(raw: string): T | null {
   const lines = raw
@@ -386,6 +590,31 @@ function matchesDomain(hostname: string, rule: string): boolean {
   return normalized.startsWith('*.')
     ? hostname === normalized.slice(2) || hostname.endsWith(`.${normalized.slice(2)}`)
     : hostname === normalized;
+}
+
+function isUrlBlocked(settings: Pick<BrowserSettings, 'blockedDomains'>, url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const hostname = parsed.hostname.toLowerCase();
+    return settings.blockedDomains.some((rule) => matchesDomain(hostname, rule));
+  } catch {
+    return false;
+  }
+}
+
+export function extractSiteDomain(hostname: string): string {
+  const normalized = hostname.trim().toLowerCase().replace(/\.$/, '');
+  if (!normalized) return normalized;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(normalized) || normalized.includes(':')) {
+    return normalized;
+  }
+  const parts = normalized.split('.').filter(Boolean);
+  if (parts.length < 2) return normalized;
+  if (parts.length >= 3 && MULTI_PART_PUBLIC_SUFFIXES.has(parts.slice(-2).join('.'))) {
+    return parts.slice(-3).join('.');
+  }
+  return parts.slice(-2).join('.');
 }
 
 export function buildAgentBrowserArgs(input: {
@@ -535,21 +764,60 @@ async function findFreeLoopbackPort(start = 19_222, end = 19_260): Promise<numbe
   });
 }
 
-function tryFocusProcessWindow(pid?: number): void {
-  if (!pid || process.platform !== 'win32') return;
-  const psScript =
-    `$wshell = New-Object -ComObject WScript.Shell; ` +
-    `[void]$wshell.AppActivate(${pid})`;
-  void execFilePlatform('powershell', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
-    timeout: 1_800,
-    windowsHide: true,
-  }).catch(() => undefined);
+function extractMacAppName(executablePath?: string): string | undefined {
+  if (!executablePath) return undefined;
+  const match = executablePath.match(/([^/\\]+)\.app(?:[\\/]|$)/i);
+  const candidate = match?.[1]?.trim();
+  return candidate && /^[\w .+-]+$/.test(candidate) ? candidate : undefined;
+}
+
+function tryFocusProcessWindow(target?: {
+  pid?: number;
+  executablePath?: string;
+  fallbackAppName?: string;
+}): void {
+  if (!target) return;
+  const { pid, executablePath, fallbackAppName } = target;
+  if (process.platform === 'win32') {
+    if (!pid) return;
+    const psScript =
+      `$wshell = New-Object -ComObject WScript.Shell; ` +
+      `[void]$wshell.AppActivate(${pid})`;
+    void execFilePlatform('powershell', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+      timeout: 1_800,
+      windowsHide: true,
+    }).catch(() => undefined);
+    return;
+  }
+  if (process.platform !== 'darwin') return;
+
+  const fallbackOpenApp = () => {
+    const appName =
+      extractMacAppName(executablePath) ??
+      (fallbackAppName && /^[\w .+-]+$/.test(fallbackAppName) ? fallbackAppName : undefined);
+    if (!appName) return;
+    void execFilePlatform('open', ['-a', appName], {
+      timeout: 1_800,
+    }).catch(() => undefined);
+  };
+
+  if (typeof pid === 'number' && Number.isFinite(pid) && pid > 0) {
+    const script = `tell application "System Events" to set frontmost of (first process whose unix id is ${Math.floor(pid)}) to true`;
+    void execFilePlatform('osascript', ['-e', script], {
+      timeout: 1_800,
+    }).catch(() => {
+      fallbackOpenApp();
+    });
+    return;
+  }
+  fallbackOpenApp();
 }
 
 export class BrowserBroker {
   private readonly sessions = new Map<string, Session>();
   private readonly sessionEpoch = new Map<string, number>();
   private readonly snapshotCache = new Map<string, { text: string; at: number }>();
+  private readonly sessionApprovedHosts = new Map<string, Set<string>>();
   private readonly locks = new Map<string, Promise<void>>();
   private managedRuntime?: ManagedRuntimeState;
   private managedLaunchPromise?: Promise<ManagedRuntimeState | null>;
@@ -632,6 +900,7 @@ export class BrowserBroker {
     }
     this.snapshotCache.clear();
     this.sessionEpoch.clear();
+    this.sessionApprovedHosts.clear();
     if (this.managedRuntime?.ownedByProcess && this.managedRuntime.pid) {
       try {
         process.kill(this.managedRuntime.pid);
@@ -653,12 +922,65 @@ export class BrowserBroker {
     return browserDomainAllowed(this.settings(), url);
   }
 
+  isUrlAllowedForSession(input: BrowserSessionInput, url: string): boolean {
+    const settings = this.settings();
+    let hostname: string;
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+      hostname = parsed.hostname.toLowerCase();
+    } catch {
+      return false;
+    }
+    if (settings.blockedDomains.some((rule) => matchesDomain(hostname, rule))) {
+      return false;
+    }
+    if (browserDomainAllowed(settings, url)) {
+      return true;
+    }
+    const approved = this.sessionApprovedHosts.get(this.stableSessionKey(input));
+    if (!approved || approved.size === 0) return false;
+    for (const rule of approved) {
+      if (matchesDomain(hostname, rule)) return true;
+    }
+    return false;
+  }
+
+  private stableSessionKey(input: BrowserSessionInput): string {
+    return `${input.userId ?? 'default'}:${input.threadId || input.taskId}`;
+  }
+
+  private recordApprovedUrl(input: BrowserSessionInput, url?: string): void {
+    if (!url) return;
+    const settings = this.settings();
+    let hostname: string;
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
+      hostname = parsed.hostname.toLowerCase();
+    } catch {
+      return;
+    }
+    if (settings.blockedDomains.some((rule) => matchesDomain(hostname, rule))) return;
+    const key = this.stableSessionKey(input);
+    let set = this.sessionApprovedHosts.get(key);
+    if (!set) {
+      set = new Set<string>();
+      this.sessionApprovedHosts.set(key, set);
+    }
+    set.add(hostname);
+    const siteDomain = extractSiteDomain(hostname);
+    if (siteDomain && siteDomain.includes('.')) {
+      set.add(`*.${siteDomain}`);
+    }
+  }
+
   sessionId(input: BrowserSessionInput): string {
     return this.session(input).id;
   }
 
   async open(input: BrowserSessionInput, url: string, options: { allowUnlisted?: boolean } = {}): Promise<BrowserResult> {
-    if (!this.isUrlAllowed(url) && !options.allowUnlisted) {
+    if (!this.isUrlAllowedForSession(input, url) && !options.allowUnlisted) {
       return { ok: false, text: '该网址不在浏览器允许域名中' };
     }
     return this.withLock(input.userId ?? 'default', async () => {
@@ -667,18 +989,34 @@ export class BrowserBroker {
       let result = await this.run(input, ['open', url]);
       if (!result.ok && isTabGoneError(result.text)) {
         const reopened = await this.run(input, ['tab', 'new', url]);
-        if (reopened.ok) return reopened;
         result = reopened;
       }
       if (!result.ok && isStaleDaemonError(result.text)) {
         this.resetSessionDaemon(input);
         const retried = await this.run(input, ['open', url]);
-        if (retried.ok) return retried;
-        return {
-          ok: false,
-          text: `浏览器连接超时或已断开（已自动重置会话重试仍失败）：${retried.text}`,
-          details: retried.details,
-        };
+        if (retried.ok) {
+          result = retried;
+        } else {
+          return {
+            ok: false,
+            text: `浏览器连接超时或已断开（已自动重置会话重试仍失败）：${retried.text}`,
+            details: retried.details,
+          };
+        }
+      }
+      if (result.ok) {
+        const settings = this.settings();
+        if (options.allowUnlisted || this.isUrlAllowedForSession(input, url)) {
+          this.recordApprovedUrl(input, url);
+        }
+        const landedUrl = extractUrl(result.text);
+        if (
+          landedUrl &&
+          !isUrlBlocked(settings, landedUrl) &&
+          (options.allowUnlisted || this.isUrlAllowedForSession(input, landedUrl))
+        ) {
+          this.recordApprovedUrl(input, landedUrl);
+        }
       }
       return result;
     });
@@ -717,12 +1055,34 @@ export class BrowserBroker {
         }
         return result;
       }
+      if (options.allowUnlisted && command === 'tab' && args[0] === 'new' && args[1]) {
+        this.recordApprovedUrl(input, args[1]);
+      }
       if (!NAVIGATION_COMMANDS.has(command)) return result;
 
       const urlResult = await this.run(input, ['get', 'url']);
       const currentUrl = extractUrl(urlResult.text);
-      if (options.allowUnlisted || !currentUrl || currentUrl === 'about:blank' || this.isUrlAllowed(currentUrl)) {
+      const settings = this.settings();
+      if (
+        options.allowUnlisted ||
+        !currentUrl ||
+        currentUrl === 'about:blank' ||
+        this.isUrlAllowedForSession(input, currentUrl)
+      ) {
+        if (currentUrl && !isUrlBlocked(settings, currentUrl) && isLoginAuthUrl(currentUrl)) {
+          return {
+            ...result,
+            details: { ...(result.details ?? {}), authRedirectUrl: currentUrl },
+          };
+        }
         return result;
+      }
+      if (!isUrlBlocked(settings, currentUrl) && isLoginAuthUrl(currentUrl)) {
+        return {
+          ok: true,
+          text: result.text,
+          details: { ...(result.details ?? {}), authRedirectUrl: currentUrl },
+        };
       }
       this.snapshotCache.delete(session.id);
       await this.run(input, ['back']).catch(() => undefined);
@@ -772,10 +1132,37 @@ export class BrowserBroker {
       }
       if (!result.ok) return result;
 
+      if (options.allowUnlisted) {
+        for (const step of commands) {
+          if (step[0] === 'open' && step[1]) {
+            this.recordApprovedUrl(input, step[1]);
+          }
+        }
+      }
+
       const urlResult = await this.run(input, ['get', 'url']);
       const currentUrl = extractUrl(urlResult.text);
-      if (options.allowUnlisted || !currentUrl || currentUrl === 'about:blank' || this.isUrlAllowed(currentUrl)) {
+      const settings = this.settings();
+      if (
+        options.allowUnlisted ||
+        !currentUrl ||
+        currentUrl === 'about:blank' ||
+        this.isUrlAllowedForSession(input, currentUrl)
+      ) {
+        if (currentUrl && !isUrlBlocked(settings, currentUrl) && isLoginAuthUrl(currentUrl)) {
+          return {
+            ...result,
+            details: { ...(result.details ?? {}), authRedirectUrl: currentUrl },
+          };
+        }
         return result;
+      }
+      if (!isUrlBlocked(settings, currentUrl) && isLoginAuthUrl(currentUrl)) {
+        return {
+          ok: true,
+          text: result.text,
+          details: { ...(result.details ?? {}), authRedirectUrl: currentUrl },
+        };
       }
       this.snapshotCache.delete(session.id);
       await this.run(input, ['back']).catch(() => undefined);
@@ -787,7 +1174,10 @@ export class BrowserBroker {
     });
   }
 
-  async clickRisk(input: BrowserSessionInput, ref: string): Promise<{ consequential: boolean; preview?: string }> {
+  private async lookupSnapshotElement(
+    input: BrowserSessionInput,
+    ref: string,
+  ): Promise<{ snapshotText?: string; line?: string }> {
     const session = this.session(input);
     const cached = this.snapshotCache.get(session.id);
     let snapshotText: string | undefined;
@@ -797,14 +1187,32 @@ export class BrowserBroker {
       const snapshot = await this.command(input, 'snapshot', ['-i']);
       if (snapshot.ok) snapshotText = snapshot.text;
     }
-    if (!snapshotText) return { consequential: false };
+    if (!snapshotText) return {};
     const normalizedRef = /^e\d+$/i.test(ref.trim()) ? `@${ref.trim()}` : ref.trim();
     const line = snapshotText
       .split(/\r?\n/)
       .find((candidate) => extractSnapshotRef(candidate) === normalizedRef || candidate.includes(normalizedRef));
+    return { snapshotText, line };
+  }
+
+  async clickRisk(input: BrowserSessionInput, ref: string): Promise<{ consequential: boolean; preview?: string }> {
+    const { line } = await this.lookupSnapshotElement(input, ref);
     return {
       consequential: Boolean(line && isBrowserActionRisky(line)),
       ...(line ? { preview: line.trim().slice(0, 240) } : {}),
+    };
+  }
+
+  async inputFieldRisk(input: BrowserSessionInput, ref: string): Promise<{ sensitive: boolean; preview?: string }> {
+    const { snapshotText, line } = await this.lookupSnapshotElement(input, ref);
+    if (!line) return { sensitive: false };
+    const gate = snapshotText ? detectLoginGate({ snapshotText }) : undefined;
+    const sensitive =
+      isSensitiveInputPreview(line) ||
+      Boolean(gate?.detected && INTERACTIVE_INPUT_ROLE_RE.test(line) && CREDENTIAL_INPUT_RE.test(line));
+    return {
+      sensitive,
+      preview: line.trim().slice(0, 240),
     };
   }
 
@@ -825,7 +1233,16 @@ export class BrowserBroker {
     ];
     const result = await this.command(input, 'screenshot', args);
     const relPath = path.relative(taskDir, target).replace(/\\/g, '/');
-    if (result.ok) this.registerArtifact?.(input.taskId, target);
+    if (result.ok) {
+      try {
+        this.registerArtifact?.(input.taskId, target);
+      } catch (error) {
+        return {
+          ok: false,
+          text: error instanceof Error ? error.message : '浏览器截图产物登记失败',
+        };
+      }
+    }
     return { ok: result.ok, text: result.text, ...(result.ok ? { path: target, relPath } : {}) };
   }
 
@@ -857,6 +1274,12 @@ export class BrowserBroker {
       if (cdpBase && url) {
         await openCdpTab(cdpBase, url);
       }
+      if (process.platform === 'darwin') {
+        tryFocusProcessWindow({
+          executablePath: this.install.resolvedBrowser()?.executablePath,
+          fallbackAppName: 'Google Chrome',
+        });
+      }
       return { ok: true };
     }
 
@@ -883,7 +1306,11 @@ export class BrowserBroker {
       const first = targets[0];
       if (first) await activateCdpTarget(String(runtime.port), first.id);
     }
-    tryFocusProcessWindow(runtime.pid);
+    tryFocusProcessWindow({
+      pid: runtime.pid,
+      executablePath: runtime.executablePath,
+      fallbackAppName: 'Google Chrome',
+    });
     return { ok: true };
   }
 
@@ -904,18 +1331,30 @@ export class BrowserBroker {
             await activateCdpTarget(String(runtime.port), matched.id);
           }
         }
-        tryFocusProcessWindow(runtime.pid);
+        tryFocusProcessWindow({
+          pid: runtime.pid,
+          executablePath: runtime.executablePath,
+          fallbackAppName: 'Google Chrome',
+        });
       }
       return;
     }
 
-    if (current.mode === 'attach' && session && current.attachMethod === 'cdp') {
-      const urlRes = await this.run(session, ['get', 'url']).catch(() => undefined);
-      const url = urlRes?.ok ? extractUrl(urlRes.text) : undefined;
-      const targets = await probeCdpTargets(current.cdpEndpoint);
-      const matched = url ? targets.find((t) => t.url === url) : targets[0];
-      if (matched) {
-        await activateCdpTarget(current.cdpEndpoint, matched.id);
+    if (current.mode === 'attach') {
+      if (session && current.attachMethod === 'cdp') {
+        const urlRes = await this.run(session, ['get', 'url']).catch(() => undefined);
+        const url = urlRes?.ok ? extractUrl(urlRes.text) : undefined;
+        const targets = await probeCdpTargets(current.cdpEndpoint);
+        const matched = url ? targets.find((t) => t.url === url) : targets[0];
+        if (matched) {
+          await activateCdpTarget(current.cdpEndpoint, matched.id);
+        }
+      }
+      if (process.platform === 'darwin') {
+        tryFocusProcessWindow({
+          executablePath: this.install.resolvedBrowser()?.executablePath,
+          fallbackAppName: 'Google Chrome',
+        });
       }
     }
   }
@@ -956,6 +1395,26 @@ export class BrowserBroker {
     };
   }
 
+  private async waitForQrReady(input: BrowserSessionInput): Promise<void> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const checkRes = await this.withLock(input.userId ?? 'default', () =>
+        this.run(input, ['eval', '--stdin'], { stdin: CHECK_QR_READY_SCRIPT }),
+      ).catch(() => ({ ok: false, text: '' }));
+      const checkParsed = checkRes.ok
+        ? parseEvalJson<{ qrVisible?: boolean; hasCrossOriginLoginIframe?: boolean; loading?: boolean }>(checkRes.text)
+        : null;
+      if (
+        !checkParsed ||
+        typeof checkParsed.qrVisible !== 'boolean' ||
+        checkParsed.qrVisible ||
+        checkParsed.hasCrossOriginLoginIframe
+      ) {
+        return;
+      }
+      await this.command(input, 'wait', ['700']).catch(() => undefined);
+    }
+  }
+
   async trySwitchToQrLogin(input: BrowserSessionInput): Promise<QrLoginSwitchResult> {
     const session = this.session(input);
     const cached = this.snapshotCache.get(session.id);
@@ -973,11 +1432,12 @@ export class BrowserBroker {
         const clicked = await this.command(input, 'click', [candidate.ref]).catch(() => ({ ok: false, text: '' }));
         if (clicked.ok) {
           await this.command(input, 'wait', ['900']).catch(() => undefined);
+          await this.waitForQrReady(input);
           return { switched: true, method: 'snapshot', label: candidate.label };
         }
       }
       if (hasRenderedQrHint(snapshotText)) {
-        return { switched: false, passwordOnly: false };
+        return { switched: false, passwordOnly: false, qrVisible: true };
       }
     }
 
@@ -986,18 +1446,34 @@ export class BrowserBroker {
     ).catch(() => ({ ok: false, text: '' }));
 
     const parsed = evalRes.ok
-      ? parseEvalJson<{ clicked?: boolean; label?: string; hasCredentialInput?: boolean; qrVisible?: boolean }>(
-          evalRes.text,
-        )
+      ? parseEvalJson<{
+          clicked?: boolean;
+          label?: string;
+          hasCredentialInput?: boolean;
+          qrVisible?: boolean;
+          hasCrossOriginLoginIframe?: boolean;
+        }>(evalRes.text)
       : null;
+
+    const hasCrossOriginLoginIframe = Boolean(parsed?.hasCrossOriginLoginIframe);
 
     if (parsed?.clicked) {
       this.snapshotCache.delete(session.id);
       await this.command(input, 'wait', ['900']).catch(() => undefined);
+      await this.waitForQrReady(input);
       return {
         switched: true,
         method: 'dom',
         ...(parsed.label ? { label: parsed.label } : {}),
+        ...(hasCrossOriginLoginIframe ? { hasCrossOriginLoginIframe: true } : {}),
+      };
+    }
+
+    if (hasCrossOriginLoginIframe && !parsed?.hasCredentialInput) {
+      return {
+        switched: false,
+        passwordOnly: false,
+        hasCrossOriginLoginIframe: true,
       };
     }
 
@@ -1005,7 +1481,12 @@ export class BrowserBroker {
       (parsed?.hasCredentialInput && !parsed?.qrVisible) ||
         (snapshotText && hasCredentialLoginInput(snapshotText) && !hasRenderedQrHint(snapshotText)),
     );
-    return { switched: false, passwordOnly };
+    return {
+      switched: false,
+      passwordOnly,
+      ...(parsed?.qrVisible ? { qrVisible: true } : {}),
+      ...(hasCrossOriginLoginIframe ? { hasCrossOriginLoginIframe: true } : {}),
+    };
   }
 
   async testConnection(): Promise<BrowserConnectionTestResult> {
@@ -1104,6 +1585,7 @@ export class BrowserBroker {
     }
     this.snapshotCache.clear();
     this.sessionEpoch.clear();
+    this.sessionApprovedHosts.clear();
     if (this.managedRuntime?.ownedByProcess && this.managedRuntime.pid) {
       try {
         process.kill(this.managedRuntime.pid);
@@ -1125,6 +1607,7 @@ export class BrowserBroker {
     this.sessions.clear();
     this.snapshotCache.clear();
     this.sessionEpoch.clear();
+    this.sessionApprovedHosts.clear();
     if (this.managedRuntime?.ownedByProcess && this.managedRuntime.pid) {
       try {
         process.kill(this.managedRuntime.pid);

@@ -46,4 +46,26 @@ describe('builtin matching', () => {
   it('returns undefined instead of guessing', () => {
     expect(matchBuiltinModel(catalogue, { providerId: 'x', modelId: 'totally-new-model' })).toBeUndefined();
   });
+
+  it('prefers the entry whose capability matches the target model', () => {
+    const multiCapability: BuiltinModelEntry[] = [
+      { ...entry('openrouter', 'google/gemini-3-pro-image'), capability: 'chat', outputUsdPerM: 12 },
+      { ...entry('openrouter', 'google/gemini-3-pro-image'), capability: 'image', outputUsdPerM: 120 },
+    ];
+
+    expect(
+      matchBuiltinModel(multiCapability, {
+        providerId: 'google',
+        modelId: 'gemini-3-pro-image',
+        capability: 'image',
+      })?.outputUsdPerM,
+    ).toBe(120);
+    expect(
+      matchBuiltinModel(multiCapability, {
+        providerId: 'openrouter',
+        modelId: 'google/gemini-3-pro-image',
+        capability: 'chat',
+      })?.outputUsdPerM,
+    ).toBe(12);
+  });
 });

@@ -171,7 +171,10 @@ export function buildVideoProviders(
       id,
       name: config?.name ?? PRESET_BY_ID.get(id)?.name ?? displayName(id) ?? defaultName,
       baseUrl: config?.baseUrl || defaultBaseUrl,
-      api: config?.api || defaultApi,
+      api:
+        config?.api && VIDEO_PROTOCOLS.includes(config.api as VideoProtocol)
+          ? config.api
+          : defaultApi,
       config,
       hasKey: config?.hasKey ?? false,
       catalogVideos,

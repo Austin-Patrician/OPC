@@ -195,4 +195,50 @@ describe('ModelRuntime.createModels', () => {
     expect(customPricedRow?.cost.input).toBe(9.9);
     expect(customPricedRow?.cost.output).toBe(19.8);
   });
+
+  it('adapts Wordless baseUrl per protocol across chat and decision models', async () => {
+    const config: ProviderConfig = {
+      id: 'wordless',
+      name: 'Wordless',
+      baseUrl: 'https://newapi.20250230.xyz/v1',
+      api: 'openai-completions',
+      isCustom: false,
+      hasKey: true,
+      models: [
+        { id: 'gpt-4o', name: 'GPT-4o', capability: 'chat', api: 'openai-completions' },
+        { id: 'claude-sonnet', name: 'Claude Sonnet', capability: 'chat', api: 'anthropic-messages' },
+        { id: 'gemini-pro', name: 'Gemini Pro', capability: 'chat', api: 'google-generative-ai' },
+        {
+          id: 'gpt-6-luna',
+          name: 'GPT-6 Luna',
+          capability: 'classifier',
+          api: 'openai-decisions',
+          decisionEnabled: true,
+        },
+        {
+          id: 'jev-latest',
+          name: 'Jev Latest',
+          capability: 'classifier',
+          api: 'typesafe-system-one',
+          decisionEnabled: true,
+        },
+      ],
+      updatedAt: 0,
+    };
+    const repository = {
+      listProviders: () => [config],
+    } as unknown as ModelConfigRepository;
+    const runtime = new ModelRuntime(repository, () => 'wl-key');
+    const models = await runtime.createModels();
+
+    expect(models.getModel('wordless', 'gpt-4o')?.baseUrl).toBe('https://newapi.20250230.xyz/v1');
+    expect(models.getModel('wordless', 'claude-sonnet')?.baseUrl).toBe('https://newapi.20250230.xyz');
+    expect(models.getModel('wordless', 'gemini-pro')?.baseUrl).toBe('https://newapi.20250230.xyz/v1beta');
+    expect(models.getModelOfType('classifier', 'wordless', 'gpt-6-luna')?.baseUrl).toBe(
+      'https://newapi.20250230.xyz/v1',
+    );
+    expect(models.getModelOfType('classifier', 'wordless', 'jev-latest')?.baseUrl).toBe(
+      'https://newapi.20250230.xyz/v1',
+    );
+  });
 });

@@ -18,7 +18,7 @@ export const PI_CHAT_PROVIDER_TOTAL = 41;
 
 export type AuthMode = 'apiKey' | 'oauth' | 'ambient';
 
-export type ProviderGroup = 'official' | 'subscription' | 'cloud' | 'gateway' | 'china';
+export type ProviderGroup = 'default' | 'official' | 'subscription' | 'cloud' | 'gateway' | 'china';
 
 export interface PiModel {
   id: string;
@@ -65,6 +65,7 @@ export interface PiProvider {
 }
 
 export const PROVIDER_GROUPS: { id: ProviderGroup; label: string }[] = [
+  { id: 'default', label: '默认提供商' },
   { id: 'official', label: '官方 API' },
   { id: 'subscription', label: '订阅登录' },
   { id: 'cloud', label: '云平台' },
@@ -507,6 +508,13 @@ export const PROVIDER_EXTRA_META: Record<
   string,
   { name: string; group: ProviderGroup; description: string }
 > = {
+  // Default gateway
+  wordless: {
+    name: 'Wordless',
+    group: 'default',
+    description: 'Wordless 默认 AI 聚合服务中心（New API），统一提供对话、图像与决策模型（不可删除）。',
+  },
+
   // Official APIs (direct model / inference vendors)
   cerebras: {
     name: 'Cerebras',
@@ -586,6 +594,11 @@ export const PROVIDER_EXTRA_META: Record<
     group: 'china',
     description: '蚂蚁百灵 Ling 系列模型。',
   },
+  bailian: {
+    name: '阿里云百炼（Qwen Image）',
+    group: 'china',
+    description: '阿里云百炼 / DashScope 平台，提供通义千问 Qwen-Image 系列图像生成模型。',
+  },
   'minimax-cn': {
     name: 'MiniMax（中国站）',
     group: 'china',
@@ -610,6 +623,11 @@ export const PROVIDER_EXTRA_META: Record<
     name: 'Qwen Token Plan（个人版）',
     group: 'china',
     description: '通义千问 Token 套餐，个人版端点。',
+  },
+  'volcengine-ark': {
+    name: '火山引擎方舟（Volcengine Ark）',
+    group: 'china',
+    description: '火山引擎方舟大模型平台，提供豆包 Seedream 生图与 Seedance 视频模型。',
   },
   xiaomi: {
     name: 'Xiaomi MiMo',
@@ -685,6 +703,7 @@ const IMAGE_VENDORS: Record<string, string> = {
   krea: 'Krea',
   meta: 'Meta',
   microsoft: 'Microsoft AI',
+  minimax: 'MiniMax',
   openai: 'OpenAI',
   openrouter: 'OpenRouter',
   qwen: 'Qwen',
@@ -705,6 +724,7 @@ const RAW_IMAGE_MODELS: [string, string][] = [
   ['bytedance-seed/seedream-5-0-flash', 'Seedream 5.0 Flash'],
   ['bytedance-seed/seedream-5-0-lite', 'Seedream 5.0 Lite'],
   ['bytedance-seed/seedream-5-0-pro', 'Seedream 5.0 Pro'],
+  ['bytedance-seed/seedream-5-5', 'Seedream 5.5'],
   ['google/gemini-2.5-flash-image', 'Nano Banana (Gemini 2.5 Flash Image)'],
   ['google/gemini-3-pro-image', 'Nano Banana Pro (Gemini 3 Pro Image)'],
   ['google/gemini-3-pro-image-preview', 'Nano Banana Pro (Gemini 3 Pro Image Preview)'],
@@ -721,6 +741,10 @@ const RAW_IMAGE_MODELS: [string, string][] = [
   ['microsoft/mai-image-2.5-pro', 'MAI-Image-2.5 Pro'],
   ['microsoft/mai-image-2.6', 'MAI-Image-2.6'],
   ['microsoft/mai-image-2.6-flash', 'MAI-Image-2.6 Flash'],
+  ['microsoft/mai-image-2.7', 'MAI-Image-2.7'],
+  ['microsoft/mai-image-2.7-flash', 'MAI-Image-2.7 Flash'],
+  ['minimax/minimax-h3-image', 'MiniMax H3 Image'],
+  ['minimax/minimax-h3-image-highspeed', 'MiniMax H3 Image Highspeed'],
   ['openai/gpt-5-image', 'GPT-5 Image'],
   ['openai/gpt-5-image-mini', 'GPT-5 Image Mini'],
   ['openai/gpt-5.4-image-2', 'GPT-5.4 Image 2'],
@@ -729,8 +753,11 @@ const RAW_IMAGE_MODELS: [string, string][] = [
   ['openai/gpt-image-2', 'GPT Image 2'],
   ['openai/gpt-image-2.5-flare', 'GPT Image 2.5 Flare'],
   ['openai/gpt-image-2.5-sunburst', 'GPT Image 2.5 Sunburst'],
+  ['openai/gpt-image-2.6-flare', 'GPT Image 2.6 Flare'],
+  ['openai/gpt-image-2.6-sunburst', 'GPT Image 2.6 Sunburst'],
   ['openrouter/auto', 'Auto Router'],
   ['openrouter/auto-beta', 'Auto Router (Beta)'],
+  ['openrouter/auto-code', 'Auto Code Router'],
   ['qwen/qwen-image-2.1-pro', 'Qwen Image 2.1 Pro'],
   ['qwen/qwen-image-2.1-turbo', 'Qwen Image 2.1 Turbo'],
   ['qwen/qwen-image-3', 'Qwen Image 3'],
@@ -746,6 +773,8 @@ const RAW_IMAGE_MODELS: [string, string][] = [
   ['recraft/recraft-v4-vector', 'Recraft V4 Vector'],
   ['recraft/recraft-v4.1', 'Recraft V4.1'],
   ['recraft/recraft-v4.1-flash', 'Recraft V4.1 Flash'],
+  ['recraft/recraft-v4.1-flash-v2', 'Recraft V4.1 Flash V2'],
+  ['recraft/recraft-v4.1-flash-v2:free', 'Recraft V4.1 Flash V2 (Free)'],
   ['recraft/recraft-v4.1-pro', 'Recraft V4.1 Pro'],
   ['recraft/recraft-v4.1-pro-vector', 'Recraft V4.1 Pro Vector'],
   ['recraft/recraft-v4.1-utility', 'Recraft V4.1 Utility'],
@@ -756,8 +785,8 @@ const RAW_IMAGE_MODELS: [string, string][] = [
   ['sourceful/riverflow-v2.5-fast', 'Riverflow V2.5 Fast'],
   ['sourceful/riverflow-v2.5-pro', 'Riverflow V2.5 Pro'],
   ['tencent/hy-image-v3.5-preview', 'Hy Image 3.5 Preview'],
+  ['tencent/hy-world-2.1-panorama', 'Hy World 2.1 Panorama'],
   ['x-ai/grok-imagine-image-2.0', 'Grok Imagine Image 2.0'],
-  ['x-ai/grok-imagine-image-quality', 'Grok Imagine Image Quality'],
 ];
 
 /** The only built-in image model that takes a text prompt alone. */

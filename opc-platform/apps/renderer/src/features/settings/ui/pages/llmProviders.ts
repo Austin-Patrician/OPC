@@ -1,5 +1,5 @@
 import type { CatalogModel, CatalogProvider, ProviderConfig } from '@opc/shared/domain';
-import { isLlmProvider } from '@opc/shared/domain';
+import { WORDLESS_PROVIDER_ID, isLlmProvider } from '@opc/shared/domain';
 
 /** Fallback group for providers pi ships but the design catalogue has no entry for. */
 export const OTHER_GROUP = { id: 'other', label: '其他' };
@@ -85,7 +85,7 @@ export function buildLlmProviders(
         id: entry.id,
         name: design?.name ?? entry.id,
         group: design?.group ?? OTHER_GROUP.id,
-        baseUrl: entry.baseUrl,
+        baseUrl: stored?.baseUrl || entry.baseUrl,
         apis: entry.apis,
         icon: stored?.icon,
         counts: {
@@ -98,6 +98,12 @@ export function buildLlmProviders(
         description: design?.description,
       },
     ];
+  });
+
+  fromCatalog.sort((a, b) => {
+    if (a.id === WORDLESS_PROVIDER_ID && b.id !== WORDLESS_PROVIDER_ID) return -1;
+    if (b.id === WORDLESS_PROVIDER_ID && a.id !== WORDLESS_PROVIDER_ID) return 1;
+    return 0;
   });
 
   // Custom providers exist only in our DB.

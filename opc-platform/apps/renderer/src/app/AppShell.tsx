@@ -11,8 +11,6 @@ import { TitleBar } from '@/widgets/title-bar/TitleBar';
 import { BuddyCompanion } from '@/widgets/buddy-companion/BuddyCompanion';
 import { ChatSearchModal } from '@/features/chat/ui/ChatSearchModal';
 import { NewChatConfirmModal } from '@/features/chat/ui/NewChatConfirmModal';
-import { useObservatory } from '@/features/observatory/model/useObservatory';
-import { ExecutionObservatoryDrawer } from '@/features/observatory/ui/ExecutionObservatoryDrawer';
 import { OfficePreviewModal } from '@/features/doc-preview/ui/OfficePreviewModal';
 
 const DARK_MEDIA_QUERY = '(prefers-color-scheme: dark)';
@@ -28,7 +26,6 @@ export function AppShell() {
   const isChat = location.pathname.startsWith('/chat') || location.pathname === '/';
   const [searchOpen, setSearchOpen] = useState(false);
   const [newChatOpen, setNewChatOpen] = useState(false);
-  const [observatoryOpen, setObservatoryOpen] = useState(false);
   const [chatActivity, setChatActivity] = useState<AssistantActivity>();
   const [welcomeVisible, setWelcomeVisible] = useState(false);
   const outlet = useOutlet({ setChatActivity, setWelcomeVisible });
@@ -45,11 +42,8 @@ export function AppShell() {
   const [prefersDark, setPrefersDark] = useState(
     () => typeof window !== 'undefined' && Boolean(window.matchMedia?.(DARK_MEDIA_QUERY).matches),
   );
-  const observatory = useObservatory(observatoryOpen);
   const isChatRef = useRef(isChat);
   isChatRef.current = isChat;
-  const focusTargetRef = useRef(observatory.focusTarget);
-  focusTargetRef.current = observatory.focusTarget;
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return undefined;
@@ -127,27 +121,20 @@ export function AppShell() {
   useEffect(() => {
     const onAction = window.opc?.notifications?.onAction;
     if (!onAction) return undefined;
-    return onAction((event) => {
+    return onAction(() => {
       if (!isChatRef.current) {
         navigate('/chat');
-      }
-      if (event.target.kind === 'observatory') {
-        focusTargetRef.current(event.target.threadId, event.target.taskId);
-        setObservatoryOpen(true);
       }
     });
   }, [navigate]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!isChat || welcomeVisible || searchOpen) return;
+      if (searchOpen || (isChat && welcomeVisible)) return;
       const key = event.key.toLowerCase();
-      if ((event.ctrlKey || event.metaKey) && event.shiftKey && key === 'n') {
+      if (isChat && (event.ctrlKey || event.metaKey) && event.shiftKey && key === 'n') {
         event.preventDefault();
         setNewChatOpen(true);
-      } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && key === 'i') {
-        event.preventDefault();
-        setObservatoryOpen((open) => !open);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -165,7 +152,7 @@ export function AppShell() {
           <NavRail />
           <div className="buddy-main relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             <TitleBar
-              floating={!isChat && !observatoryOpen}
+              floating={!isChat}
               searchEnabled={isChat}
               onToggleSearch={() => setSearchOpen((open) => !open)}
               newChatEnabled={isChat}
@@ -173,10 +160,6 @@ export function AppShell() {
               onNewChat={() => setNewChatOpen(true)}
               showChatStatus={isChat}
               chatActivity={isChat ? chatActivity : undefined}
-              observatoryEnabled={isChat || observatoryOpen}
-              observatoryOpen={observatoryOpen}
-              observatoryStatus={observatory.badge.status}
-              onToggleObservatory={() => setObservatoryOpen((open) => !open)}
             />
             <div className="relative flex min-h-0 flex-1 overflow-hidden">
               <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -193,11 +176,6 @@ export function AppShell() {
                   </div>
                 ) : null}
               </div>
-              <ExecutionObservatoryDrawer
-                open={observatoryOpen}
-                onClose={() => setObservatoryOpen(false)}
-                observatory={observatory}
-              />
             </div>
           </div>
         </div>

@@ -703,7 +703,7 @@
       "addModelPlaceholder": "模型 id，例如 vendor/model-1",
       "modelIdRequired": "模型 ID 不能为空",
       "descAll": "pi 内置 {{providers}} 个 Provider、约 {{models}} 个模型；这里全部可接入，价格直接取自 pi 目录并可就地修改。",
-      "providersDescAll": "{{count}} 个 Provider，按官方 / 订阅 / 云平台 / 网关 / 国内 / 其他分组。",
+      "providersDescAll": "{{count}} 个 Provider，按默认 / 官方 / 订阅 / 云平台 / 网关 / 国内 / 其他分组。",
       "counts": "{{chat}} 文本 · {{image}} 图像 · {{classifier}} 分类",
       "tableTitle": "模型与定价",
       "col": {
@@ -772,14 +772,12 @@
       "providersTitle": "图像 Provider",
       "providersDesc": "拥有图像模型的服务商。",
       "builtin": "内置",
-      "configHint": "内置模型随 Provider 一起启用，保存后即可设为默认生图模型；API Key 只保存在主进程并加密。",
       "keyPlaceholder": "粘贴 API Key",
       "saving": "保存中…",
       "protocols": "协议：{{list}}",
       "protocol": "协议",
-      "protocolHint": "openai-images 走 /images/generations；openrouter-images 走 OpenRouter 的 chat/completions（modalities=image）；google-images 走 Gemini 的 generateContent。",
       "defaultTitle": "默认生图模型",
-      "unmatchedPricing": "{{count}} 个模型在 pi 目录里没有官方价格，保留原值。",
+      "unmatchedPricing": "{{count}} 个模型未收录官方价格，保留原值。",
       "currentBaseUrl": "当前生效：{{url}}",
       "enabled": "启用",
       "enableNeedsKey": "先填写 API Key，模型才能启用",
@@ -848,7 +846,7 @@
       "noDefault": "未选择默认决策模型",
       "noneEnabled": "还没有启用的决策模型",
       "providersTitle": "决策 Provider",
-      "providersDesc": "拥有 classifier 模型的服务商。TypeSafe 直连、OpenRouter 中继或自定义网关都可以。",
+      "providersDesc": "拥有 classifier 模型的服务商。Wordless 默认聚合网关、TypeSafe 直连、OpenRouter 中继或自定义网关都可以。",
       "search": "搜索模型或厂商",
       "emptyProvider": "还没有可用的决策模型：可在下方手动添加，或确认内置目录已加载。",
       "models": "决策模型",
@@ -859,7 +857,7 @@
       "enableNeedsKey": "先填写 API Key，模型才能启用",
       "addModel": "添加决策模型",
       "addModelPlaceholder": "模型 id，例如 jev-latest",
-      "keyPlaceholder": "粘贴 TypeSafe / OpenRouter API Key",
+      "keyPlaceholder": "粘贴 Wordless / TypeSafe / OpenRouter API Key",
       "currentBaseUrl": "当前生效：{{url}}",
       "configHint": "官方直连用 https://api.typesafe.ai/v1（模型 jev-latest）；OpenRouter 中继用 https://openrouter.ai/api/v1（模型 typesafe/jev-1.14）。API Key 只保存在主进程并加密。",
       "pricingHint": "Jev 按输入 token 计费、输出免费（约 $0.042/百万 tokens）；没有输出文本，所以不显示输出价格列。",
@@ -904,14 +902,16 @@
     "fontHint": "使用系统已安装字体，不依赖网络。",
     "pricing": {
       "title": "计费单价",
-      "hint": "USD / 1M tokens，缓存读写单独计价；「用 pi 官方价格」会写入含上下文分档的完整价格。",
-      "useOfficial": "用 pi 官方价格",
+      "hint": "USD / 1M tokens，缓存读写单独计价；「用官方价格」会写入含上下文分档的完整价格。",
+      "useOfficial": "用官方价格",
       "editHint": "点击编辑单价（USD / 1M tokens）",
       "input": "输入",
       "output": "输出",
       "cacheRead": "缓存读",
       "cacheWrite": "缓存写",
-      "applied": "已按 pi 官方价格匹配 {{matched}} 个模型；{{unmatched}} 个未找到官方价格（保持未知，不会编造）"
+      "applied": "已按官方价格匹配 {{matched}} 个模型；{{unmatched}} 个未找到官方价格（保持未知，不会编造）",
+      "appliedAll": "已为 {{matched}} 个模型填入官方价格",
+      "noneToApply": "当前没有可匹配官方价格的模型"
     },
     "auth": {
       "title": "登录与凭证",
@@ -2635,107 +2635,6 @@
       }
     }
   },
-  "observatory": {
-    "title": "执行透视",
-    "toggleHint": "打开或收起执行透视 (Ctrl+Shift+I)",
-    "closeHint": "收起执行透视 (Esc)",
-    "refresh": "刷新状态",
-    "toggleDetail": "展开或收起详情",
-    "tabs": {
-      "workers": "Workers",
-      "router": "Router"
-    },
-    "filter": {
-      "all": "全部",
-      "active": "活跃",
-      "blocked": "阻塞"
-    },
-    "threadPicker": {
-      "blockedGroup": "待处理阻塞",
-      "activeGroup": "正在执行",
-      "recentGroup": "最近工作线"
-    },
-    "unassigned": "未分配执行体",
-    "noThreads": "暂无工作线",
-    "selectThreadHint": "选择一条工作线以查看执行体内部详情",
-    "openWorkspace": "在文件管理器中打开工作区",
-    "workspace": "工作区",
-    "abort": "中止",
-    "kpi": {
-      "status": "状态",
-      "elapsed": "耗时",
-      "cost": "用量与费用"
-    },
-    "subtabs": {
-      "trace": "执行流",
-      "contract": "契约",
-      "artifacts": "产物"
-    },
-    "trace": {
-      "keyOnly": "仅关键",
-      "allSteps": "全部",
-      "burstLabel": "探索与读取 · {{count}} 步",
-      "turnSettlement": "本轮结算",
-      "noToolCallsInRound": "该轮未调用任何工具（可能模型思考超出输出上限，或仅返回文本）",
-      "roundsLabel": "轮次",
-      "roundTooltipTitle": "第 {{index}} 轮",
-      "roundTooltipSteps": "{{count}} 步",
-      "turnMode": {
-        "initial": "初始",
-        "append": "追加",
-        "pivot": "转向",
-        "rework": "重做"
-      }
-    },
-    "prunedSteps": "略去 {{count}} 步",
-    "workerLiveRunning": "执行体正在运行，实时动作将自动同步…",
-    "noTrace": "暂无动作轨迹记录",
-    "noTaskYet": "该工作线尚未派发执行任务",
-    "previewArtifact": "预览",
-    "revealArtifact": "定位",
-    "noArtifacts": "尚未产出交付文件",
-    "intermediateArtifacts": "过程文件 ({{count}})",
-    "blocker": {
-      "approvalTitle": "等待权限放行",
-      "allowInTask": "允许（本任务内）",
-      "deny": "拒绝",
-      "questionTitle": "执行体正在请示",
-      "questionPlaceholder": "直接回复执行体以解除阻塞…",
-      "waitingChildren": "正在等待 {{count}} 个子任务完成",
-      "errorTitle": "执行失败或未通过验收"
-    },
-    "contract": {
-      "objective": "任务目标",
-      "deliverable": "预期交付",
-      "workerAnswer": "执行体原始回复",
-      "attachments": "输入附件（inputs/）",
-      "steps": "里程碑步骤",
-      "systemSteps": "系统记录步骤 ({{count}})",
-      "acceptance": "系统验收"
-    },
-    "router": {
-      "phase": {
-        "idle": "空闲",
-        "thinking": "正在思考",
-        "tool": "正在调用工具",
-        "compacting": "正在压缩上下文",
-        "error": "异常"
-      },
-      "kind": {
-        "event_batch": "输入批次",
-        "tool": "内部工具",
-        "turn": "轮次完成",
-        "lifecycle": "生命周期"
-      },
-      "contextWindow": "Router 上下文窗口",
-      "contextCounts": "{{entries}} 条 · 已裁 {{pruned}}",
-      "compact": "压缩",
-      "timelineTitle": "Router 内部决策时间线",
-      "turnToolsCount": "{{count}} 步",
-      "noTrace": "本轮会话启动以来暂无 Router 内部动作记录",
-      "inspectWorker": "查看 Worker"
-    }
-  },
   "docPreview": {
     "loading": "正在准备预览…",
     "loadingEngine": "正在按需加载预览引擎…",
@@ -2760,9 +2659,11 @@
     "loadingMoreRows": "正在流式加载更多行…",
     "renderedView": "渲染视图",
     "sourceView": "源码视图",
+    "refreshPreview": "刷新预览",
+    "htmlSandboxBadge": "HTML 沙箱预览",
     "tooLargeTitle": "文件超过应用内预览内存上限",
     "tooLargeDesc": "当前文件体积为 {{size}}。为保持工作台内存轻量稳定，建议通过系统默认应用打开查看。",
     "unsupportedTitle": "暂不支持应用内直接预览该格式",
-    "unsupportedDesc": "当前仅对现代 Office 文档（docx / xlsx / xlsm / csv / pptx）、PDF 与常见文本/图片提供应用内预览；旧版二进制文档（如 doc / xls / ppt）请使用系统应用打开。"
+    "unsupportedDesc": "当前仅对现代 Office 文档（docx / xlsx / xlsm / csv / pptx）、PDF、HTML 与常见文本/图片提供应用内预览；旧版二进制文档（如 doc / xls / ppt）请使用系统应用打开。"
   }
 }

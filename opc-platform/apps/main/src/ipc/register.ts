@@ -1612,9 +1612,12 @@ export function registerIpc({
       const kind = value.kind as 'image' | 'video' | 'audio';
       if (typeof value.url === 'string') return { ok: true, url: await registerRemoteMedia(value.url, kind) };
       if (typeof value.taskId !== 'string' || typeof value.relPath !== 'string') return { ok: false, error: '媒体来源非法' };
+      const normalizedRelPath = value.relPath.replace(/\\/g, '/').replace(/^\.\//, '');
       const task = work.getTask(value.taskId);
-      if (!task || !task.artifacts.some((artifact) => artifact.relPath === value.relPath)) return { ok: false, error: '任务产物未登记' };
-      return { ok: true, url: registerArtifactMedia(value.taskId, task.workspaceRelPath, value.relPath, kind, workspaceRoot) };
+      if (!task || !task.artifacts.some((artifact) => artifact.relPath.replace(/\\/g, '/') === normalizedRelPath)) {
+        return { ok: false, error: '任务产物未登记' };
+      }
+      return { ok: true, url: registerArtifactMedia(value.taskId, task.workspaceRelPath, normalizedRelPath, kind, workspaceRoot) };
     } catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
   });
 

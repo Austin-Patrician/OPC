@@ -4,7 +4,7 @@ import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import type { ChatAttachmentRef } from '@opc/shared/domain';
 import type { DocPreviewOpenResult, DocPreviewSource, SpreadsheetPageResult } from '@opc/shared/ipc';
-import { DOC_ORIGIN, classifyDocPreview } from './docTypes';
+import { DOC_ORIGIN, classifyDocPreview, mimeTypeForPreviewAsset } from './docTypes';
 import { readSpreadsheetPageFromFile, type ReadSpreadsheetPageInput } from './spreadsheetReader';
 import type { SpreadsheetWorkerResponse } from './spreadsheetWorker';
 
@@ -22,6 +22,7 @@ interface ActivePreviewSession {
   ext: string;
   bytes: number;
   source: DocPreviewSource;
+  workspaceDir?: string;
   expiresAt: number;
 }
 
@@ -85,7 +86,7 @@ export class DocPreviewService {
   }
 
   resolveSourceFile(source: DocPreviewSource):
-    | { ok: true; filePath: string; fileName: string; canSaveAs: boolean }
+    | { ok: true; filePath: string; fileName: string; canSaveAs: boolean; workspaceDir?: string }
     | { ok: false; error: string } {
     if (source.kind === 'artifact') {
       const task = this.options.getTask(source.taskId);
@@ -118,6 +119,7 @@ export class DocPreviewService {
         filePath: realTarget,
         fileName: path.basename(source.relPath),
         canSaveAs: true,
+        workspaceDir: realTaskDir,
       };
     }
 
@@ -206,13 +208,19 @@ export class DocPreviewService {
       ext: classification.ext,
       bytes: stat.size,
       source,
+      ...(resolved.workspaceDir ? { workspaceDir: resolved.workspaceDir } : {}),
       expiresAt: Date.now() + SESSION_TTL_MS,
     });
+
+    const docUrl =
+      classification.kind === 'html'
+        ? `${DOC_ORIGIN}/${sessionId}/${encodeURIComponent(resolved.fileName)}`
+        : `${DOC_ORIGIN}/${sessionId}`;
 
     return {
       ok: true,
       sessionId,
-      docUrl: `${DOC_ORIGIN}/${sessionId}`,
+      docUrl,
       kind: classification.kind,
       fileName: resolved.fileName,
       ext: classification.ext,
@@ -229,14 +237,52 @@ export class DocPreviewService {
     }
   }
 
-  resolveProtocolFile(sessionId: string): { filePath: string; mimeType: string } | undefined {
+  resolveProtocolFile(sessionId: string, subPath?: string): { filePath: string; mimeType: string } | undefined {
     const session = this.sessions.get(sessionId);
     if (!session || session.expiresAt <= Date.now()) {
       this.sessions.delete(sessionId);
       return undefined;
     }
     session.expiresAt = Date.now() + SESSION_TTL_MS;
-    return { filePath: session.filePath, mimeType: session.mimeType };
+
+    const cleanSubPath = subPath?.replace(/^\/+/, '');
+    if (!cleanSubPath || cleanSubPath === session.fileName) {
+      return { filePath: session.filePath, mimeType: session.mimeType };
+    }
+
+    // Sibling sub-assets are allowed only for sandboxed HTML previews scoped inside an isolated task workspace.
+    if (
+      (session.ext !== '.html' && session.ext !== '.htm') ||
+      session.source.kind !== 'artifact' ||
+      !session.workspaceDir
+    ) {
+      return undefined;
+    }
+
+    const baseDir = path.dirname(session.filePath);
+    const lexicalTarget = path.resolve(baseDir, cleanSubPath);
+    if (
+      lexicalTarget !== session.workspaceDir &&
+      !lexicalTarget.startsWith(`${session.workspaceDir}${path.sep}`)
+    ) {
+      return undefined;
+    }
+
+    let realTarget: string;
+    try {
+      realTarget = fs.realpathSync(lexicalTarget);
+    } catch {
+      return undefined;
+    }
+    if (!realTarget.startsWith(`${session.workspaceDir}${path.sep}`)) {
+      return undefined;
+    }
+    const stat = fs.statSync(realTarget, { throwIfNoEntry: false });
+    if (!stat?.isFile()) return undefined;
+    return {
+      filePath: realTarget,
+      mimeType: mimeTypeForPreviewAsset(realTarget),
+    };
   }
 
   async readSpreadsheetPage(input: {
