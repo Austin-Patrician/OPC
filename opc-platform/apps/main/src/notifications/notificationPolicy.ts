@@ -70,6 +70,8 @@ export function isCategoryEnabled(
       return settings.events.replies;
     case 'error':
       return settings.events.errors;
+    case 'update':
+      return true;
   }
 }
 
@@ -96,7 +98,7 @@ export function shouldDeliverNotification(input: {
     return { deliver: false, reason: 'category_disabled' };
   }
 
-  if (settings.when === 'background' && isWindowActivelyFocused(window)) {
+  if (category !== 'update' && settings.when === 'background' && isWindowActivelyFocused(window)) {
     if (window.route === 'chat') {
       return { deliver: false, reason: 'focused_chat' };
     }
@@ -212,6 +214,27 @@ export function formatNotificationCopy(input: {
         body: combined
           ? sanitizePreviewText(combined)
           : (en ? 'A task failed. Click to inspect.' : '任务执行异常，请检查执行透视'),
+      };
+    }
+    case 'update': {
+      const title = en
+        ? `${name} · Update available${cleanedTitle ? ` (${cleanedTitle})` : ''}`
+        : `${name} · 发现新版本${cleanedTitle ? ` (${cleanedTitle})` : ''}`;
+      if (!input.showPreview) {
+        return {
+          title,
+          body: en
+            ? 'A new version of Buddy is ready to download.'
+            : 'Buddy 有新版本可用，点击查看详情或立即下载。',
+        };
+      }
+      return {
+        title,
+        body:
+          cleanedBody ||
+          (en
+            ? 'Click to download, skip this version, or remind later.'
+            : '点击可选择立即下载更新、跳过本次或稍后提醒。'),
       };
     }
   }

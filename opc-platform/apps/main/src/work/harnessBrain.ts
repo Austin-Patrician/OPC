@@ -1,7 +1,13 @@
 import path from 'node:path';
-import type { ChatAttachmentRef, WorkTask } from '@opc/shared/domain';
+import {
+  DEFAULT_COMPACTION_SETTINGS,
+  resolveWorkerCompactionThresholds,
+  type ChatAttachmentRef,
+  type CompactionSettings,
+  type ModelRef,
+  type WorkTask,
+} from '@opc/shared/domain';
 import type { Context } from '@earendil-works/chord/context';
-import type { ModelRef } from '@opc/shared/domain';
 import type { ContextEdit, Conversation, ConversationId, Harness } from '@earendil-works/pi-durable';
 import { registerSandboxAttachments, registerSandboxWorkspace } from '../sandbox/workspaces';
 import type { AcceptanceFeedback, TaskBrain } from './brain';
@@ -13,7 +19,6 @@ import {
   capWorkerThinkingLevel,
   estimateActiveContextTokens,
   PIVOT_COMPACT_TOKENS,
-  WORKER_SOFT_COMPACT_TOKENS,
 } from './contextHygiene';
 import { calculateTokenCost, diffCostBreakdown, diffTokenDetails } from './usage';
 import { normalizeWorkspaceRelPath, stageAttachmentsToWorkspace } from './workspace';
@@ -73,6 +78,10 @@ export interface HarnessBrainDeps {
   onWorkerConversation?: (workerId: string, conversationId: string, lastCleanEntryId?: number | null) => void;
   /** Records the conversation tail entry id right before a task turn begins (for clean pivot pruning). */
   onTaskCheckpoint?: (taskId: string, entryId: number | null) => void;
+  /** Live compaction settings reader (honored by warm-reuse append/pivot compaction). */
+  compaction?: () => CompactionSettings;
+  /** Real context window lookup for the active Worker model (<= 0 falls back to 128K). */
+  contextWindow?: (identity: RuntimeIdentity, model: ModelRef | null) => number | undefined;
 }
 
 /**
@@ -340,12 +349,22 @@ export class HarnessBrain implements TaskBrain {
         }
 
         if (!feedback && typeof conversation.compact === 'function') {
+          const compaction = this.deps.compaction?.() ?? DEFAULT_COMPACTION_SETTINGS;
+          const activeModelWindow = this.deps.contextWindow?.(runtimeIdentityFor(task), model);
+          const appendThreshold = resolveWorkerCompactionThresholds(
+            compaction,
+            activeModelWindow,
+          ).backgroundTokensTrigger;
           const estTokens = estimateActiveContextTokens(checkpointView);
           const shouldCompactPivot =
+            compaction.enabled &&
             task.turnMode === 'pivot' &&
             (estTokens >= PIVOT_COMPACT_TOKENS || checkpointView.entries.length >= 24);
           const shouldCompactAppend =
-            task.turnMode === 'append' && estTokens >= WORKER_SOFT_COMPACT_TOKENS;
+            compaction.enabled &&
+            task.turnMode === 'append' &&
+            appendThreshold !== undefined &&
+            estTokens >= appendThreshold;
           if (shouldCompactPivot || shouldCompactAppend) {
             const instructions = shouldCompactPivot
               ? '保留已核实的事实/数据、工作区文件路径与核心结论，舍弃旧版被推翻的实现细节与调试过程，以便按新方向轻装重做。'

@@ -3,6 +3,7 @@ import {
   WORDLESS_BASE_URL,
   WORDLESS_PROVIDER_ID,
   WORDLESS_PROVIDER_NAME,
+  effectiveContextWindow,
   isChatModelEnabled,
 } from '@opc/shared/domain';
 import type { createProvider, Models } from '@earendil-works/pi-ai/models';
@@ -68,7 +69,7 @@ export function resolveModelMaxTokens(input: {
   reasoning?: boolean;
   builtinMaxTokens?: number;
 }): number {
-  const contextWindow = input.contextWindow && input.contextWindow > 0 ? input.contextWindow : 128_000;
+  const contextWindow = effectiveContextWindow(input.contextWindow);
   const hardCap = Math.max(4_096, Math.floor(contextWindow / 2));
   if (input.builtinMaxTokens && input.builtinMaxTokens > 0) {
     return Math.min(input.builtinMaxTokens, hardCap);
@@ -320,7 +321,7 @@ export class ModelRuntime {
           // context-bucket tiers (`inputTokensAbove`).
           cost: resolvedCost,
           reasoning,
-          contextWindow: model.contextWindow ?? 128_000,
+          contextWindow: effectiveContextWindow(model.contextWindow),
           maxTokens: resolveModelMaxTokens({
             contextWindow: model.contextWindow,
             reasoning,

@@ -8,6 +8,7 @@ import type {
   NotificationRouteScope,
   NotificationSettingsPatch,
   NotificationStatus,
+  UpdateNotificationAction,
 } from '@opc/shared/domain';
 import {
   DEDUPE_TTL_MS,
@@ -19,10 +20,16 @@ import {
 } from './notificationPolicy';
 import type { NotificationSettingsStore } from './settings';
 
+export interface NativeNotificationAction {
+  type: 'button';
+  text: string;
+}
+
 export interface NativeNotificationHandle {
   show(): void;
   close(): void;
   on(event: 'click' | 'close' | 'failed', listener: () => void): unknown;
+  onAction?: (listener: (actionIndex: number) => void) => void;
 }
 
 export interface NativeNotificationCreateOptions {
@@ -31,6 +38,7 @@ export interface NativeNotificationCreateOptions {
   silent: boolean;
   icon?: string;
   urgency?: 'normal' | 'critical' | 'low';
+  actions?: NativeNotificationAction[];
 }
 
 export interface NotificationRuntimeAdapter {
@@ -51,14 +59,32 @@ function createElectronRuntimeAdapter(): NotificationRuntimeAdapter {
   return {
     platform,
     isSupported: () => Notification.isSupported(),
-    create: (options) =>
-      new Notification({
+    create: (options) => {
+      const notification = new Notification({
         title: options.title,
         body: options.body,
         silent: options.silent,
         ...(options.icon ? { icon: options.icon } : {}),
         ...(options.urgency ? { urgency: options.urgency } : {}),
-      }),
+        ...(options.actions && options.actions.length > 0 ? { actions: options.actions } : {}),
+      });
+      return {
+        show: () => notification.show(),
+        close: () => notification.close(),
+        on: (event, listener) => {
+          if (event === 'click') return notification.on('click', listener);
+          if (event === 'close') return notification.on('close', listener);
+          return notification.on('failed', listener);
+        },
+        onAction: (listener) => {
+          notification.on('action', (details, legacyIndex) => {
+            const index =
+              typeof details?.actionIndex === 'number' ? details.actionIndex : legacyIndex;
+            listener(index);
+          });
+        },
+      };
+    },
     setBadgeCount: (count) => {
       try {
         app.setBadgeCount(count);
@@ -213,6 +239,33 @@ export class NotificationService {
     });
   };
 
+  notifyUpdate = (input: { version: string; title?: string; body?: string }): boolean => {
+    const cleanVersion = input.version.trim().replace(/^v/i, '');
+    const en = this.locale === 'en-US';
+    const supportsActions = this.runtime.platform === 'darwin' || this.runtime.platform === 'win32';
+    const actions: NativeNotificationAction[] | undefined = supportsActions
+      ? [
+          { type: 'button', text: en ? 'Download now' : '立即下载更新' },
+          { type: 'button', text: en ? 'Skip this version' : '跳过本次更新' },
+          { type: 'button', text: en ? 'Later' : '稍后' },
+        ]
+      : undefined;
+    const actionMap: UpdateNotificationAction[] = ['download', 'skip', 'later'];
+
+    return this.dispatch({
+      category: 'update',
+      dedupeKey: `update:${cleanVersion}`,
+      title: input.title || `v${cleanVersion}`,
+      ...(input.body !== undefined ? { body: input.body } : {}),
+      ...(actions ? { actions } : {}),
+      actionMap,
+      action: {
+        category: 'update',
+        target: { kind: 'update', action: 'open', version: cleanVersion },
+      },
+    });
+  };
+
   sendTest = (): { ok: boolean; reason?: string } => {
     if (this.options.isHeadless) {
       return { ok: false, reason: 'headless' };
@@ -260,6 +313,8 @@ export class NotificationService {
     title?: string;
     body?: string;
     tool?: string;
+    actions?: NativeNotificationAction[];
+    actionMap?: UpdateNotificationAction[];
     action: NotificationActionEvent;
   }): boolean {
     if (this.options.isHeadless || !this.runtime.isSupported()) return false;
@@ -299,6 +354,8 @@ export class NotificationService {
       title: copy.title,
       body: copy.body,
       silent: !settings.sound,
+      ...(input.actions ? { actions: input.actions } : {}),
+      ...(input.actionMap ? { actionMap: input.actionMap } : {}),
       action: input.action,
     });
     if (!shown) return false;
@@ -321,6 +378,8 @@ export class NotificationService {
     title: string;
     body: string;
     silent: boolean;
+    actions?: NativeNotificationAction[];
+    actionMap?: UpdateNotificationAction[];
     action: NotificationActionEvent;
   }): boolean {
     try {
@@ -340,6 +399,7 @@ export class NotificationService {
         silent: input.silent,
         ...(icon ? { icon } : {}),
         ...(urgency ? { urgency } : {}),
+        ...(input.actions ? { actions: input.actions } : {}),
       });
 
       const id = randomUUID();
@@ -351,6 +411,24 @@ export class NotificationService {
         this.onWindowFocused();
         for (const listener of this.actionListeners) {
           listener(input.action);
+        }
+      });
+      handle.onAction?.((index) => {
+        this.activeNotifications.delete(id);
+        const mapped = input.actionMap?.[index] ?? 'open';
+        if (mapped === 'download' || mapped === 'open') {
+          this.focusMainWindow();
+          this.onWindowFocused();
+        }
+        const resolvedAction: NotificationActionEvent =
+          input.action.target.kind === 'update'
+            ? {
+                category: 'update',
+                target: { ...input.action.target, action: mapped },
+              }
+            : input.action;
+        for (const listener of this.actionListeners) {
+          listener(resolvedAction);
         }
       });
       handle.on('close', () => {

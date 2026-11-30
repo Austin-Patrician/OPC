@@ -1,7 +1,9 @@
 import {
+  DEFAULT_COMPACTION_SETTINGS,
   WORDLESS_BASE_URL,
   WORDLESS_PROVIDER_ID,
   WORDLESS_PROVIDER_NAME,
+  normalizeCompactionSettings,
   type CompactionSettings,
   type ModelDefaults,
   type ModelOption,
@@ -11,6 +13,7 @@ import {
   type ProviderDraft,
   type ProviderTestResult,
 } from '@opc/shared/domain';
+import type { Models } from '@earendil-works/pi-ai/models';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,9 +28,9 @@ import { discoverVideoModels } from './videoDiscovery';
 import {
   WORDLESS_CATALOG_MODELS,
   WORDLESS_PROVIDER_PRESET,
-  WORDLESS_RETIRED_STARTER_IDS,
   WORDLESS_STARTER_REVISION,
   buildWordlessStarterChatModels,
+  isRetiredWordlessStarterModel,
 } from './wordless';
 
 /** What a model-list refresh actually did, in words the UI can show. */
@@ -76,18 +79,25 @@ const DEFAULT_KEYS = [
   DEFAULT_DECISION_KEY,
 ] as const;
 
-/** Defaults mirror pi's own policy (16k reserve / 20k keep). */
-const DEFAULT_COMPACTION: CompactionSettings = {
-  enabled: true,
-  reserveTokens: 16_384,
-  keepRecentTokens: 20_000,
-  backgroundTokens: 32_768,
+const DEFAULT_KEY_CAPABILITY: Record<(typeof DEFAULT_KEYS)[number], ModelOption['capability']> = {
+  [DEFAULT_LLM_KEY]: 'chat',
+  [DEFAULT_ROUTER_KEY]: 'chat',
+  [DEFAULT_IMAGE_KEY]: 'image',
+  [DEFAULT_VIDEO_KEY]: 'video',
+  [DEFAULT_ASR_KEY]: 'asr',
+  [DEFAULT_TTS_KEY]: 'tts',
+  [DEFAULT_DECISION_KEY]: 'classifier',
 };
 
 export class ModelConfigService {
   private readonly repository: ModelConfigRepository;
   private readonly network: NetworkClient;
   readonly runtime: ModelRuntime;
+  private liveModels: Models | null = null;
+  private liveModelsVersion = 0;
+  private liveModelsBuiltVersion = -1;
+  private liveModelsPromise: Promise<Models> | null = null;
+  private liveModelsActive = false;
 
   constructor(
     db: CompanyDatabase,
@@ -136,7 +146,7 @@ export class ModelConfigService {
     const revision = this.repository.getSetting(WORDLESS_STARTER_REVISION_KEY);
     const shouldPruneRetired = revision !== WORDLESS_STARTER_REVISION;
     const baseModels = shouldPruneRetired
-      ? existing.models.filter((model) => !WORDLESS_RETIRED_STARTER_IDS.has(model.id))
+      ? existing.models.filter((model) => !isRetiredWordlessStarterModel(model))
       : existing.models;
     const baseIds = new Set(baseModels.map((model) => model.id));
     const missing = starterChats.filter((model) => !baseIds.has(model.id));
@@ -152,7 +162,10 @@ export class ModelConfigService {
   private clearRetiredWordlessDefaults(): void {
     for (const key of DEFAULT_KEYS) {
       const ref = this.readRef(key);
-      if (ref?.providerId === WORDLESS_PROVIDER_ID && WORDLESS_RETIRED_STARTER_IDS.has(ref.modelId)) {
+      if (
+        ref?.providerId === WORDLESS_PROVIDER_ID &&
+        isRetiredWordlessStarterModel({ id: ref.modelId, capability: DEFAULT_KEY_CAPABILITY[key] })
+      ) {
         this.repository.setSetting(key, '');
       }
     }
@@ -181,6 +194,7 @@ export class ModelConfigService {
     // The dialog can collect the key up-front, so creating a provider is one step.
     const apiKey = normalizedDraft.apiKey?.trim();
     if (apiKey) this.repository.saveCredential(normalizedDraft.id, encryptSecret(apiKey));
+    this.invalidateLiveModels();
     return this.listProviders();
   };
 
@@ -208,6 +222,7 @@ export class ModelConfigService {
     for (const key of DEFAULT_KEYS) {
       if (this.readRef(key)?.providerId === providerId) this.repository.setSetting(key, '');
     }
+    this.invalidateLiveModels();
     return this.listProviders();
   };
 
@@ -218,6 +233,7 @@ export class ModelConfigService {
     } else {
       this.repository.saveCredential(providerId, encryptSecret(apiKey.trim()));
     }
+    this.invalidateLiveModels();
     return this.listProviders();
   };
 
@@ -276,6 +292,7 @@ export class ModelConfigService {
         ...(input.usdPerSecond !== undefined ? { usdPerSecond: input.usdPerSecond } : {}),
       },
     ]);
+    this.invalidateLiveModels();
     return this.listProviders();
   };
 
@@ -388,6 +405,7 @@ export class ModelConfigService {
     });
     const kept = config.models.filter((model) => !listedIds.has(model.id));
     this.repository.saveModels(providerId, [...imported, ...kept]);
+    this.invalidateLiveModels();
 
     const added = listed.filter((model) => !before.has(model.id)).map((model) => model.id);
     return {
@@ -580,6 +598,7 @@ export class ModelConfigService {
     });
 
     this.repository.saveModels(providerId, models);
+    this.invalidateLiveModels();
     return { providers: this.listProviders(), matched, unmatched };
   };
 
@@ -705,21 +724,20 @@ export class ModelConfigService {
 
   getCompaction = (): CompactionSettings => {
     const raw = this.repository.getSetting(COMPACTION_KEY);
-    if (!raw) return DEFAULT_COMPACTION;
+    if (!raw) return DEFAULT_COMPACTION_SETTINGS;
     try {
-      return { ...DEFAULT_COMPACTION, ...(JSON.parse(raw) as Partial<CompactionSettings>) };
+      return normalizeCompactionSettings(JSON.parse(raw) as Partial<CompactionSettings>);
     } catch {
-      return DEFAULT_COMPACTION;
+      return DEFAULT_COMPACTION_SETTINGS;
     }
   };
 
-  setCompaction = (next: CompactionSettings): CompactionSettings => {
-    const clean: CompactionSettings = {
-      enabled: Boolean(next.enabled),
-      reserveTokens: clamp(next.reserveTokens, 1024, 1_000_000),
-      keepRecentTokens: clamp(next.keepRecentTokens, 0, 1_000_000),
-      backgroundTokens: clamp(next.backgroundTokens, 0, 1_000_000),
-    };
+  setCompaction = (next: CompactionSettings | Partial<CompactionSettings>): CompactionSettings => {
+    const current = this.getCompaction();
+    const clean = normalizeCompactionSettings({
+      ...next,
+      safetyMarginPercent: next.safetyMarginPercent ?? current.safetyMarginPercent,
+    });
     this.repository.setSetting(COMPACTION_KEY, JSON.stringify(clean));
     return clean;
   };
@@ -763,6 +781,7 @@ export class ModelConfigService {
         };
       }),
     );
+    this.invalidateLiveModels();
     return this.listProviders();
   };
 
@@ -774,6 +793,7 @@ export class ModelConfigService {
       model.id === modelId ? { ...model, contextWindow: clamp(contextWindow, 1024, 10_000_000) } : model,
     );
     this.repository.saveModels(providerId, models);
+    this.invalidateLiveModels();
     return this.listProviders();
   };
 
@@ -800,6 +820,7 @@ export class ModelConfigService {
           : model,
       ),
     );
+    this.invalidateLiveModels();
     return this.listProviders();
   };
 
@@ -879,8 +900,57 @@ export class ModelConfigService {
       imported += 1;
     }
 
+    if (imported > 0) this.invalidateLiveModels();
     return { imported, providers: this.listProviders() };
   };
+
+  /**
+   * Loads and caches a live `Models` registry snapshot. Once activated, any
+   * model or contextWindow change triggers an async rebuild so open Harnesses
+   * pick up updates via `HarnessOptions.models: () => Models` without restart.
+   */
+  ensureLiveModels = async (): Promise<Models> => {
+    this.liveModelsActive = true;
+    while (!this.liveModels || this.liveModelsBuiltVersion < this.liveModelsVersion) {
+      await (this.liveModelsPromise ?? this.rebuildLiveModels());
+    }
+    return this.liveModels;
+  };
+
+  /** Synchronous accessor for `HarnessOptions.models: () => Models`. */
+  getLiveModelsSync = (): Models => {
+    if (!this.liveModels) {
+      throw new Error('Live models snapshot is not ready; call ensureLiveModels() first');
+    }
+    return this.liveModels;
+  };
+
+  private invalidateLiveModels(): void {
+    this.liveModelsVersion += 1;
+    if (this.liveModelsActive) {
+      void this.rebuildLiveModels().catch(() => undefined);
+    }
+  }
+
+  private rebuildLiveModels(): Promise<Models> {
+    const version = this.liveModelsVersion;
+    const pending = this.runtime
+      .createModels()
+      .then((models) => {
+        if (version >= this.liveModelsBuiltVersion) {
+          this.liveModels = models;
+          this.liveModelsBuiltVersion = version;
+        }
+        return this.liveModels ?? models;
+      })
+      .finally(() => {
+        if (this.liveModelsPromise === pending) {
+          this.liveModelsPromise = null;
+        }
+      });
+    this.liveModelsPromise = pending;
+    return pending;
+  }
 
   readKey = (providerId: string): string | undefined => {
     const ciphertext = this.repository.readCredential(providerId);

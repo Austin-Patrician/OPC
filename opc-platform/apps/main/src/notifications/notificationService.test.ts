@@ -15,6 +15,7 @@ interface FakeNotificationRecord {
   shown: boolean;
   closed: boolean;
   emit: (event: 'click' | 'close' | 'failed') => void;
+  emitAction: (index: number) => void;
 }
 
 function createFakeRuntime(platform: 'darwin' | 'win32' | 'linux' = 'win32') {
@@ -31,12 +32,16 @@ function createFakeRuntime(platform: 'darwin' | 'win32' | 'linux' = 'win32') {
         close: [],
         failed: [],
       };
+      const actionListeners: Array<(index: number) => void> = [];
       const record: FakeNotificationRecord = {
         options,
         shown: false,
         closed: false,
         emit: (event) => {
           for (const fn of [...listeners[event]]) fn();
+        },
+        emitAction: (index) => {
+          for (const fn of [...actionListeners]) fn(index);
         },
       };
       created.push(record);
@@ -49,6 +54,9 @@ function createFakeRuntime(platform: 'darwin' | 'win32' | 'linux' = 'win32') {
         },
         on: (event, listener) => {
           listeners[event].push(listener);
+        },
+        onAction: (listener) => {
+          actionListeners.push(listener);
         },
       };
       return handle;
@@ -231,6 +239,68 @@ describe('NotificationService', () => {
     expect(fake.created[1]?.options.icon).toBeUndefined();
 
     service.dispose();
+    db.close();
+  });
+
+  it('attaches action buttons for update notifications on win32/darwin and avoids focusing window on skip/later', () => {
+    const db = openCompanyDatabase(':memory:');
+    const store = new NotificationSettingsStore(db);
+    const fake = createFakeRuntime('win32');
+    const fakeWin = createFakeWindow();
+    const events: NotificationActionEvent[] = [];
+
+    const service = new NotificationService({
+      settingsStore: store,
+      getAssistantName: () => 'Buddy',
+      getWindow: () => fakeWin.win,
+      getWindowState: () => ({ windowVisible: false, windowFocused: false, windowMinimized: true }),
+      runtime: fake.runtime,
+    });
+    service.subscribeAction((event) => events.push(event));
+    service.setContext({ route: 'chat', locale: 'zh-CN' });
+
+    expect(service.notifyUpdate({ version: '0.2.0', title: 'v0.2.0', body: 'New features' })).toBe(
+      true,
+    );
+    expect(fake.created).toHaveLength(1);
+    expect(fake.created[0]?.options.actions?.map((a) => a.text)).toEqual([
+      '立即下载更新',
+      '跳过本次更新',
+      '稍后',
+    ]);
+
+    // Clicking "跳过本次更新" (index 1) emits skip action without pulling focus to window.
+    fake.created[0]?.emitAction(1);
+    expect(fakeWin.calls.filter((call) => call === 'focus')).toHaveLength(0);
+    expect(events[0]).toEqual({
+      category: 'update',
+      target: { kind: 'update', action: 'skip', version: '0.2.0' },
+    });
+
+    // Duplicate check blocks immediate duplicate toast for same version; new version succeeds.
+    expect(service.notifyUpdate({ version: '0.2.0', title: 'v0.2.0', body: 'dup' })).toBe(false);
+    expect(service.notifyUpdate({ version: '0.3.0', title: 'v0.3.0', body: 'newer' })).toBe(true);
+    fake.created[1]?.emitAction(0);
+    expect(fakeWin.calls).toContain('focus');
+    expect(events[1]).toEqual({
+      category: 'update',
+      target: { kind: 'update', action: 'download', version: '0.3.0' },
+    });
+
+    // Linux notifications omit unsupported native button actions.
+    const linuxFake = createFakeRuntime('linux');
+    const linuxService = new NotificationService({
+      settingsStore: store,
+      getAssistantName: () => 'Buddy',
+      getWindow: () => null,
+      getWindowState: () => ({ windowVisible: true, windowFocused: true, windowMinimized: false }),
+      runtime: linuxFake.runtime,
+    });
+    expect(linuxService.notifyUpdate({ version: '0.4.0' })).toBe(true);
+    expect(linuxFake.created[0]?.options.actions).toBeUndefined();
+
+    service.dispose();
+    linuxService.dispose();
     db.close();
   });
 });

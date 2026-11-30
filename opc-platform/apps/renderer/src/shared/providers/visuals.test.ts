@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { PROVIDER_VISUALS, providerIconUrl, providerVisual } from './visuals';
+import {
+  PROVIDER_VISUALS,
+  modelVendorProviderId,
+  providerIconUrl,
+  providerVisual,
+} from './visuals';
 
 /**
  * Icons are referenced by file name, so a wrong name degrades to tinted initials
@@ -29,10 +34,11 @@ describe('provider icons on disk', () => {
     expect(missing).toEqual([]);
   });
 
-  it('ships the TypeSafe, Meta and Baseten marks', () => {
+  it('ships the TypeSafe, Meta, Baseten and Wordless marks', () => {
     expect(iconFiles.has('typesafeai.svg')).toBe(true);
     expect(iconFiles.has('meta-color.svg')).toBe(true);
     expect(iconFiles.has('baseten.svg')).toBe(true);
+    expect(iconFiles.has('wordless-brand.svg')).toBe(true);
   });
 });
 
@@ -73,7 +79,43 @@ describe('providerVisual', () => {
     expect(providerVisual('typesafe-ai')).toEqual(providerVisual('typesafe'));
   });
 
-  it('gives Wordless its brand color and initials', () => {
-    expect(providerVisual('wordless')).toMatchObject({ color: '#18181B', initials: 'WL' });
+  it('gives Wordless its brand icon, color and initials', () => {
+    expect(providerVisual('wordless')).toMatchObject({
+      icon: 'wordless-brand.svg',
+      color: '#18181B',
+      initials: 'WL',
+      fullBleed: true,
+    });
+    expect(providerIconUrl('wordless')).toBe('./provider-icons/wordless-brand.svg');
+  });
+});
+
+describe('modelVendorProviderId', () => {
+  it('resolves unprefixed Wordless and gateway image/decision models to their real vendors', () => {
+    expect(modelVendorProviderId('gpt-image-2.6-flare', 'wordless')).toBe('openai');
+    expect(modelVendorProviderId('gpt-6-luna', 'wordless')).toBe('openai');
+    expect(modelVendorProviderId('dall-e-3', 'wordless')).toBe('openai');
+    expect(modelVendorProviderId('gemini-3-pro-image', 'wordless')).toBe('google');
+    expect(modelVendorProviderId('qwen-image-3.0-pro', 'bailian')).toBe('qwen');
+    expect(modelVendorProviderId('doubao-seedream-5-5-261028', 'volcengine-ark')).toBe('bytedance');
+    expect(modelVendorProviderId('jev-latest', 'wordless')).toBe('typesafe');
+    expect(modelVendorProviderId('jev', 'wordless')).toBe('typesafe');
+  });
+
+  it('resolves prefixed OpenRouter and Cloudflare Workers AI ids to the vendor icon', () => {
+    expect(modelVendorProviderId('openai/gpt-image-2', 'openrouter')).toBe('openai');
+    expect(modelVendorProviderId('bytedance-seed/seedream-4.5', 'openrouter')).toBe('bytedance');
+    expect(modelVendorProviderId('x-ai/grok-imagine-image-2.0', 'openrouter')).toBe('xai');
+    expect(modelVendorProviderId('typesafe/jev-1.14', 'wordless')).toBe('typesafe');
+    expect(modelVendorProviderId('black-forest-labs/flux.2-pro', 'openrouter')).toBe('black-forest-labs');
+    expect(modelVendorProviderId('@cf/huggingface/distilbert-sst-2-int8', 'cloudflare-workers-ai')).toBe(
+      'huggingface',
+    );
+    expect(modelVendorProviderId('custom-relay/gpt-image-2', 'custom-relay')).toBe('openai');
+  });
+
+  it('falls back to the provider id when the model id carries no known vendor', () => {
+    expect(modelVendorProviderId('my-custom-classifier', 'wordless')).toBe('wordless');
+    expect(modelVendorProviderId('studio-v1', 'acme')).toBe('acme');
   });
 });

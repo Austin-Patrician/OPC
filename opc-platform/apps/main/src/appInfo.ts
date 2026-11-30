@@ -7,6 +7,9 @@ export function getAppInfo(): AppInfo {
     name: app.getName(),
     version: app.getVersion(),
     platform: process.platform as AppInfo['platform'],
+    arch: process.arch,
+    packaged: app.isPackaged,
+    repositoryUrl: 'https://github.com/Austin-Patrician/OPC',
     versions: {
       electron: process.versions.electron,
       chrome: process.versions.chrome,

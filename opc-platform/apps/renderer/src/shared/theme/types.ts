@@ -47,6 +47,8 @@ export interface BuddyCompanionPref {
   enabled: boolean;
   size: BuddySizeId;
   dock: BuddyDockMode;
+  /** Which horizontal edge (`left` or `right`) side-peek aligns to. */
+  peekSide?: 'left' | 'right';
   bubbles: boolean;
   /** Render as a standalone click-through desktop window draggable outside main window. */
   desktopFloat: boolean;

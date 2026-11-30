@@ -510,20 +510,21 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
           }
         >
           <div className="flex min-h-[34rem]">
-            <div className="flex w-[14.75rem] shrink-0 flex-col border-r border-line bg-sidebar">
-              <div className="p-2.5">
-                <div className="relative">
-                  <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-ink-quaternary" />
-                  <TextField
-                    ariaLabel={t('settings.llm.search')}
-                    value={query}
-                    onChange={setQuery}
-                    placeholder={t('settings.llm.search')}
-                    className="pl-8"
-                  />
+            <div className="relative w-[14.75rem] shrink-0 border-r border-line bg-sidebar">
+              <div className="absolute inset-0 flex flex-col">
+                <div className="shrink-0 p-2.5">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-ink-quaternary" />
+                    <TextField
+                      ariaLabel={t('settings.llm.search')}
+                      value={query}
+                      onChange={setQuery}
+                      placeholder={t('settings.llm.search')}
+                      className="pl-8"
+                    />
+                  </div>
                 </div>
-              </div>
-              <nav className="max-h-[40rem] flex-1 overflow-y-auto px-2 pb-3">
+                <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
                 {[...PROVIDER_GROUPS, { id: OTHER_GROUP.id, label: OTHER_GROUP.label }].map((group) => {
                   const items = visible.filter((provider) => provider.group === group.id);
                   if (items.length === 0) return null;
@@ -578,7 +579,8 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                   );
                 })}
                 {loading ? <p className="px-3 py-4 text-sm text-ink-tertiary">…</p> : null}
-              </nav>
+                </nav>
+              </div>
             </div>
 
             <div className="flex min-w-0 flex-1 flex-col">

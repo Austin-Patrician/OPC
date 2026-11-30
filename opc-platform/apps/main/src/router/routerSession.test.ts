@@ -149,4 +149,51 @@ describe('RouterSession', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('Router 软压缩跟随 272K 受控策略与配置开关，不再在 28K 提前抢压', async () => {
+    let messageChars = 150_000; // ~50K tokens: > 28K old cap, < 222_848 Router background line
+    const compact = vi.fn(async () => 'compact-1');
+    const conversation = {
+      context: vi.fn(async () => ({
+        entries: [{ id: 1 as never, kind: 'pi.user' }],
+        messages: [{ role: 'user', content: 'x'.repeat(messageChars) }],
+      })),
+      submit: vi.fn(async () => ({ wait: async () => ({ status: 'done' }) })),
+      compact,
+    } as unknown as Conversation;
+
+    let enabled = true;
+    const session = new RouterSession({
+      harness: async () =>
+        ({
+          root: async () => conversation,
+          waitForTask: async () => ({}),
+        }) as unknown as HarnessType,
+      context: async () => ({}),
+      model: () => null,
+      thinking: () => 'low',
+      cwd: () => '.',
+      contextWindow: () => 1_000_000,
+      compaction: () => ({
+        enabled,
+        reserveTokens: 16_384,
+        keepRecentTokens: 20_000,
+        backgroundTokens: 32_768,
+        safetyMarginPercent: 15,
+      }),
+    });
+
+    await session.deliver('第一轮');
+    expect(compact).not.toHaveBeenCalled();
+
+    // Exceed Router background trigger (272_000 - 16_384 - 32_768 = 222_848 tokens)
+    messageChars = 690_000; // ~230K tokens
+    enabled = false;
+    await session.deliver('禁用时不应自动压缩');
+    expect(compact).not.toHaveBeenCalled();
+
+    enabled = true;
+    await session.deliver('达到 272K 后台线后压缩');
+    expect(compact).toHaveBeenCalledTimes(1);
+  });
 });

@@ -7,13 +7,18 @@ import {
   type ContextEdit,
   type ContextView,
 } from '@earendil-works/pi-durable';
-import type { CompactionSettings as DomainCompactionSettings, ProviderConfig } from '@opc/shared/domain';
+import {
+  normalizeCompactionSettings,
+  resolveRouterCompactionThresholds,
+  resolveWorkerCompactionThresholds,
+  type CompactionSettings as DomainCompactionSettings,
+  type ProviderConfig,
+  type ResolvedCompactionThresholds,
+} from '@opc/shared/domain';
 
 export const DEFAULT_MAX_INLINE_TOOL_IMAGES = 2;
 export const DEFAULT_MAX_TOTAL_IMAGE_BASE64_BYTES = 800 * 1024;
-export const WORKER_SOFT_COMPACT_TOKENS = 90_000;
 export const PIVOT_COMPACT_TOKENS = 24_000;
-export const MIN_COMPACT_HEADROOM = 24_000;
 
 const SINGLE_IMAGE_HARD_MAX_BYTES = 4.5 * 1024 * 1024;
 const FIXED_IMAGE_ESTIMATE_TOKENS = 1_600;
@@ -309,49 +314,70 @@ export function estimateActiveContextTokens(view: ContextView): number {
   return baseTokens + tailTokens;
 }
 
-/**
- * Derives Harness compaction settings with per-model `backgroundTokens` overrides for
- * large-context models (e.g. 1M context windows) so native background compaction starts
- * around `WORKER_SOFT_COMPACT_TOKENS` (~90K) without shrinking summarizer `reserveTokens`.
- */
-export function buildWorkerCompactionSettings(
+function buildHarnessCompactionSettings(
   base: DomainCompactionSettings,
   providers: readonly ProviderConfig[],
+  resolveThresholds: (
+    settings: DomainCompactionSettings,
+    contextWindow?: number,
+  ) => ResolvedCompactionThresholds,
 ): HarnessCompactionSettings {
-  if (!base.enabled) {
+  const normalized = normalizeCompactionSettings(base);
+  if (!normalized.enabled) {
     return {
       enabled: false,
-      reserveTokens: base.reserveTokens,
-      keepRecentTokens: base.keepRecentTokens,
-      backgroundTokens: base.backgroundTokens,
+      reserveTokens: normalized.reserveTokens,
+      keepRecentTokens: normalized.keepRecentTokens,
+      backgroundTokens: normalized.backgroundTokens,
     };
   }
 
   const modelOverrides: Record<string, Partial<CompactionPolicy>> = {};
-  const targetBackground = Math.max(WORKER_SOFT_COMPACT_TOKENS, base.keepRecentTokens + MIN_COMPACT_HEADROOM);
-
-  if (base.backgroundTokens > 0) {
-    for (const provider of providers) {
-      for (const model of provider.models) {
-        const contextWindow = model.contextWindow ?? 0;
-        if (contextWindow <= 0) continue;
-        const blocking = contextWindow - base.reserveTokens;
-        if (blocking > targetBackground && blocking - base.backgroundTokens > targetBackground) {
-          modelOverrides[`${provider.id}/${model.id}`] = {
-            backgroundTokens: blocking - targetBackground,
-          };
-        }
+  for (const provider of providers) {
+    for (const model of provider.models) {
+      const resolved = resolveThresholds(normalized, model.contextWindow);
+      const override: Partial<CompactionPolicy> = {};
+      if (resolved.effectiveReserveTokens !== normalized.reserveTokens) {
+        override.reserveTokens = resolved.effectiveReserveTokens;
+      }
+      if (resolved.effectiveBackgroundTokensOverride !== undefined) {
+        override.backgroundTokens = resolved.effectiveBackgroundTokensOverride;
+      }
+      if (Object.keys(override).length > 0) {
+        modelOverrides[`${provider.id}/${model.id}`] = override;
       }
     }
   }
 
   return {
-    enabled: base.enabled,
-    reserveTokens: base.reserveTokens,
-    keepRecentTokens: base.keepRecentTokens,
-    backgroundTokens: base.backgroundTokens,
+    enabled: normalized.enabled,
+    reserveTokens: normalized.reserveTokens,
+    keepRecentTokens: normalized.keepRecentTokens,
+    backgroundTokens: normalized.backgroundTokens,
     ...(Object.keys(modelOverrides).length > 0 ? { modelOverrides } : {}),
   };
+}
+
+/**
+ * Derives Worker compaction settings strictly from each model's real `contextWindow`,
+ * reserving extra safety margin on >128K windows while honoring UI parameters 1:1.
+ */
+export function buildWorkerCompactionSettings(
+  base: DomainCompactionSettings,
+  providers: readonly ProviderConfig[],
+): HarnessCompactionSettings {
+  return buildHarnessCompactionSettings(base, providers, resolveWorkerCompactionThresholds);
+}
+
+/**
+ * Derives Router compaction settings capped to a 272K effective context window
+ * so control-plane turns stay lean, accurate, and below tiered-pricing cliffs.
+ */
+export function buildRouterCompactionSettings(
+  base: DomainCompactionSettings,
+  providers: readonly ProviderConfig[],
+): HarnessCompactionSettings {
+  return buildHarnessCompactionSettings(base, providers, resolveRouterCompactionThresholds);
 }
 
 /**

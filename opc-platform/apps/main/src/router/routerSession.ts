@@ -1,5 +1,13 @@
 import type { ContextEdit, Conversation, EntryId, Harness } from "@earendil-works/pi-durable";
-import type { ModelRef, RouterContextStats } from "@opc/shared/domain";
+import {
+  DEFAULT_COMPACTION_SETTINGS,
+  DEFAULT_MODEL_CONTEXT_WINDOW,
+  effectiveContextWindow,
+  resolveRouterCompactionThresholds,
+  type CompactionSettings,
+  type ModelRef,
+  type RouterContextStats,
+} from "@opc/shared/domain";
 import { diffCostBreakdown, diffTokenDetails } from "../work/usage";
 
 export const ROUTER_COMPACT_INSTRUCTIONS = [
@@ -11,10 +19,6 @@ export const ROUTER_COMPACT_INSTRUCTIONS = [
   "请彻底丢弃：已结束/已取消的中间推理、重复的工具查询输出、失败后已改道的尝试过程。",
   "输出简明扼要的结构化中文摘要。",
 ].join("\n");
-
-const DEFAULT_CONTEXT_WINDOW = 128_000;
-const SOFT_COMPACT_TOKEN_CAP = 28_000;
-const SOFT_COMPACT_RATIO = 0.35;
 
 /** Thrown when an active Router turn is intentionally preempted or aborted. */
 export class RouterInterruptedError extends Error {
@@ -79,8 +83,10 @@ export interface RouterSessionDeps {
   onText?: (text: string) => void;
   /** The live document entered a tool round; any plain-text preamble is transient. */
   onToolRound?: () => void;
-  /** Current router model's context window size in tokens (used for soft compaction threshold). */
+  /** Current router model's context window size in tokens (used for compaction threshold & stats). */
   contextWindow?: () => number;
+  /** Live compaction policy reader (shared with Settings → 工作区与压缩). */
+  compaction?: () => CompactionSettings;
   /** Called whenever context stats refresh (after turn, prune, compact, or reset). */
   onContextStats?: (stats: RouterContextStats) => void;
 }
@@ -107,7 +113,7 @@ export class RouterSession {
   private aborting = false;
   private lastStats: RouterContextStats = {
     estimatedTokens: 0,
-    contextWindow: DEFAULT_CONTEXT_WINDOW,
+    contextWindow: DEFAULT_MODEL_CONTEXT_WINDOW,
     usageRatio: 0,
     entryCount: 0,
     prunedCount: 0,
@@ -483,8 +489,7 @@ export class RouterSession {
   // ── context hygiene internals ──────────────────────────────────────────
 
   private resolveContextWindow(): number {
-    const configured = this.deps.contextWindow?.();
-    return configured && configured > 0 ? configured : DEFAULT_CONTEXT_WINDOW;
+    return effectiveContextWindow(this.deps.contextWindow?.());
   }
 
   private async readContext(conversation: Conversation, context: unknown) {
@@ -597,11 +602,12 @@ export class RouterSession {
   private async refreshStatsAndMaybeCompact(conversation: Conversation, context: unknown): Promise<void> {
     try {
       const stats = await this.refreshStats(conversation, context);
-      const softThreshold = Math.min(
-        SOFT_COMPACT_TOKEN_CAP,
-        Math.floor(stats.contextWindow * SOFT_COMPACT_RATIO),
-      );
-      if (stats.estimatedTokens >= softThreshold && !this.compacting) {
+      const compaction = this.deps.compaction?.() ?? DEFAULT_COMPACTION_SETTINGS;
+      const softThreshold = resolveRouterCompactionThresholds(
+        compaction,
+        stats.contextWindow,
+      ).backgroundTokensTrigger;
+      if (softThreshold !== undefined && stats.estimatedTokens >= softThreshold && !this.compacting) {
         void this.compactNow(ROUTER_COMPACT_INSTRUCTIONS);
       }
     } catch {

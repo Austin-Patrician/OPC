@@ -31,6 +31,7 @@ import { useTranslation } from 'react-i18next';
 import { Boxes, Brain, Cpu, Globe, Info, Monitor, Settings2, Share2 } from 'lucide-react';
 import { ChannelBrandIcon } from '@/shared/icons/ChannelBrandIcon';
 import { cn } from '@/shared/lib/cn';
+import { hasPendingUpdateBadge, useAppUpdates } from '@/features/updates/model/useAppUpdates';
 
 const PAGE_IDS = [
   'appearance',
@@ -117,6 +118,8 @@ export function SettingsShell() {
 
   const [channelViews, setChannelViews] = useState<ChannelView[]>([]);
   const [channelsLoaded, setChannelsLoaded] = useState(false);
+  const updateSnapshot = useAppUpdates((state) => state.snapshot);
+  const showUpdateDot = hasPendingUpdateBadge(updateSnapshot);
 
   useEffect(() => {
     const api = window.opc?.channels;
@@ -417,6 +420,9 @@ export function SettingsShell() {
                     <Icon className="size-3" strokeWidth={2.2} />
                   </span>
                   <span className="min-w-0 flex-1 truncate text-left">{group.label}</span>
+                  {group.id === 'about' && showUpdateDot ? (
+                    <span aria-hidden className="size-2 shrink-0 rounded-full bg-accent" />
+                  ) : null}
                   {hasSubmenu ? (
                     <span
                       className={cn(

@@ -14,6 +14,13 @@ const THEMES: { value: ThemeMode; labelKey: string; icon: typeof Sun }[] = [
   { value: 'dark', labelKey: 'settings.theme.dark', icon: Moon },
 ];
 
+const SCALE_PREVIEW_CLASS: Record<FontScaleId, string> = {
+  sm: 'text-[13px]',
+  md: 'text-[16px]',
+  lg: 'text-[19px]',
+  xl: 'text-[22px]',
+};
+
 /**
  * Step 3: Theme, embedded typography, interface scale, and Buddy desktop companion switches.
  * Writes directly to `useUiPrefs`, matching Settings → 外观与语言.
@@ -86,8 +93,8 @@ export function StepGeneral() {
                     className="px-2.5 py-3"
                     label={t(`settings.scale.${scale.id}`)}
                   >
-                    <span className="block text-lg leading-none font-bold text-ink" aria-hidden>
-                      Aa
+                    <span className="flex h-6 items-end leading-none font-bold text-ink" aria-hidden>
+                      <span className={SCALE_PREVIEW_CLASS[scale.id as FontScaleId]}>Aa</span>
                     </span>
                     <div className="mt-1.5 text-xs-plus font-medium text-ink">
                       {t(`settings.scale.${scale.id}`)}

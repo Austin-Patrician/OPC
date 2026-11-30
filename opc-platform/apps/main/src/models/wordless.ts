@@ -197,29 +197,14 @@ const WORDLESS_CHAT_SPECS: readonly ChatSpec[] = [
     price: [0.13, 0.26, 0.028, 0],
   },
   {
-    id: 'deepseek-v4-pro-0813',
-    name: 'DeepSeek V4 Pro 0813',
-    contextWindow: 1_000_000,
-    thinkingLevels: ['high', 'max'],
-    vision: false,
-    price: [1.32, 3.96, 0.132, 0],
-  },
-  {
     id: 'deepseek-v4.1-flash-1017',
     name: 'DeepSeek V4.1 Flash 1017',
     contextWindow: 1_000_000,
     thinkingLevels: ['low', 'high', 'max'],
     price: [0.3, 1.2, 0.006, 0],
   },
-  {
-    id: 'deepseek-reasoner',
-    name: 'DeepSeek Reasoner',
-    contextWindow: 128_000,
-    vision: false,
-    price: [0.55, 2.19, 0.14, 0],
-  },
 
-  // ── 国模：Kimi K3 / K2.x 系列 ───────────────────────────────────────────
+  // ── 国模：Kimi K3 系列 ──────────────────────────────────────────────────
   {
     id: 'kimi-k3.1-pro',
     name: 'Kimi K3.1 Pro',
@@ -241,50 +226,8 @@ const WORDLESS_CHAT_SPECS: readonly ChatSpec[] = [
     thinkingLevels: ['low', 'high', 'max'],
     price: [3, 15, 0.3, 0],
   },
-  {
-    id: 'kimi-k2.7-code',
-    name: 'Kimi K2.7 Code',
-    contextWindow: 262_144,
-    thinkingLevels: ['minimal', 'low', 'medium', 'high'],
-    price: [0.95, 4, 0.19, 0],
-  },
-  {
-    id: 'kimi-k2.6',
-    name: 'Kimi K2.6',
-    contextWindow: 262_144,
-    price: [0.95, 4, 0.16, 0],
-  },
 
-  // ── 国模：Qwen / GLM / MiniMax 最新系列 ──────────────────────────────────
-  {
-    id: 'qwen4-max',
-    name: 'Qwen4 Max',
-    contextWindow: 1_000_000,
-    thinkingLevels: ['off', 'low', 'high', 'xhigh'],
-  },
-  {
-    id: 'qwen3.8-max',
-    name: 'Qwen3.8 Max',
-    contextWindow: 1_000_000,
-    thinkingLevels: ['low', 'medium', 'xhigh'],
-  },
-  {
-    id: 'qwen3.8-flash',
-    name: 'Qwen3.8 Flash',
-    contextWindow: 1_000_000,
-    thinkingLevels: ['low', 'medium', 'xhigh'],
-  },
-  {
-    id: 'qwen3.7-max',
-    name: 'Qwen3.7 Max',
-    contextWindow: 1_000_000,
-    vision: false,
-  },
-  {
-    id: 'qwen3.6-plus',
-    name: 'Qwen3.6 Plus',
-    contextWindow: 1_000_000,
-  },
+  // ── 国模：GLM / MiniMax 最新系列 ────────────────────────────────────────
   {
     id: 'glm-5.4',
     name: 'GLM-5.4',
@@ -305,14 +248,6 @@ const WORDLESS_CHAT_SPECS: readonly ChatSpec[] = [
     contextWindow: 1_000_000,
     thinkingLevels: ['low', 'high', 'max'],
     price: [0.15, 0.5, 0.03, 0],
-  },
-  {
-    id: 'glm-5.2',
-    name: 'GLM-5.2',
-    contextWindow: 1_000_000,
-    thinkingLevels: ['off', 'high', 'max'],
-    vision: false,
-    price: [1.4, 4.4, 0.26, 0],
   },
   {
     id: 'MiniMax-M3.1-Flash',
@@ -492,13 +427,6 @@ const WORDLESS_CHAT_SPECS: readonly ChatSpec[] = [
     price: [2, 10, 0.2, 2.5],
   },
   {
-    id: 'gpt-6-luna',
-    name: 'GPT-6 Luna',
-    contextWindow: 272_000,
-    thinkingLevels: ['off', 'low', 'medium', 'high', 'xhigh', 'max'],
-    price: [0.1, 0.5, 0.01, 0.125],
-  },
-  {
     id: 'gpt-daybreak-blue-latest',
     name: 'Daybreak Blue',
     contextWindow: 1_050_000,
@@ -569,10 +497,9 @@ const withProtocolCapabilities = (model: CatalogModel): CatalogModel => ({
   imageParameters: model.imageParameters ?? imageCapabilitiesForProtocol(model.api),
 });
 
-const WORDLESS_IMAGE_MODELS: readonly CatalogModel[] = [
-  ...OPENAI_DIRECT_IMAGE_MODELS.filter((model) => model.id.startsWith('gpt-image-2')).map(withProtocolCapabilities),
-  ...GOOGLE_DIRECT_IMAGE_MODELS.filter((model) => !model.id.startsWith('gemini-2.5')).map(withProtocolCapabilities),
-];
+const WORDLESS_IMAGE_MODELS: readonly CatalogModel[] = OPENAI_DIRECT_IMAGE_MODELS.filter((model) =>
+  model.id.startsWith('gpt-image-2'),
+).map(withProtocolCapabilities);
 
 const WORDLESS_DECISION_MODELS: readonly CatalogModel[] = [
   {
@@ -637,12 +564,13 @@ export const WORDLESS_PROVIDER_PRESET: Omit<ProviderDraft, 'apiKey'> = {
   scope: 'llm',
 };
 
-export const WORDLESS_STARTER_REVISION = '3';
+export const WORDLESS_STARTER_REVISION = '5';
 
 /**
  * Legacy Wordless starter IDs retired across Wordless catalog trims (including
- * GPT < 5.6 / Cyber / Daybreak Red, Gemini < 3 / Latest aliases, Grok outside 4.6/4.7,
- * MiMo, DeepSeek Chat, and DeepSeek Flash Official). Pruned once per revision in ModelConfigService.
+ * GPT < 5.6 / Cyber / Daybreak Red, Gemini < 3 / Latest aliases, Gemini image models,
+ * Grok outside 4.6/4.7, MiMo, DeepSeek Chat / Flash Official / V4 Pro 0813 / Reasoner,
+ * Kimi K2.6 / K2.7 Code, Qwen series, and GLM-5.2). Pruned once per revision in ModelConfigService.
  */
 export const WORDLESS_RETIRED_STARTER_IDS: ReadonlySet<string> = new Set([
   'gpt-6-cyber',
@@ -654,6 +582,16 @@ export const WORDLESS_RETIRED_STARTER_IDS: ReadonlySet<string> = new Set([
   'mimo-v2.6-flash',
   'deepseek-chat',
   'deepseek-flash',
+  'deepseek-v4-pro-0813',
+  'deepseek-reasoner',
+  'kimi-k2.7-code',
+  'kimi-k2.6',
+  'qwen4-max',
+  'qwen3.8-max',
+  'qwen3.8-flash',
+  'qwen3.7-max',
+  'qwen3.6-plus',
+  'glm-5.2',
   'gpt-5.5',
   'gpt-5.5-pro',
   'gpt-5.4',
@@ -686,7 +624,31 @@ export const WORDLESS_RETIRED_STARTER_IDS: ReadonlySet<string> = new Set([
   'gpt-image-1-mini',
   'dall-e-3',
   'gemini-2.5-flash-image',
+  'gemini-3-pro-image',
+  'gemini-3-pro-image-preview',
+  'gemini-3.1-flash-image',
+  'gemini-3.1-flash-image-preview',
+  'gemini-3.1-flash-lite-image',
+  'gemini-nano-banana-2.1',
 ]);
+
+/**
+ * Starter IDs retired specifically from Wordless LLM (chat) while remaining
+ * supported under another capability (e.g. `gpt-6-luna` as a Decision classifier).
+ */
+export const WORDLESS_RETIRED_CHAT_STARTER_IDS: ReadonlySet<string> = new Set([
+  'gpt-6-luna',
+]);
+
+/** Returns true if a stored Wordless starter row should be pruned for the current revision. */
+export function isRetiredWordlessStarterModel(
+  model: Pick<ModelOption, 'id' | 'capability'>,
+): boolean {
+  return (
+    WORDLESS_RETIRED_STARTER_IDS.has(model.id) ||
+    (model.capability === 'chat' && WORDLESS_RETIRED_CHAT_STARTER_IDS.has(model.id))
+  );
+}
 
 /** Builds the catalog representation of the built-in Wordless provider. */
 export function buildWordlessCatalogProvider(): CatalogProvider {

@@ -13,6 +13,7 @@ import { cn } from '@/shared/lib/cn';
 import { BuddyMark } from '@/shared/ui/BuddyMark';
 import { emitBuddySignal } from '@/shared/ui/buddyEvents';
 import { IdentityPopover } from '@/widgets/title-bar/IdentityPopover';
+import { hasPendingUpdateBadge, useAppUpdates } from '@/features/updates/model/useAppUpdates';
 
 export function NavRail() {
   const { t } = useTranslation();
@@ -30,6 +31,8 @@ export function NavRail() {
   const chatActive = location.pathname.startsWith('/chat') || location.pathname === '/';
   const schedulesActive = location.pathname.startsWith('/schedules');
   const settingsActive = location.pathname.startsWith('/settings');
+  const updateSnapshot = useAppUpdates((state) => state.snapshot);
+  const showUpdateDot = hasPendingUpdateBadge(updateSnapshot);
 
   useEffect(() => {
     return () => {
@@ -135,6 +138,12 @@ export function NavRail() {
           className={cn('buddy-rail-button buddy-settings-button relative', settingsActive && 'buddy-rail-button-active')}
         >
           <Settings size={18} strokeWidth={1.75} />
+          {showUpdateDot ? (
+            <span
+              aria-hidden
+              className="absolute right-2 top-2 size-2 rounded-full bg-accent ring-2 ring-surface"
+            />
+          ) : null}
         </button>
         <div ref={identityRef} className="relative">
           <button

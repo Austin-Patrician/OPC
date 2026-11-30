@@ -631,10 +631,60 @@ describe('ModelConfigService.removeProvider', () => {
           api: 'openai-completions',
           chatEnabled: true,
         },
+        {
+          id: 'deepseek-v4-pro-0813',
+          name: 'DeepSeek V4 Pro 0813',
+          capability: 'chat',
+          api: 'openai-completions',
+          chatEnabled: true,
+        },
+        {
+          id: 'deepseek-reasoner',
+          name: 'DeepSeek Reasoner',
+          capability: 'chat',
+          api: 'openai-completions',
+          chatEnabled: true,
+        },
+        { id: 'kimi-k2.6', name: 'Kimi K2.6', capability: 'chat', api: 'openai-completions', chatEnabled: true },
+        {
+          id: 'kimi-k2.7-code',
+          name: 'Kimi K2.7 Code',
+          capability: 'chat',
+          api: 'openai-completions',
+          chatEnabled: true,
+        },
+        { id: 'qwen4-max', name: 'Qwen4 Max', capability: 'chat', api: 'openai-completions', chatEnabled: true },
+        { id: 'qwen3.8-max', name: 'Qwen3.8 Max', capability: 'chat', api: 'openai-completions', chatEnabled: true },
+        { id: 'qwen3.8-flash', name: 'Qwen3.8 Flash', capability: 'chat', api: 'openai-completions', chatEnabled: true },
+        { id: 'qwen3.7-max', name: 'Qwen3.7 Max', capability: 'chat', api: 'openai-completions', chatEnabled: true },
+        { id: 'qwen3.6-plus', name: 'Qwen3.6 Plus', capability: 'chat', api: 'openai-completions', chatEnabled: true },
+        { id: 'glm-5.2', name: 'GLM-5.2', capability: 'chat', api: 'openai-completions', chatEnabled: true },
+        { id: 'gpt-6-luna', name: 'GPT-6 Luna', capability: 'chat', api: 'openai-completions', chatEnabled: true },
         { id: 'gpt-image-1', name: 'GPT Image 1', capability: 'image', api: 'openai-images', imageEnabled: true },
         {
           id: 'gemini-2.5-flash-image',
           name: 'Nano Banana',
+          capability: 'image',
+          api: 'google-images',
+          imageEnabled: true,
+        },
+        {
+          id: 'gemini-3-pro-image',
+          name: 'Nano Banana Pro',
+          capability: 'image',
+          api: 'google-images',
+          imageEnabled: true,
+        },
+        {
+          id: 'gemini-3.1-flash-image',
+          name: 'Nano Banana 2',
+          capability: 'image',
+          api: 'google-images',
+          imageEnabled: true,
+        },
+        {
+          id: 'gemini-nano-banana-2.1',
+          name: 'Nano Banana 2.1',
           capability: 'image',
           api: 'google-images',
           imageEnabled: true,
@@ -678,8 +728,22 @@ describe('ModelConfigService.removeProvider', () => {
         'mimo-v2.6-flash',
         'deepseek-chat',
         'deepseek-flash',
+        'deepseek-v4-pro-0813',
+        'deepseek-reasoner',
+        'kimi-k2.6',
+        'kimi-k2.7-code',
+        'qwen4-max',
+        'qwen3.8-max',
+        'qwen3.8-flash',
+        'qwen3.7-max',
+        'qwen3.6-plus',
+        'glm-5.2',
+        'gpt-6-luna',
         'gpt-image-1',
         'gemini-2.5-flash-image',
+        'gemini-3-pro-image',
+        'gemini-3.1-flash-image',
+        'gemini-nano-banana-2.1',
       ]) {
         expect(upgradedIds).not.toContain(retiredId);
       }
@@ -687,7 +751,7 @@ describe('ModelConfigService.removeProvider', () => {
       expect(upgraded.getDefaults().image).toBeNull();
       expect(upgraded.getDefaults().decision).toEqual({ providerId: 'wordless', modelId: 'gpt-6-luna' });
 
-      // Once revision 3 is persisted, subsequent restarts must not prune user-fetched additions.
+      // Once revision 5 is persisted, subsequent restarts must not prune user-fetched additions.
       upgraded.setModels('wordless', [
         ...(upgradedWordless?.models ?? []),
         { id: 'gpt-6-cyber', name: 'Fetched Live', capability: 'chat', api: 'openai-completions', chatEnabled: true },
@@ -702,6 +766,59 @@ describe('ModelConfigService.removeProvider', () => {
     } finally {
       pruneDb.close();
       rmSync(pruneDir, { recursive: true, force: true });
+    }
+  });
+
+  it('prunes gpt-6-luna chat starter and router/gemini image defaults on upgrade while preserving classifier gpt-6-luna', () => {
+    const rev3Dir = mkdtempSync(path.join(tmpdir(), 'opc-wordless-rev5-'));
+    const rev3Db = openCompanyDatabase(path.join(rev3Dir, 'company.db'));
+    try {
+      const insertProvider = rev3Db.prepare(
+        `INSERT INTO model_provider (id, name, base_url, api, is_custom, scope, models, created_at, updated_at)
+         VALUES ('wordless', 'Wordless', 'https://newapi.20250230.xyz/v1', 'openai-completions', 0, 'llm', ?, 1, 1)`,
+      );
+      insertProvider.run(
+        JSON.stringify([
+          {
+            id: 'gpt-6-luna',
+            name: 'GPT-6 Luna',
+            capability: 'classifier',
+            api: 'openai-decisions',
+            decisionEnabled: true,
+          },
+          { id: 'glm-5.2', name: 'GLM-5.2', capability: 'chat', api: 'openai-completions', chatEnabled: true },
+          {
+            id: 'gemini-3.1-flash-image',
+            name: 'Nano Banana 2',
+            capability: 'image',
+            api: 'google-images',
+            imageEnabled: true,
+          },
+        ]),
+      );
+      const insertSetting = rev3Db.prepare(
+        `INSERT INTO app_setting (key, value, updated_at) VALUES (?, ?, 1)`,
+      );
+      insertSetting.run('wordless.starterRevision', '3');
+      insertSetting.run('default.llm', 'wordless::glm-5.2');
+      insertSetting.run('default.router', 'wordless::gpt-6-luna');
+      insertSetting.run('default.image', 'wordless::gemini-3.1-flash-image');
+      insertSetting.run('default.decision', 'wordless::gpt-6-luna');
+
+      const upgraded = new ModelConfigService(rev3Db);
+      const wordless = upgraded.listProviders().find((entry) => entry.id === 'wordless');
+      expect(
+        wordless?.models.find((model) => model.id === 'gpt-6-luna' && model.capability === 'classifier'),
+      ).toMatchObject({ decisionEnabled: true });
+      expect(wordless?.models.some((model) => model.id === 'glm-5.2')).toBe(false);
+      expect(wordless?.models.some((model) => model.id === 'gemini-3.1-flash-image')).toBe(false);
+      expect(upgraded.getDefaults().llm).toBeNull();
+      expect(upgraded.getDefaults().router).toBeNull();
+      expect(upgraded.getDefaults().image).toBeNull();
+      expect(upgraded.getDefaults().decision).toEqual({ providerId: 'wordless', modelId: 'gpt-6-luna' });
+    } finally {
+      rev3Db.close();
+      rmSync(rev3Dir, { recursive: true, force: true });
     }
   });
 });
@@ -830,5 +947,69 @@ describe('ModelConfigService.applyBuiltinPricing', () => {
         .find((entry) => entry.id === 'bailian')
         ?.models.find((entry) => entry.id === 'qwen-image-3.0-pro')?.outputUsdPerM,
     ).toBe(9.6);
+  });
+});
+
+describe('ModelConfigService compaction & live Models', () => {
+  it('老配置缺少 safetyMarginPercent 时自动补齐默认 15%，并钳位越界输入', () => {
+    expect(service.getCompaction().safetyMarginPercent).toBe(15);
+
+    // 模拟老版本 JSON（不含 safetyMarginPercent）
+    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('compaction', ?)")
+      .run(
+        JSON.stringify({
+          enabled: true,
+          reserveTokens: 20_000,
+          keepRecentTokens: 24_000,
+          backgroundTokens: 40_000,
+        }),
+      );
+    expect(service.getCompaction()).toEqual({
+      enabled: true,
+      reserveTokens: 20_000,
+      keepRecentTokens: 24_000,
+      backgroundTokens: 40_000,
+      safetyMarginPercent: 15,
+    });
+
+    const saved = service.setCompaction({
+      enabled: false,
+      reserveTokens: 100,
+      keepRecentTokens: -1,
+      backgroundTokens: 5_000_000,
+      safetyMarginPercent: 80,
+    });
+    expect(saved).toEqual({
+      enabled: false,
+      reserveTokens: 1024,
+      keepRecentTokens: 0,
+      backgroundTokens: 1_000_000,
+      safetyMarginPercent: 40,
+    });
+  });
+
+  it('ensureLiveModels 在 contextWindow 为 0 时兜底 128K，并在 setModelContext 后自动刷新快照', async () => {
+    service.saveProvider({
+      id: 'live-relay',
+      name: 'Live Relay',
+      baseUrl: 'https://live-relay.test/v1',
+      api: 'openai-completions',
+      isCustom: true,
+    });
+    service.addModel('live-relay', {
+      id: 'custom-m1',
+      name: 'Custom M1',
+      capability: 'chat',
+    });
+
+    const initialModels = await service.ensureLiveModels();
+    expect(initialModels.getModel('live-relay', 'custom-m1')?.contextWindow).toBe(128_000);
+
+    service.setModelContext('live-relay', 'custom-m1', 272_000);
+    const updatedModels = await service.ensureLiveModels();
+    expect(updatedModels.getModel('live-relay', 'custom-m1')?.contextWindow).toBe(272_000);
+    expect(service.getLiveModelsSync().getModel('live-relay', 'custom-m1')?.contextWindow).toBe(
+      272_000,
+    );
   });
 });

@@ -1,50 +1,38 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Brain, ChevronDown, Eye, KeyRound, Search } from 'lucide-react';
+import { useEffect, useMemo, useState, type MouseEvent } from 'react';
+import { Brain, ChevronDown, ExternalLink, Eye, KeyRound, Search } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { CatalogModel, ModelOption } from '@opc/shared/domain';
-import { WORDLESS_PROVIDER_ID, isChatModelEnabled, isLlmProvider } from '@opc/shared/domain';
+import {
+  WORDLESS_BASE_URL,
+  WORDLESS_PROVIDER_ID,
+  WORDLESS_SITE_URL,
+  isChatModelEnabled,
+} from '@opc/shared/domain';
 import { useModels } from '@/features/models/model/useModels';
 import { useCatalog } from '@/features/models/model/useCatalog';
 import { AuthLoginPanel } from '@/features/settings/ui/pages/AuthLoginPanel';
 import { Segmented, StatusBadge } from '@/features/settings/ui/kit';
 import {
-  AUTH_MODE_LABEL,
-  LLM_PROVIDERS,
   PROVIDER_GROUPS,
   THINKING_LEVELS,
-  providerMeta,
   type ThinkingLevel,
 } from '@/shared/providers/catalog';
+import { modelVendorProviderId } from '@/shared/providers/visuals';
 import { ProviderMark } from '@/shared/ui/ProviderMark';
 import { cn } from '@/shared/lib/cn';
+import {
+  FEATURED_ONBOARDING_PROVIDERS,
+  buildOnboardingProviders,
+  type OnboardingDisplayProvider,
+} from '../model/stepModelProviders';
 import { Block, ChoiceCard, StepHeader } from './onboardingUi';
 
-/** Popular providers shown before "查看全部". */
-const FEATURED = [
-  WORDLESS_PROVIDER_ID,
-  'anthropic',
-  'openai',
-  'google',
-  'deepseek',
-  'openrouter',
-  'moonshotai',
-  'zai',
-  'groq',
-];
-
-const DESIGN = new Map(LLM_PROVIDERS.map((provider) => [provider.id, provider]));
-
-interface DisplayProvider {
-  id: string;
-  name: string;
-  group: string;
-  baseUrl: string;
-  api: string;
-  description?: string;
-  auth: string;
-  models: CatalogModel[];
-  modelCount: number;
-}
+const openExternalUrl = (event: MouseEvent<HTMLAnchorElement>, href: string) => {
+  const openExternal = window.opc?.app?.openExternal;
+  if (!openExternal) return;
+  event.preventDefault();
+  void openExternal(href);
+};
 
 const toModelOption = (model: CatalogModel): ModelOption => ({
   id: model.id,
@@ -82,54 +70,11 @@ export function StepModel() {
     [models.providers],
   );
 
-  const providers: DisplayProvider[] = useMemo(() => {
-    const fromCatalog = catalog.flatMap<DisplayProvider>((entry) => {
-      if (entry.counts.chat === 0) return [];
-      const design = DESIGN.get(entry.id);
-      const meta = design ?? providerMeta(entry.id);
-      return [
-        {
-          id: entry.id,
-          name: meta?.name ?? entry.id,
-          group: meta?.group ?? 'other',
-          baseUrl: entry.baseUrl,
-          api: entry.apis[0] ?? 'openai-completions',
-          description: meta?.description,
-          auth: design ? design.auth.map((mode) => AUTH_MODE_LABEL[mode]).join(' / ') : (entry.apis[0] ?? ''),
-          models: entry.models,
-          modelCount: entry.counts.chat,
-        },
-      ];
-    });
-
-    fromCatalog.sort((a, b) => {
-      if (a.id === WORDLESS_PROVIDER_ID && b.id !== WORDLESS_PROVIDER_ID) return -1;
-      if (b.id === WORDLESS_PROVIDER_ID && a.id !== WORDLESS_PROVIDER_ID) return 1;
-      return 0;
-    });
-
-    const custom = models.providers
-      .filter(
-        (provider) =>
-          provider.isCustom &&
-          isLlmProvider(provider) &&
-          !catalog.some((entry) => entry.id === provider.id),
-      )
-      .map<DisplayProvider>((provider) => ({
-        id: provider.id,
-        name: provider.name,
-        group: 'other',
-        baseUrl: provider.baseUrl,
-        api: provider.api,
-        auth: provider.api,
-        models: [],
-        modelCount: provider.models.filter(
-          (model) => model.capability === 'chat' && isChatModelEnabled(model),
-        ).length,
-      }));
-
-    return [...fromCatalog, ...custom];
-  }, [catalog, models.providers]);
+  const wordlessAuthLabel = t('onboarding.model.wordlessAuth');
+  const providers: OnboardingDisplayProvider[] = useMemo(
+    () => buildOnboardingProviders(catalog, models.providers, wordlessAuthLabel),
+    [catalog, models.providers, wordlessAuthLabel],
+  );
 
   const selected =
     providers.find((provider) => provider.id === selectedId) ??
@@ -141,7 +86,7 @@ export function StepModel() {
     const current = models.defaults.llm?.providerId;
     const preferred =
       (current && providers.find((provider) => provider.id === current)?.id) ??
-      providers.find((provider) => FEATURED.includes(provider.id))?.id ??
+      providers.find((provider) => FEATURED_ONBOARDING_PROVIDERS.includes(provider.id))?.id ??
       providers[0]!.id;
     setSelectedId(preferred);
   }, [providers, selectedId, models.defaults.llm?.providerId]);
@@ -191,12 +136,12 @@ export function StepModel() {
       }));
   }, [selected, selectedConfig]);
 
-  const ensureProvider = async (provider: DisplayProvider) => {
+  const ensureProvider = async (provider: OnboardingDisplayProvider) => {
     if (configured.has(provider.id)) return;
     await models.saveProvider({
       id: provider.id,
       name: provider.name,
-      baseUrl: provider.baseUrl,
+      baseUrl: provider.baseUrl || (provider.id === WORDLESS_PROVIDER_ID ? WORDLESS_BASE_URL : ''),
       api: provider.api,
       isCustom: provider.id !== WORDLESS_PROVIDER_ID && provider.group === 'other',
     });
@@ -250,7 +195,7 @@ export function StepModel() {
       );
     }
     return providers.filter(
-      (provider) => FEATURED.includes(provider.id) || provider.id === selected?.id,
+      (provider) => FEATURED_ONBOARDING_PROVIDERS.includes(provider.id) || provider.id === selected?.id,
     );
   }, [normalizedQuery, providers, selected?.id, showAll]);
 
@@ -317,7 +262,7 @@ export function StepModel() {
             </label>
           ) : null}
 
-          <div className="grid max-h-[12.5rem] grid-cols-2 gap-2.5 overflow-y-auto pr-0.5 sm:grid-cols-4">
+          <div className="-mx-1 grid max-h-[12.5rem] grid-cols-2 gap-2.5 overflow-y-auto px-1 pt-1 pb-2 sm:grid-cols-4">
             {visible.map((provider) => (
               <ChoiceCard
                 key={provider.id}
@@ -327,7 +272,7 @@ export function StepModel() {
                 label={provider.name}
               >
                 <div className="flex items-center gap-2.5 pr-4">
-                  <ProviderMark providerId={provider.id} />
+                  <ProviderMark providerId={provider.id} icon={provider.icon} label={provider.name} />
                   <div className="min-w-0">
                     <div className="truncate text-sm-plus font-semibold text-ink">{provider.name}</div>
                     <div className="truncate text-2xs text-ink-quaternary">
@@ -343,17 +288,52 @@ export function StepModel() {
         {selected ? (
           <div key={selected.id} className="onb-slide-next rounded-2xl border border-line bg-surface-muted/45 p-5">
             <div className="flex items-start gap-3">
-              <ProviderMark providerId={selected.id} size="md" />
+              <ProviderMark
+                providerId={selected.id}
+                icon={selected.icon}
+                label={selected.name}
+                size="md"
+              />
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="text-md-plus font-semibold text-ink">{selected.name}</span>
-                  <StatusBadge tone={status.tone} label={status.label} />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="text-md-plus font-semibold text-ink">{selected.name}</span>
+                    <StatusBadge tone={status.tone} label={status.label} />
+                  </div>
+                  {selected.id === WORDLESS_PROVIDER_ID ? (
+                    <a
+                      href={WORDLESS_SITE_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(event) => openExternalUrl(event, WORDLESS_SITE_URL)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-accent/25 bg-accent-soft/70 px-2.5 py-1 text-xs font-medium text-accent-ink transition-colors hover:border-accent/45 hover:bg-accent-soft"
+                    >
+                      <span>{t('onboarding.model.wordlessRegister')}</span>
+                      <ExternalLink className="size-3" aria-hidden />
+                    </a>
+                  ) : null}
                 </div>
                 <p className="mt-0.5 text-sm leading-relaxed text-ink-tertiary">
-                  {selected.description ?? selected.baseUrl ?? '—'}
+                  {selected.description ?? selected.api ?? '—'}
                 </p>
               </div>
             </div>
+
+            {selected.baseUrl ? (
+              <div className="mt-3.5 flex items-center justify-between gap-3 rounded-xl border border-line bg-surface px-3 py-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="shrink-0 text-xs font-medium text-ink-secondary">
+                    {t('onboarding.model.baseUrlLabel')}
+                  </span>
+                  <code className="truncate font-mono text-xs text-ink-tertiary select-all">
+                    {selected.baseUrl}
+                  </code>
+                </div>
+                <span className="shrink-0 rounded-md bg-surface-muted px-1.5 py-0.5 text-[11px] font-medium text-ink-tertiary">
+                  {t('onboarding.model.baseUrlPreset')}
+                </span>
+              </div>
+            ) : null}
 
             <div className="mt-4">
               {needsOauth ? (
@@ -407,10 +387,11 @@ export function StepModel() {
                   {t('onboarding.model.noModels')}
                 </p>
               ) : (
-                <div className="grid max-h-[10rem] grid-cols-2 gap-2 overflow-y-auto pr-0.5">
+                <div className="-mx-1 grid max-h-[11.5rem] grid-cols-2 gap-2.5 overflow-y-auto px-1 pt-1 pb-2">
                   {chatModels.map((model) => {
                     const active =
                       models.defaults.llm?.providerId === selected.id && models.defaults.llm?.modelId === model.id;
+                    const vendorId = modelVendorProviderId(model.id, selected.id);
                     return (
                       <ChoiceCard
                         key={model.id}
@@ -418,22 +399,33 @@ export function StepModel() {
                         onClick={() => void pickModel(model.id)}
                         className="px-3 py-2.5"
                       >
-                        <div className="truncate pr-6 text-sm-plus font-medium text-ink">{model.name}</div>
-                        <div className="mt-0.5 flex items-center gap-2">
-                          <span className="min-w-0 flex-1 truncate font-mono text-2xs text-ink-quaternary">
-                            {model.id}
-                          </span>
-                          {model.reasoning ? (
-                            <Brain className="size-3 shrink-0 text-[#7A4CE0]" aria-label={t('onboarding.model.reasoning')} />
-                          ) : null}
-                          {model.vision ? (
-                            <Eye className="size-3 shrink-0 text-success" aria-label={t('onboarding.model.vision')} />
-                          ) : null}
-                          {model.contextWindow ? (
-                            <span className="shrink-0 font-mono text-2xs text-ink-tertiary">
-                              {Math.round(model.contextWindow / 1000)}K
-                            </span>
-                          ) : null}
+                        <div className="flex items-start gap-2.5 pr-5">
+                          <ProviderMark
+                            providerId={vendorId}
+                            icon={vendorId === selected.id ? selected.icon : undefined}
+                            label={model.name}
+                            size="sm"
+                            className="mt-0.5"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-sm-plus font-medium text-ink">{model.name}</div>
+                            <div className="mt-0.5 flex items-center gap-1.5">
+                              <span className="min-w-0 flex-1 truncate font-mono text-2xs text-ink-quaternary">
+                                {model.id}
+                              </span>
+                              {model.reasoning ? (
+                                <Brain className="size-3 shrink-0 text-[#7A4CE0]" aria-label={t('onboarding.model.reasoning')} />
+                              ) : null}
+                              {model.vision ? (
+                                <Eye className="size-3 shrink-0 text-success" aria-label={t('onboarding.model.vision')} />
+                              ) : null}
+                              {model.contextWindow ? (
+                                <span className="shrink-0 font-mono text-2xs text-ink-tertiary">
+                                  {Math.round(model.contextWindow / 1000)}K
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
                         </div>
                       </ChoiceCard>
                     );
@@ -442,7 +434,7 @@ export function StepModel() {
               )}
             </div>
 
-            <div className="mt-5 flex items-center justify-between gap-4">
+            <div className="mt-4 flex items-center justify-between gap-4 border-t border-line/60 pt-4">
               <div>
                 <div className="text-sm-plus font-semibold text-ink">{t('onboarding.model.thinking')}</div>
                 <div className="mt-0.5 text-xs text-ink-quaternary">{t('onboarding.model.thinkingHint')}</div>

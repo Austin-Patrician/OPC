@@ -100,6 +100,9 @@ import { AssistantToolsService } from './assistant/assistantTools';
 import { UsageRepository } from './data/usageRepository';
 import { RouterScheduleRepository } from './data/routerScheduleRepository';
 import { ObservatoryService } from './observatory/observatoryService';
+import { UpdatePrefsStore } from './update/updatePrefsStore';
+import { ReleaseClient } from './update/releaseClient';
+import { AppUpdateService } from './update/updateService';
 
 /** §7.5: idle → cooling (no auto replies); much older → archived + consolidated. */
 const IDLE_COOLING_MS = 60 * 60 * 1000;
@@ -192,7 +195,7 @@ function createMainWindow() {
 		roundedCorners: true,
 		show: false,
 		backgroundColor: "#dcdce0",
-		title: "OPC Agent 工作台",
+		title: "Buddy",
 		...(windowIcon ? { icon: windowIcon } : {}),
 		...process.platform === "darwin" ? {
 			titleBarStyle: "hiddenInset",
@@ -461,6 +464,37 @@ async function bootstrap(): Promise<void> {
     }),
     isHeadless: isHeadlessMode,
     resolveIconPath: () => resolveBrandIcon('png') ?? resolveBrandIcon('ico'),
+  });
+  const updatePrefsStore = new UpdatePrefsStore(db);
+  const updateReleaseClient = new ReleaseClient({
+    userDataPath: appPaths.userData,
+    network: networkClient,
+  });
+  const updateService = new AppUpdateService({
+    prefsStore: updatePrefsStore,
+    releaseClient: updateReleaseClient,
+    onUpdatePrompt: (snapshot) => {
+      if (!snapshot.availableVersion) return;
+      notifications.notifyUpdate({
+        version: snapshot.availableVersion,
+        title: `v${snapshot.availableVersion}`,
+        ...(snapshot.releaseNotes ? { body: snapshot.releaseNotes } : {}),
+      });
+    },
+  });
+  const unsubscribeUpdateActions = notifications.subscribeAction((event) => {
+    if (event.target.kind !== 'update') return;
+    const action = event.target.action ?? 'open';
+    if (action === 'download') {
+      updateService.openPrompt();
+      void updateService.download();
+    } else if (action === 'skip') {
+      updateService.skipVersion(event.target.version);
+    } else if (action === 'later') {
+      updateService.remindLater();
+    } else {
+      updateService.openPrompt();
+    }
   });
   // One instance for the process: the router writes threads here, IPC reads them.
   const threads = new ThreadRepository(db);
@@ -1229,11 +1263,18 @@ async function bootstrap(): Promise<void> {
       };
     },
     notifications,
+    updates: updateService,
   });
+
+  if (!isHeadlessMode) {
+    updateService.startAutoCheck();
+  }
 
   // MCP 服务器是子进程（stdio）：退出时要真的收掉，否则它们会活过这个应用。
   app.on('before-quit', () => {
     unsubscribeTaskNotify();
+    unsubscribeUpdateActions();
+    updateService.dispose();
     notifications.dispose();
     docPreview.dispose();
     void closeAllMcpConnections();

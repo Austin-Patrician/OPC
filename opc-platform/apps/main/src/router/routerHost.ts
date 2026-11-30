@@ -2,24 +2,27 @@ import path from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { Harness, Registry } from "@earendil-works/pi-durable";
 import { createRegistry } from "@earendil-works/pi-durable";
-import type {
-  ChannelTargetView,
-  ChatAttachmentRef,
-  ChatContentBlock,
-  ModelRef,
-  ObservatoryRouterEvent,
-  RouterContextStats,
-  RouterObservatoryState,
-  RouterResponse,
-  TaskContract,
-  TriagePolicy,
-  TriggerEvent,
+import {
+  DEFAULT_COMPACTION_SETTINGS,
+  effectiveContextWindow,
+  type ChannelTargetView,
+  type ChatAttachmentRef,
+  type ChatContentBlock,
+  type ModelRef,
+  type ObservatoryRouterEvent,
+  type PricingMode,
+  type RouterContextStats,
+  type RouterObservatoryState,
+  type RouterResponse,
+  type TaskContract,
+  type TriagePolicy,
+  type TriggerEvent,
 } from "@opc/shared/domain";
 import type { CompanyDatabase } from "../data/companyDatabase";
 import type { RouterScheduleRepository } from "../data/routerScheduleRepository";
 import type { UsageRepository } from "../data/usageRepository";
-import type { PricingMode } from "@opc/shared/domain";
 import type { FaultSink } from "../data/systemEventRepository";
+import { buildRouterCompactionSettings } from "../work/contextHygiene";
 import { TaskRepository } from "../data/taskRepository";
 import { ThreadRepository } from "../data/threadRepository";
 import type { FactService } from "../memory/factService";
@@ -217,7 +220,8 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
     pickRouterModel(deps.modelConfig?.getDefaults());
 
   let harnessPromise: Promise<Harness> | null = null;
-  const harness = (): Promise<Harness> => {
+  const harness = async (): Promise<Harness> => {
+    await deps.modelConfig?.ensureLiveModels();
     harnessPromise ??= openRouterHarness(deps, registry());
     return harnessPromise;
   };
@@ -242,10 +246,10 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
 
   const routerContextWindow = (): number => {
     const selected = model();
-    if (!selected || !deps.modelConfig) return 128_000;
+    if (!selected || !deps.modelConfig) return effectiveContextWindow(undefined);
     const provider = deps.modelConfig.listProviders().find((p) => p.id === selected.providerId);
     const entry = provider?.models.find((m) => m.id === selected.modelId);
-    return entry?.contextWindow ?? 128_000;
+    return effectiveContextWindow(entry?.contextWindow);
   };
 
   const session = new RouterSession({
@@ -256,6 +260,7 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
     thinking: () => deps.modelConfig?.getRouterThinking() ?? "low",
     cwd: () => deps.workspaceDir,
     contextWindow: routerContextWindow,
+    compaction: () => deps.modelConfig?.getCompaction() ?? DEFAULT_COMPACTION_SETTINGS,
     onText: (text) => {
       deps.onActivity?.("typing");
       deps.streamReply?.({ type: "delta", text });
@@ -1312,8 +1317,11 @@ async function openRouterHarness(
     await import("@earendil-works/pi-durable/env/node");
 
   const context = await deps.context();
+  if (deps.modelConfig) {
+    await deps.modelConfig.ensureLiveModels();
+  }
   const models = deps.modelConfig
-    ? await deps.modelConfig.runtime.createModels()
+    ? () => deps.modelConfig!.getLiveModelsSync()
     : (await import("@earendil-works/pi-ai/models")).createModels();
 
   return Harness.open(
@@ -1323,16 +1331,12 @@ async function openRouterHarness(
       registry,
       ...(deps.modelConfig
         ? {
-            settings: {
-              compaction: {
-                enabled: deps.modelConfig.getCompaction().enabled,
-                reserveTokens: deps.modelConfig.getCompaction().reserveTokens,
-                keepRecentTokens:
-                  deps.modelConfig.getCompaction().keepRecentTokens,
-                backgroundTokens:
-                  deps.modelConfig.getCompaction().backgroundTokens,
-              },
-            },
+            settings: () => ({
+              compaction: buildRouterCompactionSettings(
+                deps.modelConfig!.getCompaction(),
+                deps.modelConfig!.listProviders(),
+              ),
+            }),
           }
         : {}),
       env: ({ cwd }: { cwd?: string }) =>

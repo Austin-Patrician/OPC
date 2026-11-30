@@ -3,6 +3,7 @@ import type { CompactionSettings, ProviderConfig } from '@opc/shared/domain';
 import { describe, expect, it } from 'vitest';
 import {
   buildCrossTurnImageEvictionEdits,
+  buildRouterCompactionSettings,
   buildWorkerCompactionSettings,
   capWorkerThinkingLevel,
   createWorkerContextHygieneExtension,
@@ -195,12 +196,13 @@ describe('worker contextHygiene', () => {
     expect(tokens).toBeLessThan(45_000);
   });
 
-  it('buildWorkerCompactionSettings 为 1M 窗口模型计算 ~90K 软压缩覆盖且不改 reserveTokens', () => {
+  it('buildWorkerCompactionSettings 按真实窗口 + 安全留白与页面参数计算 Worker 覆盖，不再硬锁 90K', () => {
     const base: CompactionSettings = {
       enabled: true,
       reserveTokens: 16_384,
       keepRecentTokens: 20_000,
       backgroundTokens: 32_768,
+      safetyMarginPercent: 15,
     };
     const providers: ProviderConfig[] = [
       {
@@ -212,24 +214,41 @@ describe('worker contextHygiene', () => {
         hasKey: true,
         updatedAt: 0,
         models: [
-          { id: 'deepseek-v4.1-flash', name: 'DS', capability: 'chat', contextWindow: 1_000_000 },
-          { id: 'small-32k', name: 'Small', capability: 'chat', contextWindow: 32_768 },
+          { id: 'claude-opus-5', name: 'Claude', capability: 'chat', contextWindow: 1_000_000 },
+          { id: 'gpt-6-sol', name: 'GPT6', capability: 'chat', contextWindow: 272_000 },
+          { id: 'small-128k', name: 'Small', capability: 'chat', contextWindow: 128_000 },
+          { id: 'unset-zero', name: 'Manual', capability: 'chat', contextWindow: 0 },
         ],
       },
     ];
 
     const result = buildWorkerCompactionSettings(base, providers);
     expect(result.reserveTokens).toBe(16_384);
-    expect(result.modelOverrides?.['relay/small-32k']).toBeUndefined();
+    expect(result.backgroundTokens).toBe(32_768);
+    expect(result.modelOverrides?.['relay/small-128k']).toBeUndefined();
+    expect(result.modelOverrides?.['relay/unset-zero']).toBeUndefined();
 
-    const override = result.modelOverrides?.['relay/deepseek-v4.1-flash'];
-    expect(override).toBeDefined();
-    expect(override?.reserveTokens).toBeUndefined();
-    const effectiveBackgroundTrigger = 1_000_000 - base.reserveTokens - (override?.backgroundTokens ?? 0);
-    expect(effectiveBackgroundTrigger).toBe(90_000);
+    const claudeOverride = result.modelOverrides?.['relay/claude-opus-5'];
+    expect(claudeOverride?.reserveTokens).toBe(16_384 + 150_000);
+    expect(claudeOverride?.backgroundTokens).toBeUndefined();
+    const blocking1m = 1_000_000 - (claudeOverride?.reserveTokens ?? 0);
+    const background1m = blocking1m - (result.backgroundTokens ?? 0);
+    expect(blocking1m).toBe(833_616);
+    expect(blocking1m).toBeLessThan(900_000);
+    expect(background1m).toBe(800_848);
+
+    const gpt6Override = result.modelOverrides?.['relay/gpt-6-sol'];
+    expect(gpt6Override?.reserveTokens).toBe(16_384 + Math.round(272_000 * 0.15));
+
+    // 用户调高 backgroundTokens 时 1:1 提前触发
+    const tuned = buildWorkerCompactionSettings({ ...base, backgroundTokens: 120_000 }, providers);
+    expect(tuned.backgroundTokens).toBe(120_000);
+    expect(1_000_000 - (tuned.modelOverrides?.['relay/claude-opus-5']?.reserveTokens ?? 0) - 120_000).toBe(
+      713_616,
+    );
   });
 
-  it('buildWorkerCompactionSettings 在禁用压缩或 backgroundTokens=0 时不生成覆盖', () => {
+  it('buildWorkerCompactionSettings 在禁用压缩时清空覆盖；backgroundTokens=0 仍保留安全留白阻塞线', () => {
     const providers: ProviderConfig[] = [
       {
         id: 'relay',
@@ -245,16 +264,59 @@ describe('worker contextHygiene', () => {
 
     expect(
       buildWorkerCompactionSettings(
-        { enabled: false, reserveTokens: 16_384, keepRecentTokens: 20_000, backgroundTokens: 32_768 },
+        {
+          enabled: false,
+          reserveTokens: 16_384,
+          keepRecentTokens: 20_000,
+          backgroundTokens: 32_768,
+          safetyMarginPercent: 15,
+        },
         providers,
       ).modelOverrides,
     ).toBeUndefined();
-    expect(
-      buildWorkerCompactionSettings(
-        { enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000, backgroundTokens: 0 },
-        providers,
-      ).modelOverrides,
-    ).toBeUndefined();
+
+    const blockingOnly = buildWorkerCompactionSettings(
+      {
+        enabled: true,
+        reserveTokens: 16_384,
+        keepRecentTokens: 20_000,
+        backgroundTokens: 0,
+        safetyMarginPercent: 15,
+      },
+      providers,
+    );
+    expect(blockingOnly.backgroundTokens).toBe(0);
+    expect(blockingOnly.modelOverrides?.['relay/big']?.reserveTokens).toBe(166_384);
+  });
+
+  it('buildRouterCompactionSettings 将 >272K 模型约束在 272K 有效上限内', () => {
+    const base: CompactionSettings = {
+      enabled: true,
+      reserveTokens: 16_384,
+      keepRecentTokens: 20_000,
+      backgroundTokens: 32_768,
+      safetyMarginPercent: 15,
+    };
+    const providers: ProviderConfig[] = [
+      {
+        id: 'relay',
+        name: 'Relay',
+        baseUrl: 'https://example.com',
+        api: 'openai-completions',
+        isCustom: true,
+        hasKey: true,
+        updatedAt: 0,
+        models: [
+          { id: 'big-1m', name: '1M', capability: 'chat', contextWindow: 1_000_000 },
+          { id: 'gpt-6-sol', name: 'GPT6', capability: 'chat', contextWindow: 272_000 },
+        ],
+      },
+    ];
+
+    const result = buildRouterCompactionSettings(base, providers);
+    expect(result.modelOverrides?.['relay/gpt-6-sol']).toBeUndefined();
+    const override = result.modelOverrides?.['relay/big-1m'];
+    expect(1_000_000 - (override?.reserveTokens ?? 0)).toBe(272_000 - 16_384);
   });
 
   it('capWorkerThinkingLevel 将 high/xhigh/max 限制为 medium，保留 low/minimal/off 并支持 uncap', () => {

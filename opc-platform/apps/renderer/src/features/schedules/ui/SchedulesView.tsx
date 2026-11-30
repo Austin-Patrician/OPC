@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   CalendarClock,
+  ChevronDown,
   PauseCircle,
   Plus,
   RefreshCw,
@@ -21,6 +22,11 @@ import { useCompanyProfile } from '@/entities/company/model/useCompany';
 import { cn } from '@/shared/lib/cn';
 import { BuddyMark } from '@/shared/ui/BuddyMark';
 import {
+  groupVisibleSchedules,
+  isFinishedSchedule,
+  type ScheduleFilter,
+} from '../lib/scheduleList';
+import {
   defaultScheduleTimeZone,
   formatRelativeCountdown,
   formatScheduleDateTime,
@@ -29,8 +35,6 @@ import {
 } from '../lib/scheduleTime';
 import { ScheduleCard } from './ScheduleCard';
 import { ScheduleDialog, type ScheduleDraftSource } from './ScheduleDialog';
-
-type ScheduleFilter = 'all' | 'active' | 'paused' | 'finished';
 
 export function SchedulesView() {
   const { t, i18n } = useTranslation();
@@ -45,6 +49,8 @@ export function SchedulesView() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [filter, setFilter] = useState<ScheduleFilter>('all');
   const [query, setQuery] = useState('');
+  const [finishedExpanded, setFinishedExpanded] = useState(false);
+  const [collapsedInSearchQuery, setCollapsedInSearchQuery] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -92,8 +98,7 @@ export function SchedulesView() {
     [schedules],
   );
   const finishedSchedules = useMemo(
-    () =>
-      schedules.filter((schedule) => ['completed', 'cancelled'].includes(schedule.status)),
+    () => schedules.filter((schedule) => isFinishedSchedule(schedule)),
     [schedules],
   );
 
@@ -108,21 +113,26 @@ export function SchedulesView() {
   const recurringActiveCount = activeSchedules.filter((s) => s.rule.kind !== 'once').length;
   const onceActiveCount = activeSchedules.length - recurringActiveCount;
 
-  const visibleSchedules = useMemo(() => {
-    const needle = query.trim().toLocaleLowerCase();
-    return schedules.filter((schedule) => {
-      const matchesFilter =
-        filter === 'all' ||
-        (filter === 'active' && schedule.status === 'active') ||
-        (filter === 'paused' && schedule.status === 'paused') ||
-        (filter === 'finished' && ['completed', 'cancelled'].includes(schedule.status));
-      if (!matchesFilter) return false;
-      if (!needle) return true;
-      return `${schedule.title} ${schedule.instruction} ${schedule.timezone}`
-        .toLocaleLowerCase()
-        .includes(needle);
-    });
-  }, [filter, query, schedules]);
+  const {
+    allMatches: visibleSchedules,
+    live: liveVisibleSchedules,
+    finished: finishedVisibleSchedules,
+  } = useMemo(() => groupVisibleSchedules(schedules, filter, query), [filter, query, schedules]);
+
+  const normalizedQuery = query.trim();
+  const hasSearchQuery = normalizedQuery.length > 0;
+  // Auto-expand matched finished schedules while searching unless the user explicitly collapses this query.
+  const finishedSectionOpen = hasSearchQuery
+    ? collapsedInSearchQuery !== normalizedQuery
+    : finishedExpanded;
+
+  const toggleFinishedSection = () => {
+    if (hasSearchQuery) {
+      setCollapsedInSearchQuery((prev) => (prev === normalizedQuery ? null : normalizedQuery));
+      return;
+    }
+    setFinishedExpanded((prev) => !prev);
+  };
 
   const openCreate = (preset: ScheduleTemplatePreset | ScheduleDraftSource | null = null) => {
     setEditing(null);
@@ -196,6 +206,35 @@ export function SchedulesView() {
   ];
 
   const currentZone = defaultScheduleTimeZone();
+
+  const finishedCompletedCount = finishedVisibleSchedules.filter(
+    (schedule) => schedule.status === 'completed',
+  ).length;
+  const finishedCancelledCount = finishedVisibleSchedules.length - finishedCompletedCount;
+  const finishedBreakdown = [
+    finishedCompletedCount > 0
+      ? t('schedules.finishedSection.completedCount', { count: finishedCompletedCount })
+      : null,
+    finishedCancelledCount > 0
+      ? t('schedules.finishedSection.cancelledCount', { count: finishedCancelledCount })
+      : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const renderScheduleCard = (schedule: RouterSchedule) => (
+    <ScheduleCard
+      key={schedule.id}
+      schedule={schedule}
+      occurrences={occurrences[schedule.id] ?? []}
+      nowMs={nowMs}
+      locale={locale}
+      onEdit={() => openEdit(schedule)}
+      onDuplicate={() => openDuplicate(schedule)}
+      onToggle={() => void toggleStatus(schedule)}
+      onCancel={() => void cancelSchedule(schedule)}
+    />
+  );
 
   return (
     <main className="min-h-0 flex-1 overflow-y-auto bg-panel text-ink">
@@ -408,21 +447,56 @@ export function SchedulesView() {
 
           {/* Schedule Cards or Empty/Template Experience */}
           {visibleSchedules.length > 0 ? (
-            <div className="space-y-2.5">
-              {visibleSchedules.map((schedule) => (
-                <ScheduleCard
-                  key={schedule.id}
-                  schedule={schedule}
-                  occurrences={occurrences[schedule.id] ?? []}
-                  nowMs={nowMs}
-                  locale={locale}
-                  onEdit={() => openEdit(schedule)}
-                  onDuplicate={() => openDuplicate(schedule)}
-                  onToggle={() => void toggleStatus(schedule)}
-                  onCancel={() => void cancelSchedule(schedule)}
-                />
-              ))}
-            </div>
+            filter === 'all' ? (
+              <div>
+                {liveVisibleSchedules.length > 0 ? (
+                  <div className="space-y-2.5">{liveVisibleSchedules.map(renderScheduleCard)}</div>
+                ) : null}
+
+                {finishedVisibleSchedules.length > 0 ? (
+                  <div className={cn(liveVisibleSchedules.length > 0 && 'mt-5')}>
+                    <button
+                      type="button"
+                      aria-expanded={finishedSectionOpen}
+                      onClick={toggleFinishedSection}
+                      className="flex w-full items-center justify-between gap-3 rounded-xl border border-line bg-surface-muted/45 px-4 py-2.5 text-left transition-colors hover:border-line-strong hover:bg-surface-muted/70"
+                    >
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                        <ChevronDown
+                          size={15}
+                          className={cn(
+                            'shrink-0 text-ink-tertiary transition-transform duration-150',
+                            !finishedSectionOpen && '-rotate-90',
+                          )}
+                        />
+                        <span className="text-xs-plus font-medium text-ink-secondary">
+                          {t('schedules.finishedSection.title')}
+                        </span>
+                        <span className="rounded-full border border-line bg-surface px-2 py-0.5 font-mono text-[11px] font-medium text-ink-tertiary tabular-nums">
+                          {finishedVisibleSchedules.length}
+                        </span>
+                        {finishedBreakdown ? (
+                          <span className="text-2xs text-ink-quaternary">{finishedBreakdown}</span>
+                        ) : null}
+                      </div>
+                      <span className="shrink-0 text-2xs text-ink-quaternary">
+                        {finishedSectionOpen
+                          ? t('schedules.finishedSection.collapse')
+                          : t('schedules.finishedSection.expand')}
+                      </span>
+                    </button>
+
+                    {finishedSectionOpen ? (
+                      <div className="mt-2.5 space-y-2.5">
+                        {finishedVisibleSchedules.map(renderScheduleCard)}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <div className="space-y-2.5">{visibleSchedules.map(renderScheduleCard)}</div>
+            )
           ) : schedules.length === 0 ? (
             <div className="rounded-2xl border border-line bg-surface px-6 py-9">
               <div className="mx-auto flex max-w-md flex-col items-center text-center">

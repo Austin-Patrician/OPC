@@ -87,7 +87,7 @@ export function StepDone({ providers, defaults, thinking, onAction }: StepDonePr
         <SummaryCard label={t('onboarding.done.modelCard')} delay={0.34}>
           <div className="flex min-w-0 items-center gap-2.5">
             {providerId ? (
-              <ProviderMark providerId={providerId} size="md" />
+              <ProviderMark providerId={providerId} icon={provider?.icon} label={provider?.name} size="md" />
             ) : (
               <span className="size-9 shrink-0 rounded-lg border border-dashed border-line-strong bg-surface-muted" />
             )}

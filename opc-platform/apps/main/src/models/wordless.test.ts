@@ -53,7 +53,7 @@ describe('wordless baseUrl protocol adaptation', () => {
     expect(provider.baseUrl).toBe(WORDLESS_BASE_URL);
     expect(provider.apis[0]).toBe('openai-completions');
     expect(provider.counts.chat).toBeGreaterThan(30);
-    expect(provider.counts.image).toBeGreaterThanOrEqual(10);
+    expect(provider.counts.image).toBe(5);
     expect(provider.counts.classifier).toBeGreaterThan(0);
 
     const imageIds = provider.models.filter((model) => model.type === 'image').map((model) => model.id);
@@ -64,9 +64,6 @@ describe('wordless baseUrl protocol adaptation', () => {
         'gpt-image-2.5-sunburst',
         'gpt-image-2.6-flare',
         'gpt-image-2.6-sunburst',
-        'gemini-3-pro-image',
-        'gemini-3.1-flash-image',
-        'gemini-nano-banana-2.1',
       ]),
     );
     for (const retiredImageId of [
@@ -77,9 +74,16 @@ describe('wordless baseUrl protocol adaptation', () => {
       'gpt-5.4-image-2',
       'dall-e-3',
       'gemini-2.5-flash-image',
+      'gemini-3-pro-image',
+      'gemini-3-pro-image-preview',
+      'gemini-3.1-flash-image',
+      'gemini-3.1-flash-image-preview',
+      'gemini-3.1-flash-lite-image',
+      'gemini-nano-banana-2.1',
     ]) {
       expect(imageIds).not.toContain(retiredImageId);
     }
+    expect(imageIds.some((id) => id.startsWith('gemini-'))).toBe(false);
     expect(
       provider.models.find((model) => model.id === 'gpt-image-2.6-flare')?.imageParameters?.parameters
         .output_format?.values,
@@ -120,6 +124,17 @@ describe('wordless baseUrl protocol adaptation', () => {
       'mimo-v2.6-flash',
       'deepseek-chat',
       'deepseek-flash',
+      'deepseek-v4-pro-0813',
+      'deepseek-reasoner',
+      'kimi-k2.6',
+      'kimi-k2.7-code',
+      'qwen4-max',
+      'qwen3.8-max',
+      'qwen3.8-flash',
+      'qwen3.7-max',
+      'qwen3.6-plus',
+      'glm-5.2',
+      'gpt-6-luna',
       'gpt-5.5',
       'gpt-5.5-pro',
       'gpt-5.4',
@@ -138,6 +153,14 @@ describe('wordless baseUrl protocol adaptation', () => {
     ]) {
       expect(chatIds).not.toContain(retiredChatId);
     }
+    expect(chatIds.some((id) => id.toLowerCase().includes('qwen'))).toBe(false);
+
+    const classifierIds = provider.models
+      .filter((model) => model.type === 'classifier')
+      .map((model) => model.id);
+    expect(classifierIds).toEqual(
+      expect.arrayContaining(['gpt-6-luna', 'jev-latest', 'typesafe/jev-1.14']),
+    );
   });
 });
 

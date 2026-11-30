@@ -12,6 +12,8 @@ import { BuddyCompanion } from '@/widgets/buddy-companion/BuddyCompanion';
 import { ChatSearchModal } from '@/features/chat/ui/ChatSearchModal';
 import { NewChatConfirmModal } from '@/features/chat/ui/NewChatConfirmModal';
 import { OfficePreviewModal } from '@/features/doc-preview/ui/OfficePreviewModal';
+import { useAppUpdatesSync } from '@/features/updates/model/useAppUpdates';
+import { AppUpdateModal } from '@/features/updates/ui/AppUpdateModal';
 
 const DARK_MEDIA_QUERY = '(prefers-color-scheme: dark)';
 
@@ -34,6 +36,7 @@ export function AppShell() {
   if (isChat && outlet) cachedChatOutlet.current = outlet;
   useCompanySync();
   useBillingSync();
+  useAppUpdatesSync();
   const background = useUiPrefs((state) => state.background);
   const themeMode = useUiPrefs((state) => state.themeMode);
   const locale = useUiPrefs((state) => state.locale);
@@ -66,7 +69,9 @@ export function AppShell() {
       alwaysOnTop: buddyCompanion.alwaysOnTop,
       size: buddyCompanion.size,
       dock: buddyCompanion.dock,
+      ...(buddyCompanion.peekSide ? { peekSide: buddyCompanion.peekSide } : {}),
       bubbles: buddyCompanion.bubbles,
+      anchorPosition: buddyCompanion.position,
       screenPosition: buddyCompanion.screenPosition,
       hidden: isChat && welcomeVisible,
       isOnChatPage: isChat,
@@ -121,7 +126,8 @@ export function AppShell() {
   useEffect(() => {
     const onAction = window.opc?.notifications?.onAction;
     if (!onAction) return undefined;
-    return onAction(() => {
+    return onAction((event) => {
+      if (event.target.kind === 'update') return;
       if (!isChatRef.current) {
         navigate('/chat');
       }
@@ -189,6 +195,7 @@ export function AppShell() {
       </div>
       {searchOpen ? <ChatSearchModal onClose={() => setSearchOpen(false)} /> : null}
       {newChatOpen ? <NewChatConfirmModal onClose={() => setNewChatOpen(false)} /> : null}
+      <AppUpdateModal />
       <OfficePreviewModal />
     </div>
   );

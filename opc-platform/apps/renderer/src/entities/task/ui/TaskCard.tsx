@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
+import { ChevronDown } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { WorkTask as WorkTaskModel } from '@opc/shared/domain';
 import type { TaskStatus, WorkTask } from '../model/types';
 import { getWorkTransport } from '@/shared/api/workTransport';
 import { useMoney } from '@/entities/billing/model/useBilling';
+import { cn } from '@/shared/lib/cn';
 import { openDocPreview } from '@/shared/model/docPreviewStore';
 
 const STATUS_STYLE: Record<TaskStatus, string> = {
@@ -25,6 +27,7 @@ export function TaskCard({ task }: { task: WorkTask }) {
   const { t } = useTranslation();
   const money = useMoney();
   const [decided, setDecided] = useState<WorkTaskModel | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const current = decided ?? task;
   const decide = async (decision: 'approve' | 'reject') => {
     const updated = await window.opc!.work.userDecision(task.id, decision);
@@ -32,6 +35,13 @@ export function TaskCard({ task }: { task: WorkTask }) {
   };
   const evidence = task.acceptance?.evidence;
   const recentSteps = task.steps.slice(-4);
+  const hasProcessDetails =
+    recentSteps.length > 0 ||
+    Boolean(current.acceptance && evidence) ||
+    task.tokensUsed > 0 ||
+    task.attempts > 1 ||
+    task.estTokens > 0 ||
+    task.costUsd > 0;
 
   return (
     <article
@@ -39,39 +49,27 @@ export function TaskCard({ task }: { task: WorkTask }) {
       aria-label={t('task.card')}
     >
       <header className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="mb-1 flex items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
             <span
-              className={`rounded px-1.5 py-0.5 text-2xs font-medium ${STATUS_STYLE[task.status]}`}
+              className={`shrink-0 rounded px-1.5 py-0.5 text-2xs font-medium ${STATUS_STYLE[current.status]}`}
             >
-              {t(`task.status.${task.status}`)}
+              {t(`task.status.${current.status}`)}
             </span>
             <span className="truncate text-xs font-semibold text-ink">{task.title}</span>
           </div>
-          <p className="text-2xs text-ink-tertiary">
-            {t('task.assignee')}：{task.assigneeName} · {t('task.estTokens', { tokens: task.estTokens })}
-            {task.attempts > 1 ? ` · ${t('task.attempts', { count: task.attempts })}` : ''}
-            {task.tokensUsed > 0 ? ` · ${t('task.tokensUsed', { tokens: task.tokensUsed.toLocaleString() })}` : ''}
-            {task.costUsd > 0 ? ` · ${money(task.costUsd, { digits: 4 })}` : ''}
-          </p>
+          {task.assigneeName ? (
+            <p className="mt-1 text-2xs text-ink-tertiary">
+              {t('task.assignee')}：{task.assigneeName}
+            </p>
+          ) : null}
         </div>
       </header>
 
-      <p className="mt-2 rounded bg-surface-muted px-2 py-1.5 text-2xs leading-relaxed text-ink-secondary">
+      <p className="mt-2 rounded bg-surface-muted px-2.5 py-1.5 text-2xs leading-relaxed text-ink-secondary">
         <span className="text-ink-tertiary">{t('task.deliverable')}：</span>
         {task.deliverableSpec}
       </p>
-
-      {recentSteps.length > 0 ? (
-        <ol className="mt-2 space-y-1">
-          {recentSteps.map((step, index) => (
-            <li key={`${step.at}-${index}`} className="flex gap-2 text-2xs text-ink-secondary">
-              <span aria-hidden className="mt-1 size-1 shrink-0 rounded-full bg-accent/60" />
-              <span className="min-w-0 break-words">{step.text}</span>
-            </li>
-          ))}
-        </ol>
-      ) : null}
 
       {task.artifacts.length > 0 ? (
         <ArtifactGrid taskId={task.id} artifacts={task.artifacts} />
@@ -101,22 +99,69 @@ export function TaskCard({ task }: { task: WorkTask }) {
         </div>
       ) : null}
 
-      {current.acceptance && evidence ? (
-        <div className="mt-2 border-t border-line pt-2">
-          <div className="mb-1 flex items-center justify-between text-2xs">
-            <span className="font-semibold text-ink-secondary">{t('task.evidence')}</span>
-            <span className="text-ink-tertiary">
-              {t('task.exitCode', { code: evidence.exitCode ?? 'null' })} · {evidence.durationMs}ms
-            </span>
-          </div>
-          <pre className="max-h-28 overflow-auto rounded bg-surface-muted p-2 font-mono text-3xs leading-relaxed whitespace-pre-wrap text-ink-secondary select-text">
-            {`$ ${evidence.command.join(' ')}\n${evidence.stdoutTail}${evidence.stderrTail ? `\n${evidence.stderrTail}` : ''}`}
-          </pre>
-        </div>
-      ) : null}
-
       {task.error ? (
         <p className="mt-2 rounded bg-danger/10 px-2 py-1 text-2xs text-danger">{task.error}</p>
+      ) : null}
+
+      {hasProcessDetails ? (
+        <div className="mt-2 border-t border-line/60 pt-2">
+          <button
+            type="button"
+            aria-expanded={detailsOpen}
+            onClick={() => setDetailsOpen((open) => !open)}
+            className="inline-flex items-center gap-1 text-2xs text-ink-tertiary transition-colors hover:text-ink"
+          >
+            <span>{detailsOpen ? t('task.hideProcess') : t('task.showProcess')}</span>
+            <ChevronDown
+              className={cn('size-3 transition-transform duration-150', detailsOpen && 'rotate-180')}
+              aria-hidden
+            />
+          </button>
+
+          {detailsOpen ? (
+            <div className="mt-2 space-y-2 rounded-lg border border-line/70 bg-surface-muted/45 p-2.5">
+              {task.estTokens > 0 || task.attempts > 1 || task.tokensUsed > 0 || task.costUsd > 0 ? (
+                <p className="text-2xs text-ink-tertiary">
+                  {[
+                    task.estTokens > 0 ? t('task.estTokens', { tokens: task.estTokens }) : null,
+                    task.attempts > 1 ? t('task.attempts', { count: task.attempts }) : null,
+                    task.tokensUsed > 0
+                      ? t('task.tokensUsed', { tokens: task.tokensUsed.toLocaleString() })
+                      : null,
+                    task.costUsd > 0 ? money(task.costUsd, { digits: 4 }) : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+              ) : null}
+
+              {recentSteps.length > 0 ? (
+                <ol className="space-y-1">
+                  {recentSteps.map((step, index) => (
+                    <li key={`${step.at}-${index}`} className="flex gap-2 text-2xs text-ink-secondary">
+                      <span aria-hidden className="mt-1 size-1 shrink-0 rounded-full bg-accent/60" />
+                      <span className="min-w-0 break-words">{step.text}</span>
+                    </li>
+                  ))}
+                </ol>
+              ) : null}
+
+              {current.acceptance && evidence ? (
+                <div className="border-t border-line pt-2">
+                  <div className="mb-1 flex items-center justify-between text-2xs">
+                    <span className="font-semibold text-ink-secondary">{t('task.evidence')}</span>
+                    <span className="text-ink-tertiary">
+                      {t('task.exitCode', { code: evidence.exitCode ?? 'null' })} · {evidence.durationMs}ms
+                    </span>
+                  </div>
+                  <pre className="max-h-28 overflow-auto rounded bg-surface-muted p-2 font-mono text-3xs leading-relaxed whitespace-pre-wrap text-ink-secondary select-text">
+                    {`$ ${evidence.command.join(' ')}\n${evidence.stdoutTail}${evidence.stderrTail ? `\n${evidence.stderrTail}` : ''}`}
+                  </pre>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
       ) : null}
     </article>
   );
@@ -341,7 +386,7 @@ function SubtaskTree({ parentId, count }: { parentId: string; count: number }) {
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-2xs text-ink">{child.title}</span>
                 <span className="block truncate text-3xs text-ink-quaternary">
-                  {child.assigneeName} · depth {child.depth}
+                  {child.assigneeName}
                 </span>
               </span>
               <span

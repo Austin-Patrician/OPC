@@ -768,6 +768,174 @@ export interface CompactionSettings {
   keepRecentTokens: number;
   /** Start a background compaction this far below the blocking threshold; 0 disables. */
   backgroundTokens: number;
+  /** Extra safety margin (%) reserved on >128K models for Worker runs; 0 disables. */
+  safetyMarginPercent: number;
+}
+
+export const DEFAULT_MODEL_CONTEXT_WINDOW = 128_000;
+export const WORKER_SAFETY_MARGIN_MIN_WINDOW = 128_000;
+export const ROUTER_EFFECTIVE_WINDOW_CAP = 272_000;
+export const COMPACTION_MIN_ACTIVE_HEADROOM = 8_192;
+
+export const DEFAULT_COMPACTION_SETTINGS: CompactionSettings = {
+  enabled: true,
+  reserveTokens: 16_384,
+  keepRecentTokens: 20_000,
+  backgroundTokens: 32_768,
+  safetyMarginPercent: 15,
+};
+
+export interface ResolvedCompactionThresholds {
+  /** Real model context window after fallback for missing/zero metadata. */
+  realWindow: number;
+  /** Window ceiling actually used for scheduling (Worker = realWindow; Router = min(realWindow, 272K)). */
+  effectiveWindow: number;
+  /** Extra safety margin tokens reserved above `reserveTokens` (Worker >128K models only). */
+  safetyMarginTokens: number;
+  /** Effective `reserveTokens` relative to `realWindow` (passed to pi-durable `modelOverrides`). */
+  effectiveReserveTokens: number;
+  /** Context size where generation blocks to compact (`effectiveWindow - userReserve - safetyMargin`). */
+  blockingTokens: number;
+  /** Context size where background/soft compaction starts; `undefined` when disabled or `backgroundTokens === 0`. */
+  backgroundTokensTrigger: number | undefined;
+  /** Override for pi-durable `backgroundTokens` only when clamped below absurdly large user values. */
+  effectiveBackgroundTokensOverride: number | undefined;
+  /** Whether the model's stored contextWindow metadata fell back to 128K default. */
+  usedDefaultWindow: boolean;
+}
+
+/** Normalizes partial or legacy stored compaction objects against defaults. */
+export function normalizeCompactionSettings(
+  settings?: Partial<CompactionSettings> | null,
+): CompactionSettings {
+  const clampInt = (val: unknown, fallback: number, min: number, max: number): number => {
+    if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
+    return Math.min(max, Math.max(min, Math.round(val)));
+  };
+  return {
+    enabled: settings?.enabled ?? DEFAULT_COMPACTION_SETTINGS.enabled,
+    reserveTokens: clampInt(
+      settings?.reserveTokens,
+      DEFAULT_COMPACTION_SETTINGS.reserveTokens,
+      1024,
+      1_000_000,
+    ),
+    keepRecentTokens: clampInt(
+      settings?.keepRecentTokens,
+      DEFAULT_COMPACTION_SETTINGS.keepRecentTokens,
+      0,
+      1_000_000,
+    ),
+    backgroundTokens: clampInt(
+      settings?.backgroundTokens,
+      DEFAULT_COMPACTION_SETTINGS.backgroundTokens,
+      0,
+      1_000_000,
+    ),
+    safetyMarginPercent: clampInt(
+      settings?.safetyMarginPercent,
+      DEFAULT_COMPACTION_SETTINGS.safetyMarginPercent,
+      0,
+      40,
+    ),
+  };
+}
+
+/** Resolves a model's context window, falling back to 128K when absent or `<= 0`. */
+export function effectiveContextWindow(contextWindow?: number): number {
+  if (typeof contextWindow === 'number' && Number.isFinite(contextWindow) && contextWindow > 0) {
+    return Math.round(contextWindow);
+  }
+  return DEFAULT_MODEL_CONTEXT_WINDOW;
+}
+
+function resolveCompactionThresholdsCore(
+  settings: Partial<CompactionSettings> | CompactionSettings,
+  rawContextWindow: number | undefined,
+  options: { effectiveWindowCap?: number; applySafetyMargin: boolean },
+): ResolvedCompactionThresholds {
+  const normalized = normalizeCompactionSettings(settings);
+  const usedDefaultWindow = !(
+    typeof rawContextWindow === 'number' &&
+    Number.isFinite(rawContextWindow) &&
+    rawContextWindow > 0
+  );
+  const realWindow = effectiveContextWindow(rawContextWindow);
+  const effectiveWindow =
+    options.effectiveWindowCap && options.effectiveWindowCap > 0
+      ? Math.min(realWindow, options.effectiveWindowCap)
+      : realWindow;
+
+  const safetyMarginTokens =
+    options.applySafetyMargin &&
+    realWindow > WORKER_SAFETY_MARGIN_MIN_WINDOW &&
+    normalized.safetyMarginPercent > 0
+      ? Math.round(realWindow * (normalized.safetyMarginPercent / 100))
+      : 0;
+
+  const minActiveBudget = Math.min(COMPACTION_MIN_ACTIVE_HEADROOM, Math.floor(effectiveWindow / 2));
+  const maxReserveInsideEffective = Math.max(0, effectiveWindow - minActiveBudget);
+  const clampedEffectiveReserve = Math.min(
+    maxReserveInsideEffective,
+    normalized.reserveTokens + safetyMarginTokens,
+  );
+  const blockingTokens = effectiveWindow - clampedEffectiveReserve;
+  const effectiveReserveTokens = realWindow - blockingTokens;
+
+  if (!normalized.enabled || normalized.backgroundTokens <= 0) {
+    return {
+      realWindow,
+      effectiveWindow,
+      safetyMarginTokens,
+      effectiveReserveTokens,
+      blockingTokens,
+      backgroundTokensTrigger: undefined,
+      effectiveBackgroundTokensOverride: undefined,
+      usedDefaultWindow,
+    };
+  }
+
+  const rawBackgroundTrigger = blockingTokens - normalized.backgroundTokens;
+  const minBackgroundTrigger = Math.min(
+    Math.max(minActiveBudget, normalized.keepRecentTokens),
+    Math.max(minActiveBudget, blockingTokens - 1024),
+  );
+  const backgroundTokensTrigger = Math.max(minBackgroundTrigger, rawBackgroundTrigger);
+  const adjustedBackgroundHeadroom = blockingTokens - backgroundTokensTrigger;
+  const effectiveBackgroundTokensOverride =
+    adjustedBackgroundHeadroom !== normalized.backgroundTokens
+      ? Math.max(1024, adjustedBackgroundHeadroom)
+      : undefined;
+
+  return {
+    realWindow,
+    effectiveWindow,
+    safetyMarginTokens,
+    effectiveReserveTokens,
+    blockingTokens,
+    backgroundTokensTrigger,
+    effectiveBackgroundTokensOverride,
+    usedDefaultWindow,
+  };
+}
+
+/** Resolves Worker compaction thresholds from real contextWindow + extra safety margin + UI settings. */
+export function resolveWorkerCompactionThresholds(
+  settings: Partial<CompactionSettings> | CompactionSettings,
+  contextWindow?: number,
+): ResolvedCompactionThresholds {
+  return resolveCompactionThresholdsCore(settings, contextWindow, { applySafetyMargin: true });
+}
+
+/** Resolves Router compaction thresholds with effective ceiling capped at 272K. */
+export function resolveRouterCompactionThresholds(
+  settings: Partial<CompactionSettings> | CompactionSettings,
+  contextWindow?: number,
+): ResolvedCompactionThresholds {
+  return resolveCompactionThresholdsCore(settings, contextWindow, {
+    effectiveWindowCap: ROUTER_EFFECTIVE_WINDOW_CAP,
+    applySafetyMargin: false,
+  });
 }
 
 /**
@@ -805,6 +973,7 @@ export interface ProviderConfig {
 export const WORDLESS_PROVIDER_ID = 'wordless';
 export const WORDLESS_PROVIDER_NAME = 'Wordless';
 export const WORDLESS_BASE_URL = 'https://newapi.20250230.xyz/v1';
+export const WORDLESS_SITE_URL = 'https://newapi.20250230.xyz';
 
 /**
  * Which default slot a model can be written to.
@@ -1708,7 +1877,7 @@ export interface WallpaperPowerState {
 /** ── Native Desktop Notifications ───────────────────────────────────────── */
 
 export type NotificationWhen = 'background' | 'always';
-export type NotificationCategory = 'approval' | 'question' | 'reply' | 'error';
+export type NotificationCategory = 'approval' | 'question' | 'reply' | 'error' | 'update';
 export type NotificationLocale = 'zh-CN' | 'en-US';
 export type NotificationRouteScope = 'chat' | 'other';
 
@@ -1751,11 +1920,14 @@ export interface NotificationContextUpdate {
   locale?: NotificationLocale;
 }
 
+export type UpdateNotificationAction = 'open' | 'download' | 'skip' | 'later';
+
 export interface NotificationActionEvent {
   category: NotificationCategory;
   target:
     | { kind: 'chat'; conversationId?: string }
-    | { kind: 'observatory'; threadId: string; taskId?: string };
+    | { kind: 'observatory'; threadId: string; taskId?: string }
+    | { kind: 'update'; action?: UpdateNotificationAction; version?: string };
 }
 
 /** ── External Messaging Channels (Plugin Architecture) ───────────────────── */
@@ -2038,6 +2210,63 @@ export interface GitHubRepoListResult {
   hasMore?: boolean;
   error?: string;
 }
+
+/** ── App Updates & Release Feed ─────────────────────────────────────────── */
+
+export type AppUpdateState =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'up-to-date'
+  | 'downloading'
+  | 'ready'
+  | 'error';
+
+export type AppUpdateInstallMode = 'installer' | 'manual-dmg' | 'release-page';
+
+export interface AppUpdatePreferences {
+  autoCheck: boolean;
+  skippedVersion: string | null;
+  remindAfter: number | null;
+}
+
+export interface AppUpdatePreferencesPatch {
+  autoCheck?: boolean;
+  skippedVersion?: string | null;
+  remindAfter?: number | null;
+}
+
+export interface AppUpdateRelease {
+  version: string;
+  title: string;
+  notes: string;
+  publishedAt: string;
+  htmlUrl: string;
+  prerelease: boolean;
+}
+
+export interface AppUpdateSnapshot {
+  state: AppUpdateState;
+  currentVersion: string;
+  installMode: AppUpdateInstallMode;
+  autoCheck: boolean;
+  availableVersion?: string;
+  releaseTitle?: string;
+  releaseNotes?: string;
+  publishedAt?: string;
+  htmlUrl?: string;
+  assetName?: string;
+  assetSize?: number;
+  progress?: number;
+  downloadedPath?: string;
+  checkedAt?: number;
+  skippedVersion: string | null;
+  remindAfter: number | null;
+  /** Whether the in-app update dialog should surface for the user right now. */
+  promptVisible: boolean;
+  error?: string;
+}
+
 
 
 

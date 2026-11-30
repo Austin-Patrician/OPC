@@ -243,5 +243,42 @@ describe('sanitizePreviewText & formatNotificationCopy', () => {
 
     const testCopy = formatTestNotificationCopy('en-US', 'Buddy');
     expect(testCopy.title).toContain('Test notification');
+
+    const zhUpdate = formatNotificationCopy({
+      category: 'update',
+      locale: 'zh-CN',
+      assistantName: 'Buddy',
+      showPreview: true,
+      title: 'v0.2.0',
+      body: '## 新特性\n支持自动更新提醒',
+    });
+    expect(zhUpdate.title).toBe('Buddy · 发现新版本 (v0.2.0)');
+    expect(zhUpdate.body).toContain('支持自动更新提醒');
+  });
+
+  it('delivers update notifications once per key unless global notifications are disabled', () => {
+    expect(
+      shouldDeliverNotification({
+        settings: makeSettings({ when: 'background' }),
+        category: 'update',
+        window: makeWindow({ windowFocused: true, route: 'chat' }),
+        dedupeKey: 'update:0.2.0',
+        now: 100_000,
+        recentDedupeAt: new Map(),
+        lastSentByCategory: new Map(),
+      }),
+    ).toEqual({ deliver: true });
+
+    expect(
+      shouldDeliverNotification({
+        settings: makeSettings({ enabled: false }),
+        category: 'update',
+        window: makeWindow(),
+        dedupeKey: 'update:0.2.0',
+        now: 100_000,
+        recentDedupeAt: new Map(),
+        lastSentByCategory: new Map(),
+      }),
+    ).toEqual({ deliver: false, reason: 'disabled' });
   });
 });

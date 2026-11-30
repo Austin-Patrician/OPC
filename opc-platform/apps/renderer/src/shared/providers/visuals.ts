@@ -13,6 +13,8 @@ export interface ProviderVisual {
   color: string;
   /** Fallback initials (1–2 chars) when no icon matches. */
   initials: string;
+  /** Self-contained badge icon fills the avatar frame without an extra white card or inset padding. */
+  fullBleed?: boolean;
 }
 
 /**
@@ -23,7 +25,7 @@ export interface ProviderVisual {
  * show up" rather than as an error.
  */
 export const PROVIDER_VISUALS: Record<string, ProviderVisual> = {
-  wordless: { color: '#18181B', initials: 'WL' },
+  wordless: { icon: 'wordless-brand.svg', color: '#18181B', initials: 'WL', fullBleed: true },
   openai: { icon: 'openai.svg', color: '#10A37F', initials: 'AI' },
   anthropic: { icon: 'anthropic.svg', color: '#D97757', initials: 'AN' },
   google: { icon: 'gemini-color.svg', color: '#4285F4', initials: 'G' },
@@ -127,12 +129,89 @@ const VENDOR_PROVIDERS: Record<string, string> = {
   recraft: 'recraft',
   sourceful: 'sourceful',
   tencent: 'hunyuan',
+  typesafe: 'typesafe',
+  'x-ai': 'xai',
   xai: 'xai',
+};
+
+const MODEL_VENDOR_PREFIXES: readonly [prefix: string, providerId: string][] = [
+  ['gpt-', 'openai'],
+  ['dall-e', 'openai'],
+  ['chatgpt-image', 'openai'],
+  ['gemini-', 'google'],
+  ['imagen-', 'google'],
+  ['nano-banana', 'google'],
+  ['jev-', 'typesafe'],
+  ['typesafe', 'typesafe'],
+  ['claude-', 'anthropic'],
+  ['deepseek-', 'deepseek'],
+  ['qwen', 'qwen'],
+  ['wanx', 'qwen'],
+  ['wan-', 'qwen'],
+  ['wan2', 'qwen'],
+  ['jimeng', 'jimeng'],
+  ['doubao-seedream', 'bytedance'],
+  ['seedream', 'bytedance'],
+  ['doubao-', 'volcengine'],
+  ['grok-', 'xai'],
+  ['kling-', 'kling'],
+  ['hunyuan-', 'hunyuan'],
+  ['hy-image', 'hunyuan'],
+  ['hy-world', 'hunyuan'],
+  ['kimi-', 'kimi'],
+  ['moonshot-', 'moonshotai'],
+  ['glm-', 'zai'],
+  ['minimax-', 'minimax'],
+  ['mimo-', 'xiaomi'],
+  ['mistral-', 'mistral'],
+  ['pixtral-', 'mistral'],
+  ['codestral-', 'mistral'],
+  ['muse-', 'meta'],
+  ['llama-3', 'meta'],
+  ['llama-4', 'meta'],
+  ['bge-', 'baai'],
+  ['flux', 'black-forest-labs'],
+  ['recraft', 'recraft'],
+  ['riverflow', 'sourceful'],
+];
+
+const isKnownVendor = (candidate: string): boolean => {
+  const key = normalize(candidate);
+  return Boolean(VENDOR_PROVIDERS[key] || PROVIDER_VISUALS[key] || ALIASES[key]);
+};
+
+const inferVendorFromModelName = (name: string): string | undefined => {
+  const normalized = normalize(name);
+  if (normalized === 'jev') return 'typesafe';
+  return MODEL_VENDOR_PREFIXES.find(([prefix]) => normalized.startsWith(prefix))?.[1];
 };
 
 /** Resolves a human vendor name (`ByteDance Seed`) to a provider id. */
 export function vendorProviderId(vendor: string): string {
   return VENDOR_PROVIDERS[normalize(vendor)] ?? normalize(vendor);
+}
+
+/**
+ * Resolves the underlying model vendor id for a model row (falling back to the
+ * hosting provider id only when the model id carries no recognizable brand).
+ */
+export function modelVendorProviderId(modelId: string, fallbackProviderId: string): string {
+  const trimmed = modelId.trim();
+  if (!trimmed) return vendorProviderId(fallbackProviderId);
+
+  if (trimmed.includes('/')) {
+    const segments = trimmed.split('/').map((part) => part.trim()).filter(Boolean);
+    const first = segments[0] ?? '';
+    // Cloudflare Workers AI ids use `@cf/<vendor>/<model>`.
+    const vendorCandidate = first.startsWith('@') && segments.length >= 2 ? (segments[1] ?? first) : first;
+    if (isKnownVendor(vendorCandidate)) return vendorProviderId(vendorCandidate);
+    const tail = segments[segments.length - 1] ?? '';
+    const inferredFromTail = inferVendorFromModelName(tail);
+    if (inferredFromTail) return inferredFromTail;
+    return vendorProviderId(vendorCandidate || fallbackProviderId);
+  }
+
+  return inferVendorFromModelName(trimmed) ?? vendorProviderId(fallbackProviderId);
 }
 
 /** Resolves a provider id to visuals, tolerating `-color` suffixes and aliases. */

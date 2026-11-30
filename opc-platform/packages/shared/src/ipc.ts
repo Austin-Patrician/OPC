@@ -60,6 +60,8 @@ import type {
   NotificationContextUpdate,
   NotificationSettingsPatch,
   NotificationStatus,
+  AppUpdateRelease,
+  AppUpdateSnapshot,
   ChannelConnectionTestResult,
   ChannelTestDraft,
   ChannelView,
@@ -372,6 +374,20 @@ export const IPC = {
     setContext: "notifications:setContext",
     actionEvent: "notifications:action",
   },
+  updates: {
+    getSnapshot: "updates:getSnapshot",
+    check: "updates:check",
+    download: "updates:download",
+    install: "updates:install",
+    skipVersion: "updates:skipVersion",
+    remindLater: "updates:remindLater",
+    dismissPrompt: "updates:dismissPrompt",
+    openPrompt: "updates:openPrompt",
+    setAutoCheck: "updates:setAutoCheck",
+    listReleases: "updates:listReleases",
+    openReleasePage: "updates:openReleasePage",
+    changedEvent: "updates:changed",
+  },
   buddy: {
     getState: "buddy:getState",
     syncState: "buddy:syncState",
@@ -459,6 +475,9 @@ export interface AppInfo {
   name: string;
   version: string;
   platform: DesktopPlatform;
+  arch?: string;
+  packaged?: boolean;
+  repositoryUrl?: string;
   versions: {
     electron: string;
     chrome: string;
@@ -1397,6 +1416,21 @@ export interface NotificationsBridge {
   onAction(listener: (event: NotificationActionEvent) => void): () => void;
 }
 
+export interface UpdatesBridge {
+  getSnapshot(): Promise<AppUpdateSnapshot>;
+  check(options?: { manual?: boolean }): Promise<AppUpdateSnapshot>;
+  download(): Promise<AppUpdateSnapshot>;
+  install(): Promise<{ ok: boolean; error?: string }>;
+  skipVersion(version?: string): Promise<AppUpdateSnapshot>;
+  remindLater(hours?: number): Promise<AppUpdateSnapshot>;
+  dismissPrompt(): Promise<AppUpdateSnapshot>;
+  openPrompt(): Promise<AppUpdateSnapshot>;
+  setAutoCheck(enabled: boolean): Promise<AppUpdateSnapshot>;
+  listReleases(refresh?: boolean): Promise<AppUpdateRelease[]>;
+  openReleasePage(version?: string): Promise<{ ok: boolean; error?: string }>;
+  onChanged(listener: (snapshot: AppUpdateSnapshot) => void): () => void;
+}
+
 export interface LocalPathActionResult {
   ok: boolean;
   blockedExecutable?: boolean;
@@ -1451,6 +1485,7 @@ export interface OpcBridge {
   observatory: ObservatoryBridge;
   wallpaper: WallpaperBridge;
   notifications: NotificationsBridge;
+  updates: UpdatesBridge;
   diagnostics: {
     report(): Promise<DiagnosticsReport>;
   };
@@ -1458,6 +1493,12 @@ export interface OpcBridge {
 
 export type BuddyOverlaySize = "sm" | "md" | "lg";
 export type BuddyOverlayDock = "floating" | "peek";
+export type BuddyPeekSide = "left" | "right";
+
+export interface BuddyAnchorPosition {
+  right: number;
+  bottom: number;
+}
 
 export interface BuddyScreenPosition {
   x: number;
@@ -1468,9 +1509,11 @@ export type BuddyOverlayPrefsPatch = Partial<{
   enabled: boolean;
   size: BuddyOverlaySize;
   dock: BuddyOverlayDock;
+  peekSide: BuddyPeekSide;
   bubbles: boolean;
   desktopFloat: boolean;
   alwaysOnTop: boolean;
+  position: BuddyAnchorPosition | null;
   screenPosition: BuddyScreenPosition | null;
 }>;
 
@@ -1487,7 +1530,9 @@ export interface BuddyOverlayState {
   alwaysOnTop: boolean;
   size: BuddyOverlaySize;
   dock: BuddyOverlayDock;
+  peekSide?: BuddyPeekSide;
   bubbles: boolean;
+  anchorPosition?: BuddyAnchorPosition | null;
   screenPosition: BuddyScreenPosition | null;
   hidden: boolean;
   isOnChatPage: boolean;

@@ -377,18 +377,19 @@ export class WorkService {
 
     // The real loop: HarnessBrain drives pi's generation/tool tasks. Without a
     // configured model we fall back to the deterministic brain so the app still works.
-    this.modelBrain = deps.modelConfig
+    const modelConfig = deps.modelConfig;
+    this.modelBrain = modelConfig
       ? new HarnessBrain({
           harnessFor: (identity) => this.harnessFor(identity),
           context: () => getBackgroundContext(),
           model: (identity) =>
             resolveWorkerModelRef({
               worker: this.threads.getWorker(identity.runtimeKey),
-              modelConfig: deps.modelConfig,
+              modelConfig,
             }),
-          thinking: () => deps.modelConfig?.getThinking() ?? 'medium',
+          thinking: () => modelConfig.getThinking(),
           price: (ref) => {
-            const provider = deps.modelConfig?.listProviders().find((entry) => entry.id === ref.providerId);
+            const provider = modelConfig.listProviders().find((entry) => entry.id === ref.providerId);
             const model = provider?.models.find((entry) => entry.id === ref.modelId);
             return {
               inputUsdPerM: model?.inputUsdPerM ?? 0,
@@ -474,6 +475,12 @@ export class WorkService {
             } catch (error) {
               console.warn('[work] 持久化任务检查点失败', error);
             }
+          },
+          compaction: () => modelConfig.getCompaction(),
+          contextWindow: (_identity, ref) => {
+            if (!ref) return undefined;
+            const provider = modelConfig.listProviders().find((entry) => entry.id === ref.providerId);
+            return provider?.models.find((entry) => entry.id === ref.modelId)?.contextWindow;
           },
           // 动作级审批（M3）：MCP 的 hook 按扩展装，桥按任务挂。
           registerApproval: (conversationId, taskId, scopeKey) =>
@@ -3419,6 +3426,9 @@ export class WorkService {
    * worker id, which is why old data keeps its existing `agents/<employee>.sqlite`.
    */
   private async harnessFor(identity: RuntimeIdentity): Promise<EmployeeHarness> {
+    if (this.deps.modelConfig) {
+      await this.deps.modelConfig.ensureLiveModels();
+    }
     const cacheKey = identity.runtimeKey;
     const cached = this.harnesses.get(cacheKey);
     if (cached) return cached;
@@ -3433,7 +3443,7 @@ export class WorkService {
     const registry = await this.buildRegistry(subject);
 
     const models = this.deps.modelConfig
-      ? await this.deps.modelConfig.runtime.createModels()
+      ? () => this.deps.modelConfig!.getLiveModelsSync()
       : (await import('@earendil-works/pi-ai/models')).createModels();
 
     const harness = await Harness.open(
@@ -3442,7 +3452,7 @@ export class WorkService {
         models,
         registry,
         // Compaction thresholds come from Settings → 工作区与压缩, augmented with per-model
-        // overrides for large-context (e.g. 1M) models so background compaction runs near 90K tokens.
+        // safety margin overrides for >128K windows so large models reserve safe headroom.
         settings: () =>
           this.deps.modelConfig
             ? {

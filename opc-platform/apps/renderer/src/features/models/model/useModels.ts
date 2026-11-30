@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
-import type {
-  CompactionSettings,
-  ModelDefaults,
-  ModelOption,
-  ModelRef,
-  ModelRole,
-  ProviderConfig,
-  ProviderDraft,
-  ProviderTestResult,
+import {
+  DEFAULT_COMPACTION_SETTINGS,
+  type CompactionSettings,
+  type ModelDefaults,
+  type ModelOption,
+  type ModelRef,
+  type ModelRole,
+  type ProviderConfig,
+  type ProviderDraft,
+  type ProviderTestResult,
 } from '@opc/shared/domain';
 
 interface ModelsState {
@@ -30,7 +31,7 @@ export function useModels() {
   const [state, setState] = useState<ModelsState>({
     providers: [],
     defaults: { llm: null, router: null, image: null, video: null, asr: null, tts: null, decision: null },
-    compaction: { enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000, backgroundTokens: 32_768 },
+    compaction: { ...DEFAULT_COMPACTION_SETTINGS },
     thinking: 'medium',
     routerThinking: 'medium',
     loading: true,

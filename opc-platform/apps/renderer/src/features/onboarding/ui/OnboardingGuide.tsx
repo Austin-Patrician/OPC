@@ -244,7 +244,7 @@ function OnboardingDialog() {
                 </div>
               </div>
 
-              <footer className="grid h-[4.25rem] shrink-0 grid-cols-3 items-center border-t border-line bg-surface/80 px-8 sm:px-11">
+              <footer className="grid h-[4.25rem] shrink-0 grid-cols-3 items-center border-t border-line bg-surface px-8 sm:px-11">
                 <div className="flex items-center">
                   <button
                     type="button"

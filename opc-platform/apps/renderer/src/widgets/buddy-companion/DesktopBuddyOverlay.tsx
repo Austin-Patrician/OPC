@@ -5,7 +5,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { AppWindow, ChevronRight, Maximize2, Minimize2, RotateCcw } from 'lucide-react';
+import { AppWindow, ChevronLeft, ChevronRight, Maximize2, Minimize2, RotateCcw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { AssistantActivityPhase, BuddyOverlayState } from '@opc/shared/ipc';
 import i18n from '@/shared/i18n';
@@ -66,6 +66,9 @@ export function DesktopBuddyOverlay() {
   const phase: AssistantActivityPhase = state?.activity?.phase ?? 'idle';
   const runningWorkerCount = Object.keys(runningWorkers).length;
   const isPeek = state?.dock === 'peek';
+  const peekSide = state?.peekSide ?? 'right';
+  const isPeekLeft = isPeek && peekSide === 'left';
+  const hasCustomPosition = Boolean(state?.screenPosition || state?.anchorPosition);
   const controlsVisible = controlsOpen && !isPeek && !dragging;
   const busyNowRef = useRef(false);
   busyNowRef.current = flustered || runningWorkerCount > 0 || BUSY_PHASES.has(phase);
@@ -512,7 +515,7 @@ export function DesktopBuddyOverlay() {
     <div
       className={[
         'buddy-companion pointer-events-none relative flex h-full w-full items-end pb-[24px] select-none',
-        isPeek ? 'justify-end' : 'justify-center',
+        isPeek ? (isPeekLeft ? 'justify-start' : 'justify-end') : 'justify-center',
         dragging ? 'buddy-companion-dragging' : '',
         !isPeek && (listening || fileDragging) ? 'buddy-companion-listening' : '',
       ]
@@ -521,7 +524,10 @@ export function DesktopBuddyOverlay() {
       aria-live="polite"
     >
       <div
-        className={['relative flex items-center justify-center', isPeek ? 'buddy-companion-peek' : '']
+        className={[
+          'relative flex items-center justify-center',
+          isPeek ? (isPeekLeft ? 'buddy-companion-peek-left' : 'buddy-companion-peek') : '',
+        ]
           .filter(Boolean)
           .join(' ')}
         style={{ width: `${sizePx}px`, height: `${sizePx}px` }}
@@ -645,7 +651,11 @@ export function DesktopBuddyOverlay() {
                 aria-label={t('buddy.controls.peek')}
                 className="buddy-companion-ctrl-btn"
               >
-                <ChevronRight size={13} strokeWidth={2.2} />
+                {peekSide === 'left' ? (
+                  <ChevronLeft size={13} strokeWidth={2.2} />
+                ) : (
+                  <ChevronRight size={13} strokeWidth={2.2} />
+                )}
               </button>
               <button
                 type="button"
@@ -664,7 +674,7 @@ export function DesktopBuddyOverlay() {
                   <Maximize2 size={12} strokeWidth={2.2} />
                 )}
               </button>
-              {state.screenPosition ? (
+              {hasCustomPosition ? (
                 <button
                   type="button"
                   tabIndex={controlsVisible ? 0 : -1}

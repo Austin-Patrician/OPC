@@ -174,12 +174,13 @@ export function Select({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
+        event.stopPropagation();
         close();
       }
     };
     const onViewportChange = () => updatePosition();
     document.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('resize', onViewportChange);
     window.addEventListener('scroll', onViewportChange, true);
     const observer = typeof ResizeObserver === 'undefined'
@@ -188,7 +189,7 @@ export function Select({
     if (triggerRef.current) observer?.observe(triggerRef.current);
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true);
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('resize', onViewportChange);
       window.removeEventListener('scroll', onViewportChange, true);
       observer?.disconnect();
@@ -256,7 +257,7 @@ export function Select({
             maxHeight: position.maxHeight,
             ...(position.top !== undefined ? { top: position.top } : { bottom: position.bottom }),
           }}
-          className="z-[60] flex flex-col overflow-hidden rounded-md border border-line bg-surface py-1 shadow-popover outline-none"
+          className="z-[120] flex flex-col overflow-hidden rounded-md border border-line bg-surface py-1 shadow-popover outline-none"
         >
           {hasSearch ? (
             <div className="flex shrink-0 items-center gap-2 border-b border-line px-2.5 py-1.5">

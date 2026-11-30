@@ -102,6 +102,7 @@ export const useUiPrefs = create<UiPrefsState>()(
           buddyCompanion: {
             ...state.buddyCompanion,
             dock: 'floating',
+            peekSide: 'right',
             position: null,
             screenPosition: null,
           },
@@ -117,7 +118,7 @@ export const useUiPrefs = create<UiPrefsState>()(
     }),
     {
       name: UI_PREFS_STORAGE_KEY,
-      version: 3,
+      version: 4,
       storage: createJSONStorage(() => localStorage),
       // Functions are re-created on boot; persist data only (zero Base64 blobs).
       partialize: ({ themeMode, fontFamilyId, fontScale, background, locale, buddyCompanion }) => ({
@@ -136,9 +137,18 @@ export const useUiPrefs = create<UiPrefsState>()(
             : state.fontFamilyId;
         const nextBg =
           version < 3 ? DEFAULT_BACKGROUND_PREF : sanitizeBackgroundPref(state.background);
+        const nextBuddy =
+          version < 4 && state.buddyCompanion
+            ? {
+                ...DEFAULT_BUDDY_COMPANION,
+                ...state.buddyCompanion,
+                peekSide: undefined,
+              }
+            : state.buddyCompanion;
         return {
           ...state,
           ...(nextFont ? { fontFamilyId: nextFont } : {}),
+          ...(nextBuddy ? { buddyCompanion: nextBuddy } : {}),
           background: nextBg,
         };
       },

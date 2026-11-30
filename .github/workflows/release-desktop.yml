@@ -1,0 +1,336 @@
+name: Release Desktop
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release version tag (e.g. v0.1.0). Required when publish_release is true."
+        required: false
+        type: string
+      publish_release:
+        description: "Publish installers to GitHub Releases (leave false to build downloadable workflow artifacts only)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-release-${{ github.event_name == 'push' && github.ref_name || (inputs.tag != '' && inputs.tag || github.ref_name) }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      checkout_ref: ${{ steps.meta.outputs.checkout_ref }}
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - id: meta
+        name: Resolve release version and publish mode
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF: ${{ github.ref }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            RAW_TAG="$REF_NAME"
+            CHECKOUT_REF="$REF_NAME"
+            SHOULD_PUBLISH="true"
+          else
+            SHOULD_PUBLISH="$([[ "$INPUT_PUBLISH" == "true" ]] && echo "true" || echo "false")"
+            if [[ -n "$INPUT_TAG" ]]; then
+              RAW_TAG="$INPUT_TAG"
+              CHECKOUT_REF="$([[ "$SHOULD_PUBLISH" == "true" ]] && echo "$INPUT_TAG" || echo "$GITHUB_REF")"
+            else
+              if [[ "$SHOULD_PUBLISH" == "true" ]]; then
+                echo "Input 'tag' (e.g. v0.1.0) is required when publish_release is true" >&2
+                exit 1
+              fi
+              PKG_VERSION="$(node -e "console.log(JSON.parse(require('fs').readFileSync('opc-platform/package.json','utf8')).version)")"
+              RAW_TAG="v${PKG_VERSION}"
+              CHECKOUT_REF="$GITHUB_REF"
+            fi
+          fi
+
+          if [[ ! "$RAW_TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+            echo "Release tag '$RAW_TAG' must match vX.Y.Z or vX.Y.Z-prerelease" >&2
+            exit 1
+          fi
+          VERSION="${RAW_TAG#v}"
+          IS_PRERELEASE="$([[ "$VERSION" == *-* ]] && echo "true" || echo "false")"
+
+          echo "checkout_ref=$CHECKOUT_REF" >> "$GITHUB_OUTPUT"
+          echo "tag=$RAW_TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "should_publish=$SHOULD_PUBLISH" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.15.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+          cache-dependency-path: opc-platform/pnpm-lock.yaml
+      - name: Install dependencies
+        working-directory: opc-platform
+        run: pnpm install --frozen-lockfile
+      - name: Ensure OCR assets
+        working-directory: opc-platform
+        run: node scripts/fetch-ocr-assets.mjs --check || node scripts/fetch-ocr-assets.mjs
+      - name: Run shared typecheck, script tests, and Electron Vite build
+        working-directory: opc-platform
+        run: |
+          pnpm --filter @opc/shared typecheck
+          pnpm exec vitest run scripts/
+          pnpm build
+
+  build-macos:
+    needs: [prepare, verify]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            arch: arm64
+            unpacked: release/mac-arm64
+          - os: macos-15-intel
+            arch: x64
+            unpacked: release/mac
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.15.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+          cache-dependency-path: opc-platform/pnpm-lock.yaml
+      - name: Install dependencies
+        working-directory: opc-platform
+        run: pnpm install --frozen-lockfile
+      - name: Ensure OCR assets
+        working-directory: opc-platform
+        run: node scripts/fetch-ocr-assets.mjs --check || node scripts/fetch-ocr-assets.mjs
+      - name: Set package version
+        working-directory: opc-platform
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          node -e "const fs=require('fs'), p=JSON.parse(fs.readFileSync('package.json','utf8')); p.version=process.env.RELEASE_VERSION; fs.writeFileSync('package.json', JSON.stringify(p, null, 2)+'\n');"
+      - name: Build ad-hoc signed macOS installers
+        working-directory: opc-platform
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          set -euo pipefail
+          pnpm build
+          pnpm exec electron-builder --config electron-builder.yml --mac --${{ matrix.arch }} --publish never
+          node scripts/verify-packaged-assets.mjs "${{ matrix.unpacked }}"
+          test -f "release/Buddy-${{ needs.prepare.outputs.version }}-mac-${{ matrix.arch }}.dmg"
+          test -f "release/Buddy-${{ needs.prepare.outputs.version }}-mac-${{ matrix.arch }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: buddy-macos-${{ matrix.arch }}
+          retention-days: 5
+          path: |
+            opc-platform/release/Buddy-*-mac-${{ matrix.arch }}.dmg
+            opc-platform/release/Buddy-*-mac-${{ matrix.arch }}.dmg.blockmap
+            opc-platform/release/Buddy-*-mac-${{ matrix.arch }}.zip
+            opc-platform/release/Buddy-*-mac-${{ matrix.arch }}.zip.blockmap
+          if-no-files-found: error
+
+  build-windows:
+    needs: [prepare, verify]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.15.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+          cache-dependency-path: opc-platform/pnpm-lock.yaml
+      - name: Install dependencies
+        working-directory: opc-platform
+        run: pnpm install --frozen-lockfile
+      - name: Ensure OCR assets
+        working-directory: opc-platform
+        shell: pwsh
+        run: |
+          node scripts/fetch-ocr-assets.mjs --check
+          if ($LASTEXITCODE -ne 0) { node scripts/fetch-ocr-assets.mjs }
+      - name: Set package version
+        working-directory: opc-platform
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          node -e "const fs=require('fs'), p=JSON.parse(fs.readFileSync('package.json','utf8')); p.version=process.env.RELEASE_VERSION; fs.writeFileSync('package.json', JSON.stringify(p, null, 2)+'\n');"
+      - name: Build unsigned Windows NSIS installer
+        working-directory: opc-platform
+        shell: pwsh
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          pnpm run dist:win
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/verify-packaged-assets.mjs release/win-unpacked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = "release/Buddy-$env:RELEASE_VERSION-win-x64.exe"
+          if (-not (Test-Path $exe)) { throw "Missing Windows installer: $exe" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: buddy-windows-x64
+          retention-days: 5
+          path: |
+            opc-platform/release/Buddy-*-win-x64.exe
+            opc-platform/release/Buddy-*-win-x64.exe.blockmap
+            opc-platform/release/latest.yml
+          if-no-files-found: error
+
+  build-linux:
+    needs: [prepare, verify]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.15.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+          cache-dependency-path: opc-platform/pnpm-lock.yaml
+      - name: Install Linux packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y rpm xz-utils
+      - name: Install dependencies
+        working-directory: opc-platform
+        run: pnpm install --frozen-lockfile
+      - name: Ensure OCR assets
+        working-directory: opc-platform
+        run: node scripts/fetch-ocr-assets.mjs --check || node scripts/fetch-ocr-assets.mjs
+      - name: Set package version
+        working-directory: opc-platform
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          node -e "const fs=require('fs'), p=JSON.parse(fs.readFileSync('package.json','utf8')); p.version=process.env.RELEASE_VERSION; fs.writeFileSync('package.json', JSON.stringify(p, null, 2)+'\n');"
+      - name: Build Linux installers
+        working-directory: opc-platform
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          pnpm run dist:linux
+          node scripts/verify-packaged-assets.mjs release/linux-unpacked
+          test -f release/latest-linux.yml || { echo "electron-builder did not write release/latest-linux.yml" >&2; exit 1; }
+          grep -Fq "AppImage" release/latest-linux.yml || { echo "latest-linux.yml does not reference AppImage" >&2; exit 1; }
+          for ext in AppImage deb rpm; do
+            file="release/Buddy-${RELEASE_VERSION}-linux-x64.${ext}"
+            test -f "$file" || { echo "Missing Linux artifact: $file" >&2; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: buddy-linux-x64
+          retention-days: 5
+          path: |
+            opc-platform/release/Buddy-*-linux-x64.AppImage
+            opc-platform/release/Buddy-*-linux-x64.deb
+            opc-platform/release/Buddy-*-linux-x64.rpm
+            opc-platform/release/latest-linux.yml
+          if-no-files-found: error
+
+  publish:
+    needs: [prepare, build-macos, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: buddy-*
+          path: release
+          merge-multiple: true
+      - name: Generate combined macOS update metadata
+        run: |
+          node opc-platform/scripts/generate-mac-update-manifest.mjs \
+            --release-dir release \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --output release/latest-mac.yml
+      - name: Generate checksums
+        working-directory: release
+        run: find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%f\0' | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: buddy-release-${{ needs.prepare.outputs.version }}
+          retention-days: 14
+          path: release/*
+          if-no-files-found: error
+      - name: Publish GitHub Release
+        if: ${{ needs.prepare.outputs.should_publish == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          PRERELEASE_FLAG=""
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            IS_DRAFT="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq .draft)"
+            test "$IS_DRAFT" = "true" || { echo "Release $RELEASE_TAG is already published" >&2; exit 1; }
+          else
+            gh release create "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Buddy ${RELEASE_VERSION}" \
+              --generate-notes \
+              --draft \
+              $PRERELEASE_FLAG
+          fi
+          gh release upload "$RELEASE_TAG" release/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false

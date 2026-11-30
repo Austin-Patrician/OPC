@@ -65,6 +65,8 @@ import type {
   NotificationContextUpdate,
   NotificationSettingsPatch,
   NotificationStatus,
+  AppUpdateRelease,
+  AppUpdateSnapshot,
   ChannelConnectionTestResult,
   ChannelTestDraft,
   ChannelView,
@@ -762,6 +764,41 @@ const bridge: OpcBridge = {
       ipcRenderer.on(IPC.notifications.actionEvent, handler);
       return () => {
         ipcRenderer.off(IPC.notifications.actionEvent, handler);
+      };
+    },
+  },
+  updates: {
+    getSnapshot: () =>
+      ipcRenderer.invoke(IPC.updates.getSnapshot) as Promise<AppUpdateSnapshot>,
+    check: (options?: { manual?: boolean }) =>
+      ipcRenderer.invoke(IPC.updates.check, options) as Promise<AppUpdateSnapshot>,
+    download: () =>
+      ipcRenderer.invoke(IPC.updates.download) as Promise<AppUpdateSnapshot>,
+    install: () =>
+      ipcRenderer.invoke(IPC.updates.install) as Promise<{ ok: boolean; error?: string }>,
+    skipVersion: (version?: string) =>
+      ipcRenderer.invoke(IPC.updates.skipVersion, version) as Promise<AppUpdateSnapshot>,
+    remindLater: (hours?: number) =>
+      ipcRenderer.invoke(IPC.updates.remindLater, hours) as Promise<AppUpdateSnapshot>,
+    dismissPrompt: () =>
+      ipcRenderer.invoke(IPC.updates.dismissPrompt) as Promise<AppUpdateSnapshot>,
+    openPrompt: () =>
+      ipcRenderer.invoke(IPC.updates.openPrompt) as Promise<AppUpdateSnapshot>,
+    setAutoCheck: (enabled: boolean) =>
+      ipcRenderer.invoke(IPC.updates.setAutoCheck, enabled) as Promise<AppUpdateSnapshot>,
+    listReleases: (refresh?: boolean) =>
+      ipcRenderer.invoke(IPC.updates.listReleases, refresh) as Promise<AppUpdateRelease[]>,
+    openReleasePage: (version?: string) =>
+      ipcRenderer.invoke(IPC.updates.openReleasePage, version) as Promise<{
+        ok: boolean;
+        error?: string;
+      }>,
+    onChanged: (listener: (snapshot: AppUpdateSnapshot) => void) => {
+      const handler = (_event: IpcRendererEvent, snapshot: AppUpdateSnapshot) =>
+        listener(snapshot);
+      ipcRenderer.on(IPC.updates.changedEvent, handler);
+      return () => {
+        ipcRenderer.off(IPC.updates.changedEvent, handler);
       };
     },
   },

@@ -2,11 +2,13 @@ import path from 'node:path';
 import { BrowserWindow, screen } from 'electron';
 import {
   IPC,
+  type BuddyAnchorPosition,
   type BuddyOverlayDock,
   type BuddyOverlayPrefsPatch,
   type BuddyOverlaySignalPayload,
   type BuddyOverlaySize,
   type BuddyOverlayState,
+  type BuddyPeekSide,
   type BuddyScreenPosition,
 } from '@opc/shared/ipc';
 
@@ -22,6 +24,28 @@ export interface BuddyPoint {
   y: number;
 }
 
+/** Returns true when two window rects share identical integer position and dimensions. */
+export function rectsEqual(a: BuddyRect, b: BuddyRect): boolean {
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
+/** Returns true when `inner` lies completely inside `outer`. */
+export function rectContains(outer: BuddyRect, inner: BuddyRect): boolean {
+  return (
+    inner.x >= outer.x &&
+    inner.y >= outer.y &&
+    inner.x + inner.width <= outer.x + outer.width &&
+    inner.y + inner.height <= outer.y + outer.height
+  );
+}
+
+/** Rejects Win32 `-32000` minimized sentinel coordinates and zero-sized bounds. */
+export function isValidTrackedMainBounds(rect: BuddyRect): boolean {
+  return rect.width > 0 && rect.height > 0 && rect.x > -30000 && rect.y > -30000;
+}
+
+export const DEFAULT_BUDDY_ANCHOR: BuddyAnchorPosition = { right: 24, bottom: 24 };
+
 export const BUDDY_WINDOW_DIMENSIONS: Record<
   BuddyOverlaySize,
   { width: number; height: number; bearSize: number; bottomPad: number }
@@ -30,6 +54,95 @@ export const BUDDY_WINDOW_DIMENSIONS: Record<
   md: { width: 268, height: 288, bearSize: 156, bottomPad: 24 },
   lg: { width: 288, height: 328, bearSize: 196, bottomPad: 24 },
 };
+
+/** Computes the bear circle's screen geometry inside an overlay window rect. */
+export function getBearGeometry(
+  bounds: Pick<BuddyRect, 'x' | 'y'>,
+  size: BuddyOverlaySize,
+): {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  centerX: number;
+  centerY: number;
+  bearSize: number;
+  bottomPad: number;
+  width: number;
+  height: number;
+} {
+  const dims = BUDDY_WINDOW_DIMENSIONS[size];
+  const leftOffset = (dims.width - dims.bearSize) / 2;
+  const left = bounds.x + leftOffset;
+  const right = left + dims.bearSize;
+  const bottom = bounds.y + dims.height - dims.bottomPad;
+  const top = bottom - dims.bearSize;
+  return {
+    left,
+    right,
+    top,
+    bottom,
+    centerX: left + dims.bearSize / 2,
+    centerY: top + dims.bearSize / 2,
+    bearSize: dims.bearSize,
+    bottomPad: dims.bottomPad,
+    width: dims.width,
+    height: dims.height,
+  };
+}
+
+/** Returns true when the bear body center lies inside `mainBounds`. */
+export function isBuddyInsideMainWindow(
+  buddyBounds: Pick<BuddyRect, 'x' | 'y'>,
+  mainBounds: BuddyRect,
+  size: BuddyOverlaySize,
+): boolean {
+  const bear = getBearGeometry(buddyBounds, size);
+  return (
+    bear.centerX >= mainBounds.x &&
+    bear.centerX <= mainBounds.x + mainBounds.width &&
+    bear.centerY >= mainBounds.y &&
+    bear.centerY <= mainBounds.y + mainBounds.height
+  );
+}
+
+/** Picks `'left'` or `'right'` peek edge based on which horizontal half of `container` the bear sits in. */
+export function resolvePeekSideForRect(
+  buddyBounds: Pick<BuddyRect, 'x' | 'y'>,
+  container: BuddyRect,
+  size: BuddyOverlaySize,
+): BuddyPeekSide {
+  const bear = getBearGeometry(buddyBounds, size);
+  return bear.centerX < container.x + container.width / 2 ? 'left' : 'right';
+}
+
+/** Converts floating buddy screen coordinates into main-window-relative `{ right, bottom }` anchor offsets. */
+export function computeAnchorFromBuddyBounds(
+  buddyBounds: Pick<BuddyRect, 'x' | 'y'>,
+  mainBounds: BuddyRect,
+  size: BuddyOverlaySize,
+): BuddyAnchorPosition {
+  const dims = BUDDY_WINDOW_DIMENSIONS[size];
+  const bear = getBearGeometry(buddyBounds, size);
+  const maxRight = Math.max(0, mainBounds.width - dims.bearSize);
+  const maxBottom = Math.max(0, mainBounds.height - dims.bearSize);
+  return {
+    right: Math.round(Math.min(maxRight, Math.max(0, mainBounds.x + mainBounds.width - bear.right))),
+    bottom: Math.round(Math.min(maxBottom, Math.max(0, mainBounds.y + mainBounds.height - bear.bottom))),
+  };
+}
+
+/** Computes vertical distance from `mainBounds` bottom edge to the bear's bottom edge (for app side-peek). */
+export function computePeekBottomOffset(
+  buddyBounds: Pick<BuddyRect, 'y'>,
+  mainBounds: BuddyRect,
+  size: BuddyOverlaySize,
+): number {
+  const dims = BUDDY_WINDOW_DIMENSIONS[size];
+  const bearBottom = buddyBounds.y + dims.height - dims.bottomPad;
+  const maxBottom = Math.max(0, mainBounds.height - dims.bearSize);
+  return Math.round(Math.min(maxBottom, Math.max(0, mainBounds.y + mainBounds.height - bearBottom)));
+}
 
 /**
  * Clamps buddy overlay bounds against a display work area while allowing padding
@@ -60,15 +173,21 @@ export function clampBuddyBoundsToWorkArea(
   };
 }
 
-/** Places the floating bear aligned with the main window's bottom-right corner (`right: 24, bottom: 24`). */
+/** Places the floating bear anchored relative to `mainBounds` (`{ right: 24, bottom: 24 }` by default). */
 export function computeAnchoredBuddyBounds(
   mainBounds: BuddyRect,
   size: BuddyOverlaySize,
   workArea: BuddyRect,
+  anchor?: BuddyAnchorPosition | null,
 ): BuddyRect {
   const dims = BUDDY_WINDOW_DIMENSIONS[size];
-  const rawX = mainBounds.x + mainBounds.width - 24 - (dims.width + dims.bearSize) / 2;
-  const rawY = mainBounds.y + mainBounds.height - 24 - (dims.height - dims.bottomPad);
+  const effectiveAnchor = anchor ?? DEFAULT_BUDDY_ANCHOR;
+  const maxRight = Math.max(0, mainBounds.width - dims.bearSize);
+  const maxBottom = Math.max(0, mainBounds.height - dims.bearSize);
+  const rightOffset = Math.min(maxRight, Math.max(0, effectiveAnchor.right));
+  const bottomOffset = Math.min(maxBottom, Math.max(0, effectiveAnchor.bottom));
+  const rawX = mainBounds.x + mainBounds.width - rightOffset - (dims.width + dims.bearSize) / 2;
+  const rawY = mainBounds.y + mainBounds.height - bottomOffset - (dims.height - dims.bottomPad);
   return clampBuddyBoundsToWorkArea(
     { x: Math.round(rawX), y: Math.round(rawY), width: dims.width, height: dims.height },
     workArea,
@@ -77,16 +196,18 @@ export function computeAnchoredBuddyBounds(
   );
 }
 
-/** Places the floating overlay flush on the display's right edge for side-peek docking. */
+/** Places the floating overlay flush on the display's left or right edge for desktop side-peek docking. */
 export function computePeekBuddyBounds(
   currentBounds: BuddyRect,
   size: BuddyOverlaySize,
   workArea: BuddyRect,
+  side: BuddyPeekSide = 'right',
 ): BuddyRect {
   const dims = BUDDY_WINDOW_DIMENSIONS[size];
+  const targetX = side === 'left' ? workArea.x : workArea.x + workArea.width - dims.width;
   const clamped = clampBuddyBoundsToWorkArea(
     {
-      x: workArea.x + workArea.width - dims.width,
+      x: targetX,
       y: currentBounds.y,
       width: dims.width,
       height: dims.height,
@@ -97,7 +218,34 @@ export function computePeekBuddyBounds(
   );
   return {
     ...clamped,
-    x: Math.round(workArea.x + workArea.width - dims.width),
+    x: Math.round(targetX),
+  };
+}
+
+/** Places the floating overlay flush against `mainBounds` left or right border for in-app side-peek docking. */
+export function computeAppPeekBuddyBounds(
+  mainBounds: BuddyRect,
+  size: BuddyOverlaySize,
+  side: BuddyPeekSide,
+  bottomOffset: number,
+  workArea: BuddyRect,
+): BuddyRect {
+  const dims = BUDDY_WINDOW_DIMENSIONS[size];
+  const maxBottom = Math.max(0, mainBounds.height - dims.bearSize);
+  const clampedBottom = Math.min(maxBottom, Math.max(0, bottomOffset));
+  const rawX = side === 'left' ? mainBounds.x : mainBounds.x + mainBounds.width - dims.width;
+  const rawY = mainBounds.y + mainBounds.height - clampedBottom - (dims.height - dims.bottomPad);
+  const clamped = clampBuddyBoundsToWorkArea(
+    { x: Math.round(rawX), y: Math.round(rawY), width: dims.width, height: dims.height },
+    workArea,
+    dims.bearSize,
+    dims.bottomPad,
+  );
+  const minWorkX = workArea.x;
+  const maxWorkX = Math.max(minWorkX, workArea.x + workArea.width - dims.width);
+  return {
+    ...clamped,
+    x: Math.round(Math.min(maxWorkX, Math.max(minWorkX, rawX))),
   };
 }
 
@@ -152,10 +300,13 @@ export function computeResizedBuddyBounds(
 export function shouldShowBuddyOverlay(
   state: BuddyOverlayState | null,
   mainWindowOpen: boolean,
+  mainWindowVisible = true,
 ): boolean {
   if (!mainWindowOpen || !state) return false;
   if (!state.enabled || !state.desktopFloat) return false;
-  if (state.hidden && !state.screenPosition) return false;
+  const isDetached = Boolean(state.screenPosition);
+  if (!isDetached && !mainWindowVisible) return false;
+  if (state.hidden && !isDetached && !state.anchorPosition) return false;
   return true;
 }
 
@@ -178,6 +329,10 @@ export class BuddyWindowService {
   private state: BuddyOverlayState | null = null;
   private interactive = false;
   private prePeekBounds: BuddyRect | null = null;
+  private peekBottomOffset: number | null = null;
+  private lastAppliedBounds: BuddyRect | null = null;
+  private lastTrackedMainBounds: BuddyRect | null = null;
+  private cachedWorkArea: { workArea: BuddyRect; cachedAt: number } | null = null;
   private dragSession: {
     startCursor: BuddyPoint;
     startWin: BuddyRect;
@@ -194,8 +349,18 @@ export class BuddyWindowService {
     this.unbindMainListeners?.();
     this.mainWindow = win;
 
+    // Sync solely from post-commit canonical `mainWindow.getBounds()` on every `move`/`resize`:
+    // mixing Win32 `will-move` (`WM_MOVING`, which includes invisible thick-frame border insets
+    // on `titleBarStyle: 'hidden'`) or dropping intermediate frames causes severe drag jitter.
     const handleMoveOrResize = () => {
-      this.repositionAnchoredIfNeeded();
+      this.syncAnchoredBoundsToMain(false);
+    };
+    const handleFinalBoundsChange = () => {
+      this.cachedWorkArea = null;
+      this.syncAnchoredBoundsToMain(true);
+    };
+    const handleVisibilityChange = () => {
+      this.syncMainWindowVisibility();
     };
     const handleClosed = () => {
       this.unbindMainListeners?.();
@@ -206,13 +371,29 @@ export class BuddyWindowService {
     };
 
     win.on('move', handleMoveOrResize);
+    win.on('moved', handleFinalBoundsChange);
     win.on('resize', handleMoveOrResize);
+    win.on('resized', handleFinalBoundsChange);
+    win.on('maximize', handleFinalBoundsChange);
+    win.on('unmaximize', handleFinalBoundsChange);
+    win.on('minimize', handleVisibilityChange);
+    win.on('restore', handleVisibilityChange);
+    win.on('hide', handleVisibilityChange);
+    win.on('show', handleVisibilityChange);
     win.on('closed', handleClosed);
 
     this.unbindMainListeners = () => {
       if (!win.isDestroyed()) {
         win.off('move', handleMoveOrResize);
+        win.off('moved', handleFinalBoundsChange);
         win.off('resize', handleMoveOrResize);
+        win.off('resized', handleFinalBoundsChange);
+        win.off('maximize', handleFinalBoundsChange);
+        win.off('unmaximize', handleFinalBoundsChange);
+        win.off('minimize', handleVisibilityChange);
+        win.off('restore', handleVisibilityChange);
+        win.off('hide', handleVisibilityChange);
+        win.off('show', handleVisibilityChange);
         win.off('closed', handleClosed);
       }
     };
@@ -224,9 +405,11 @@ export class BuddyWindowService {
     return this.state;
   }
 
-  syncState(next: BuddyOverlayState): void {
+  syncState(rawNext: BuddyOverlayState): void {
     const prev = this.state;
+    const next = this.adoptLegacyStateIfNeeded(rawNext);
     this.state = next;
+    this.resetBoundsTrackingCache();
 
     if (this.buddyWindow && !this.buddyWindow.isDestroyed() && this.buddyReady) {
       this.buddyWindow.webContents.send(IPC.buddy.stateEvent, next);
@@ -256,25 +439,37 @@ export class BuddyWindowService {
     const sizeChanged = prev !== null && prev.size !== next.size;
     const dockChanged = prev !== null && prev.dock !== next.dock;
     const positionCleared = Boolean(prev?.screenPosition && !next.screenPosition);
+    const prevAnchor = prev?.anchorPosition ?? null;
+    const nextAnchor = next.anchorPosition ?? null;
+    const anchorChanged =
+      prev !== null &&
+      (prevAnchor?.right !== nextAnchor?.right || prevAnchor?.bottom !== nextAnchor?.bottom);
+    const screenPosChanged =
+      prev !== null &&
+      (prev.screenPosition?.x !== next.screenPosition?.x ||
+        prev.screenPosition?.y !== next.screenPosition?.y);
 
     let targetBounds: BuddyRect | null = null;
     if (next.dock === 'peek' && (dockChanged || !prev)) {
       this.prePeekBounds = currentBounds;
-      targetBounds = computePeekBuddyBounds(
-        currentBounds,
-        next.size,
-        this.workAreaForRect(currentBounds),
-      );
+      const peeked = this.resolvePeekBounds(next, currentBounds);
+      targetBounds = peeked.bounds;
+      if (peeked.side !== (next.peekSide ?? 'right')) {
+        const syncedState: BuddyOverlayState = { ...next, peekSide: peeked.side };
+        this.state = syncedState;
+        win.webContents.send(IPC.buddy.stateEvent, syncedState);
+        this.pushPrefsPatchToMain({ peekSide: peeked.side });
+      }
     } else if (prev?.dock === 'peek' && next.dock !== 'peek') {
-      targetBounds = this.resolveFloatingBounds(next, this.prePeekBounds ?? currentBounds);
+      this.peekBottomOffset = null;
+      targetBounds = next.screenPosition
+        ? this.resolveFloatingBounds(next, this.prePeekBounds ?? currentBounds)
+        : this.resolveFloatingBounds(next, currentBounds);
       this.prePeekBounds = null;
-    } else if (next.dock === 'peek' && sizeChanged) {
-      targetBounds = computePeekBuddyBounds(
-        currentBounds,
-        next.size,
-        this.workAreaForRect(currentBounds),
-      );
-    } else if (positionCleared) {
+    } else if (next.dock === 'peek' && (sizeChanged || anchorChanged || positionCleared || !win.isVisible())) {
+      const peeked = this.resolvePeekBounds(next, currentBounds, next.peekSide);
+      targetBounds = peeked.bounds;
+    } else if (positionCleared || anchorChanged || screenPosChanged) {
       targetBounds = this.resolveFloatingBounds(next, currentBounds);
     } else if (sizeChanged && next.screenPosition) {
       targetBounds = computeResizedBuddyBounds(
@@ -287,11 +482,11 @@ export class BuddyWindowService {
     }
 
     if (targetBounds) {
-      win.setBounds(targetBounds);
+      this.applyBuddyBounds(win, targetBounds);
       if (next.screenPosition && next.dock !== 'peek' && (sizeChanged || !win.isVisible())) {
         const nextPos = { x: targetBounds.x, y: targetBounds.y };
         if (nextPos.x !== next.screenPosition.x || nextPos.y !== next.screenPosition.y) {
-          this.state = { ...next, screenPosition: nextPos };
+          this.state = { ...this.state, screenPosition: nextPos };
           this.pushPrefsPatchToMain({ screenPosition: nextPos });
         }
       }
@@ -321,6 +516,7 @@ export class BuddyWindowService {
     this.cancelDragSession();
     const startCursor = screen.getCursorScreenPoint();
     const startWin = this.buddyWindow.getBounds();
+    this.lastAppliedBounds = startWin;
     this.setInteractive(true);
     const timer = setInterval(() => {
       this.dragMove();
@@ -342,31 +538,102 @@ export class BuddyWindowService {
       this.state.size,
       workArea,
     );
-    this.buddyWindow.setBounds(next);
+    this.applyBuddyBounds(this.buddyWindow, next);
   }
 
   dragEnd(): BuddyScreenPosition | null {
     if (!this.dragSession) return this.state?.screenPosition ?? null;
     this.dragMove();
     this.cancelDragSession();
+    this.resetBoundsTrackingCache();
     if (!this.buddyWindow || this.buddyWindow.isDestroyed()) return null;
+
     const finalBounds = this.buddyWindow.getBounds();
-    const pos: BuddyScreenPosition = { x: finalBounds.x, y: finalBounds.y };
-    if (this.state) {
-      this.state = { ...this.state, dock: 'floating', screenPosition: pos };
+    const size = this.state?.size ?? 'md';
+    const mainVisible = this.isMainWindowVisible();
+    const mainBounds = mainVisible ? this.mainWindow!.getBounds() : null;
+
+    if (this.state && mainBounds && isBuddyInsideMainWindow(finalBounds, mainBounds, size)) {
+      const anchor = computeAnchorFromBuddyBounds(finalBounds, mainBounds, size);
+      const peekSide = resolvePeekSideForRect(finalBounds, mainBounds, size);
+      const snappedBounds = computeAnchoredBuddyBounds(
+        mainBounds,
+        size,
+        this.workAreaForRect(mainBounds),
+        anchor,
+      );
+      this.applyBuddyBounds(this.buddyWindow, snappedBounds);
+      this.peekBottomOffset = null;
+      const nextState: BuddyOverlayState = {
+        ...this.state,
+        dock: 'floating',
+        peekSide,
+        anchorPosition: anchor,
+        screenPosition: null,
+      };
+      this.state = nextState;
+      if (this.buddyReady) {
+        this.buddyWindow.webContents.send(IPC.buddy.stateEvent, nextState);
+      }
+      this.pushPrefsPatchToMain({
+        dock: 'floating',
+        peekSide,
+        position: anchor,
+        screenPosition: null,
+      });
+      return null;
     }
-    this.pushPrefsPatchToMain({ dock: 'floating', screenPosition: pos });
+
+    const pos: BuddyScreenPosition = { x: finalBounds.x, y: finalBounds.y };
+    const workArea = this.workAreaForRect(finalBounds);
+    const peekSide = resolvePeekSideForRect(finalBounds, workArea, size);
+    this.peekBottomOffset = null;
+    if (this.state) {
+      const nextState: BuddyOverlayState = {
+        ...this.state,
+        dock: 'floating',
+        peekSide,
+        anchorPosition: null,
+        screenPosition: pos,
+      };
+      this.state = nextState;
+      if (this.buddyReady) {
+        this.buddyWindow.webContents.send(IPC.buddy.stateEvent, nextState);
+      }
+    }
+    this.pushPrefsPatchToMain({
+      dock: 'floating',
+      peekSide,
+      position: null,
+      screenPosition: pos,
+    });
     return pos;
   }
 
   resetPosition(): void {
     this.cancelDragSession();
     this.prePeekBounds = null;
+    this.peekBottomOffset = null;
     if (this.state) {
-      this.state = { ...this.state, dock: 'floating', screenPosition: null };
+      const nextState: BuddyOverlayState = {
+        ...this.state,
+        dock: 'floating',
+        peekSide: 'right',
+        anchorPosition: null,
+        screenPosition: null,
+      };
+      this.state = nextState;
+      if (this.buddyWindow && !this.buddyWindow.isDestroyed() && this.buddyReady) {
+        this.buddyWindow.webContents.send(IPC.buddy.stateEvent, nextState);
+      }
     }
-    this.pushPrefsPatchToMain({ dock: 'floating', screenPosition: null });
-    this.repositionAnchoredIfNeeded();
+    this.pushPrefsPatchToMain({
+      dock: 'floating',
+      peekSide: 'right',
+      position: null,
+      screenPosition: null,
+    });
+    this.syncAnchoredBoundsToMain(true);
   }
 
   updatePrefsFromOverlay(patch: BuddyOverlayPrefsPatch): void {
@@ -378,7 +645,9 @@ export class BuddyWindowService {
         ...(patch.alwaysOnTop !== undefined ? { alwaysOnTop: patch.alwaysOnTop } : {}),
         ...(patch.size !== undefined ? { size: patch.size } : {}),
         ...(patch.dock !== undefined ? { dock: patch.dock as BuddyOverlayDock } : {}),
+        ...(patch.peekSide !== undefined ? { peekSide: patch.peekSide } : {}),
         ...(patch.bubbles !== undefined ? { bubbles: patch.bubbles } : {}),
+        ...(patch.position !== undefined ? { anchorPosition: patch.position } : {}),
         ...(patch.screenPosition !== undefined ? { screenPosition: patch.screenPosition } : {}),
       };
       this.syncState(next);
@@ -405,14 +674,71 @@ export class BuddyWindowService {
     this.destroyBuddyWindow();
   }
 
+  private adoptLegacyStateIfNeeded(next: BuddyOverlayState): BuddyOverlayState {
+    if (next.peekSide !== undefined || !this.isMainWindowVisible()) {
+      return next;
+    }
+    const mainBounds = this.mainWindow!.getBounds();
+    if (next.screenPosition) {
+      const dims = BUDDY_WINDOW_DIMENSIONS[next.size];
+      const candidate: BuddyRect = {
+        x: next.screenPosition.x,
+        y: next.screenPosition.y,
+        width: dims.width,
+        height: dims.height,
+      };
+      if (isBuddyInsideMainWindow(candidate, mainBounds, next.size)) {
+        const anchor = computeAnchorFromBuddyBounds(candidate, mainBounds, next.size);
+        const peekSide = resolvePeekSideForRect(candidate, mainBounds, next.size);
+        this.pushPrefsPatchToMain({ position: anchor, screenPosition: null, peekSide });
+        return { ...next, peekSide, anchorPosition: anchor, screenPosition: null };
+      }
+      const peekSide = resolvePeekSideForRect(candidate, this.workAreaForRect(candidate), next.size);
+      this.pushPrefsPatchToMain({ peekSide });
+      return { ...next, peekSide };
+    }
+    const floating = this.resolveFloatingBounds(next);
+    const peekSide = resolvePeekSideForRect(floating, mainBounds, next.size);
+    this.pushPrefsPatchToMain({ peekSide });
+    return { ...next, peekSide };
+  }
+
+  private isMainWindowVisible(): boolean {
+    return Boolean(
+      this.mainWindow &&
+        !this.mainWindow.isDestroyed() &&
+        this.mainWindow.isVisible() &&
+        !this.mainWindow.isMinimized(),
+    );
+  }
+
   private isOverlayVisible(state: BuddyOverlayState | null): boolean {
     if (this.options.isSmoke) return false;
     const mainOpen = Boolean(this.mainWindow && !this.mainWindow.isDestroyed());
-    return shouldShowBuddyOverlay(state, mainOpen);
+    return shouldShowBuddyOverlay(state, mainOpen, this.isMainWindowVisible());
+  }
+
+  private resetBoundsTrackingCache(): void {
+    this.lastTrackedMainBounds = null;
+    this.cachedWorkArea = null;
   }
 
   private workAreaForRect(rect: BuddyRect): BuddyRect {
     return screen.getDisplayMatching(rect).workArea;
+  }
+
+  private resolveTrackedWorkArea(mainBounds: BuddyRect): BuddyRect {
+    const now = Date.now();
+    if (
+      this.cachedWorkArea &&
+      now - this.cachedWorkArea.cachedAt < 250 &&
+      rectContains(this.cachedWorkArea.workArea, mainBounds)
+    ) {
+      return this.cachedWorkArea.workArea;
+    }
+    const workArea = this.workAreaForRect(mainBounds);
+    this.cachedWorkArea = { workArea, cachedAt: now };
+    return workArea;
   }
 
   private resolveFloatingBounds(
@@ -436,7 +762,12 @@ export class BuddyWindowService {
     }
     if (this.mainWindow && !this.mainWindow.isDestroyed()) {
       const mainBounds = this.mainWindow.getBounds();
-      return computeAnchoredBuddyBounds(mainBounds, state.size, this.workAreaForRect(mainBounds));
+      return computeAnchoredBuddyBounds(
+        mainBounds,
+        state.size,
+        this.workAreaForRect(mainBounds),
+        state.anchorPosition,
+      );
     }
     const base = fallbackBounds ?? { x: 100, y: 100, width: dims.width, height: dims.height };
     return clampBuddyBoundsToWorkArea(
@@ -447,19 +778,119 @@ export class BuddyWindowService {
     );
   }
 
-  private repositionAnchoredIfNeeded(): void {
-    if (!this.buddyWindow || this.buddyWindow.isDestroyed() || !this.buddyReady) return;
-    if (!this.state || this.state.screenPosition || this.state.dock === 'peek' || this.dragSession) {
+  private resolvePeekBounds(
+    state: BuddyOverlayState,
+    referenceBounds: BuddyRect,
+    keepSide?: BuddyPeekSide,
+  ): { bounds: BuddyRect; side: BuddyPeekSide } {
+    if (!state.screenPosition && this.mainWindow && !this.mainWindow.isDestroyed()) {
+      const mainBounds = this.mainWindow.getBounds();
+      const side = keepSide ?? resolvePeekSideForRect(referenceBounds, mainBounds, state.size);
+      const bottomOffset =
+        this.peekBottomOffset ??
+        computePeekBottomOffset(referenceBounds, mainBounds, state.size);
+      this.peekBottomOffset = bottomOffset;
+      return {
+        side,
+        bounds: computeAppPeekBuddyBounds(
+          mainBounds,
+          state.size,
+          side,
+          bottomOffset,
+          this.workAreaForRect(mainBounds),
+        ),
+      };
+    }
+
+    const workArea = this.workAreaForRect(referenceBounds);
+    const side = keepSide ?? resolvePeekSideForRect(referenceBounds, workArea, state.size);
+    this.peekBottomOffset = null;
+    return {
+      side,
+      bounds: computePeekBuddyBounds(referenceBounds, state.size, workArea, side),
+    };
+  }
+
+  private shouldTrackMainWindow(): boolean {
+    return Boolean(
+      !this.dragSession &&
+        this.buddyWindow &&
+        !this.buddyWindow.isDestroyed() &&
+        this.buddyReady &&
+        this.state &&
+        !this.state.screenPosition &&
+        this.isMainWindowVisible(),
+    );
+  }
+
+  private syncAnchoredBoundsToMain(force = false): void {
+    if (!this.shouldTrackMainWindow() || !this.state || !this.buddyWindow) return;
+    const mainBounds = this.mainWindow!.getBounds();
+    if (!isValidTrackedMainBounds(mainBounds)) return;
+    if (!force && this.lastTrackedMainBounds && rectsEqual(mainBounds, this.lastTrackedMainBounds)) {
       return;
     }
-    if (!this.mainWindow || this.mainWindow.isDestroyed()) return;
-    const mainBounds = this.mainWindow.getBounds();
+    this.lastTrackedMainBounds = mainBounds;
+    const workArea = this.resolveTrackedWorkArea(mainBounds);
+
+    if (this.state.dock === 'peek') {
+      const side = this.state.peekSide ?? 'right';
+      const bottomOffset =
+        this.peekBottomOffset ??
+        (this.state.anchorPosition?.bottom ?? DEFAULT_BUDDY_ANCHOR.bottom);
+      const target = computeAppPeekBuddyBounds(
+        mainBounds,
+        this.state.size,
+        side,
+        bottomOffset,
+        workArea,
+      );
+      this.applyBuddyBounds(this.buddyWindow, target);
+      return;
+    }
+
     const target = computeAnchoredBuddyBounds(
       mainBounds,
       this.state.size,
-      this.workAreaForRect(mainBounds),
+      workArea,
+      this.state.anchorPosition,
     );
-    this.buddyWindow.setBounds(target);
+    this.applyBuddyBounds(this.buddyWindow, target);
+  }
+
+  private syncMainWindowVisibility(): void {
+    if (!this.state) return;
+    const adopted = this.adoptLegacyStateIfNeeded(this.state);
+    this.state = adopted;
+    this.resetBoundsTrackingCache();
+
+    if (!this.isOverlayVisible(adopted)) {
+      if (this.buddyWindow && !this.buddyWindow.isDestroyed() && this.buddyWindow.isVisible()) {
+        this.buddyWindow.hide();
+      }
+      return;
+    }
+
+    const win = this.buddyWindow;
+    if (!win || win.isDestroyed() || !this.buddyReady) {
+      this.applyCurrentVisibilityAndBounds();
+      return;
+    }
+
+    win.webContents.send(IPC.buddy.stateEvent, adopted);
+    this.syncAnchoredBoundsToMain(true);
+    if (!win.isVisible()) {
+      win.showInactive();
+    }
+  }
+
+  private applyBuddyBounds(win: BrowserWindow, target: BuddyRect): void {
+    const prev = this.lastAppliedBounds;
+    if (prev && rectsEqual(prev, target)) {
+      return;
+    }
+    this.lastAppliedBounds = target;
+    win.setBounds(target);
   }
 
   private applyCurrentVisibilityAndBounds(): void {
@@ -479,6 +910,8 @@ export class BuddyWindowService {
 
     this.buddyReady = false;
     this.interactive = false;
+    this.lastAppliedBounds = null;
+    this.resetBoundsTrackingCache();
 
     const win = new BrowserWindow({
       x: initialBounds.x,
@@ -514,23 +947,26 @@ export class BuddyWindowService {
       if (win.isDestroyed()) return;
       this.buddyReady = true;
       if (this.state) {
-        win.webContents.send(IPC.buddy.stateEvent, this.state);
+        const adopted = this.adoptLegacyStateIfNeeded(this.state);
+        this.state = adopted;
+        win.webContents.send(IPC.buddy.stateEvent, adopted);
       }
       if (this.isOverlayVisible(this.state)) {
-        const bounds = this.state!.dock === 'peek'
-          ? computePeekBuddyBounds(
-              this.resolveFloatingBounds(this.state!),
-              this.state!.size,
-              this.workAreaForRect(win.getBounds()),
-            )
-          : this.resolveFloatingBounds(this.state!);
-        win.setBounds(bounds);
+        const floatingBounds = this.resolveFloatingBounds(this.state!);
+        let bounds = floatingBounds;
+        if (this.state!.dock === 'peek') {
+          const peeked = this.resolvePeekBounds(this.state!, floatingBounds, this.state!.peekSide);
+          bounds = peeked.bounds;
+        }
+        this.applyBuddyBounds(win, bounds);
         win.showInactive();
       }
     });
 
     win.on('closed', () => {
       this.cancelDragSession();
+      this.lastAppliedBounds = null;
+      this.resetBoundsTrackingCache();
       if (this.buddyWindow === win) {
         this.buddyWindow = null;
         this.buddyReady = false;
@@ -574,6 +1010,8 @@ export class BuddyWindowService {
     this.buddyWindow = null;
     this.buddyReady = false;
     this.interactive = false;
+    this.lastAppliedBounds = null;
+    this.resetBoundsTrackingCache();
     if (win && !win.isDestroyed()) {
       win.destroy();
     }

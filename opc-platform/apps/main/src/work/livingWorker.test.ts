@@ -554,4 +554,110 @@ describe('联动修复 #2：浏览器截图多模态图像块与线程级会话�
     await expect(work.invalidateAllHarnesses()).resolves.toBeUndefined();
     await work.dispose();
   });
+
+  it('HarnessBrain 遵守 compaction.enabled 开关，且 append 续跑跟随真实窗口 + 安全留白阈值', async () => {
+    let estInputTokens = 100_000;
+    const compactCalls: string[] = [];
+    const buildConversation = () => {
+      const assistantMsg = {
+        role: 'assistant',
+        content: [{ type: 'text', text: '中间过程' }],
+        usage: { input: estInputTokens, cacheRead: 0, output: 200, cacheWrite: 0, totalTokens: estInputTokens + 200 },
+        stopReason: 'stop',
+        timestamp: 1,
+      };
+      return {
+        id: 77,
+        configure: async () => undefined,
+        context: async () => ({
+          head: undefined,
+          entries: [{ id: 10 as EntryId, kind: 'pi.assistant' }],
+          contributions: [[assistantMsg]],
+          messages: [assistantMsg],
+        }),
+        submit: async () => ({
+          wait: async () => ({ type: 'input', status: 'done', answer: 11 as EntryId }),
+        }),
+        compact: async (instructions: string) => {
+          compactCalls.push(instructions);
+          return 'compact-task';
+        },
+        commit: async (fn: (tx: { entry: () => Promise<{ model: unknown[] }> }) => unknown) =>
+          fn({ entry: async () => ({ model: [{ role: 'assistant', content: [{ type: 'text', text: '完成' }] }] }) }),
+      };
+    };
+
+    const conversation = buildConversation();
+    const harness = {
+      createConversation: async () => conversation,
+      conversation: async () => conversation,
+      waitForTask: async () => ({ state: { status: 'terminal' } }),
+      usage: async () => ({}),
+    };
+
+    let enabled = true;
+    const brain = new HarnessBrain({
+      harnessFor: async () => ({ harness: harness as never }),
+      context: async () => ({}) as never,
+      model: () => ({ providerId: 'p', modelId: 'm-1m' }),
+      thinking: () => 'medium',
+      price: () => ({ inputUsdPerM: 0, outputUsdPerM: 0 }),
+      onTokens: () => undefined,
+      compaction: () => ({
+        enabled,
+        reserveTokens: 16_384,
+        keepRecentTokens: 20_000,
+        backgroundTokens: 32_768,
+        safetyMarginPercent: 15,
+      }),
+      contextWindow: () => 1_000_000,
+      workerConversation: () => ({ conversationId: '77', lastCleanEntryId: 10 }),
+      onWorkerConversation: () => undefined,
+    });
+
+    const baseTask: WorkTask = {
+      id: 't-append-1m',
+      title: '续跑测试',
+      brief: '继续完善',
+      deliverableSpec: 'out.md',
+      contract: { objective: '继续完善', deliverable: 'out.md', outputs: [] },
+      assigneeId: 'tpl-1',
+      assigneeName: '助手',
+      workerId: 'w-append-1',
+      turnMode: 'append',
+      priority: 'P2',
+      labels: [],
+      blockedBy: [],
+      isReview: false,
+      depth: 0,
+      childCount: 0,
+      estTokens: 1_000,
+      acceptanceCommand: [],
+      acceptanceTemplate: 'http-ok',
+      status: 'running',
+      workspaceRelPath: 'threads/th-append',
+      createdAt: 0,
+      updatedAt: 0,
+      artifacts: [],
+      attempts: 1,
+      tokensUsed: 0,
+      costUsd: 0,
+      steps: [],
+    };
+
+    // 100K > 旧硬编码 90K，但 < 1M + 15% 安全留白的 800,848：不应触发 append 压缩
+    await brain.execute({ task: baseTask, workspaceDir: dir, log: () => undefined });
+    expect(compactCalls).toHaveLength(0);
+
+    // 超过 800,848 但总开关关闭：也不触发
+    estInputTokens = 820_000;
+    enabled = false;
+    await brain.execute({ task: { ...baseTask, turnMode: 'pivot' }, workspaceDir: dir, log: () => undefined });
+    expect(compactCalls).toHaveLength(0);
+
+    // 开启总开关后，append 达到 800,848 阈值正常触发
+    enabled = true;
+    await brain.execute({ task: baseTask, workspaceDir: dir, log: () => undefined });
+    expect(compactCalls).toHaveLength(1);
+  });
 });

@@ -6,6 +6,7 @@ import { useModels } from '@/features/models/model/useModels';
 import { useCatalog } from '@/features/models/model/useCatalog';
 import { useModelToggle } from '@/features/settings/model/useModelToggle';
 import { providerMeta } from '@/shared/providers/catalog';
+import { modelVendorProviderId } from '@/shared/providers/visuals';
 import { ProviderMark } from '@/shared/ui/ProviderMark';
 import { ModelPicker } from '@/shared/ui/ModelPicker';
 import { Select } from '@/shared/ui/Select';
@@ -736,7 +737,10 @@ export function DecisionPage() {
                               <tr key={model.id} data-testid="decision-model-row" className="border-t border-line align-middle">
                                 <td className="px-3 py-1.5">
                                   <div className="flex items-center gap-2">
-                                    <ProviderMark providerId={selected.id} size="sm" />
+                                    <ProviderMark
+                                      providerId={modelVendorProviderId(model.id, selected.id)}
+                                      size="sm"
+                                    />
                                     <span className="min-w-0">
                                       <span className="block truncate text-sm-plus text-ink">{model.name}</span>
                                       <span className="block truncate font-mono text-2xs text-ink-tertiary">

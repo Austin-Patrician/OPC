@@ -9,7 +9,7 @@ import { providerMeta } from '@/shared/providers/catalog';
 import { ProviderMark } from '@/shared/ui/ProviderMark';
 import { ModelPicker } from '@/shared/ui/ModelPicker';
 import { Select } from '@/shared/ui/Select';
-import { vendorProviderId } from '@/shared/providers/visuals';
+import { modelVendorProviderId } from '@/shared/providers/visuals';
 import { cn } from '@/shared/lib/cn';
 import {
   buttonClass,
@@ -809,11 +809,7 @@ export function ImagePage() {
                                   <td className="px-3 py-1.5">
                                     <div className="flex items-center gap-2">
                                       <ProviderMark
-                                        providerId={vendorProviderId(
-                                          model.id.includes('/')
-                                            ? (model.id.split('/')[0] ?? selected.id)
-                                            : selected.id,
-                                        )}
+                                        providerId={modelVendorProviderId(model.id, selected.id)}
                                         size="sm"
                                       />
                                       <span className="min-w-0 flex-1">

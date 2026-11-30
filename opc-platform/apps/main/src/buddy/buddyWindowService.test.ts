@@ -2,10 +2,19 @@ import { describe, expect, it } from 'vitest';
 import type { BuddyOverlayState } from '@opc/shared/ipc';
 import {
   BUDDY_WINDOW_DIMENSIONS,
+  computeAnchorFromBuddyBounds,
   computeAnchoredBuddyBounds,
+  computeAppPeekBuddyBounds,
   computeDraggedBuddyBounds,
+  computePeekBottomOffset,
   computePeekBuddyBounds,
   computeResizedBuddyBounds,
+  getBearGeometry,
+  isBuddyInsideMainWindow,
+  isValidTrackedMainBounds,
+  rectContains,
+  rectsEqual,
+  resolvePeekSideForRect,
   shouldShowBuddyOverlay,
 } from './buddyWindowService';
 
@@ -105,7 +114,68 @@ describe('buddyWindowService layout & visibility helpers', () => {
     expect(shouldShowBuddyOverlay(baseState({ desktopFloat: false }), true)).toBe(false);
     expect(shouldShowBuddyOverlay(baseState(), false)).toBe(false);
     expect(shouldShowBuddyOverlay(baseState({ hidden: true, screenPosition: null }), true)).toBe(false);
+    expect(shouldShowBuddyOverlay(baseState({ hidden: true, anchorPosition: { right: 120, bottom: 80 }, screenPosition: null }), true)).toBe(true);
     expect(shouldShowBuddyOverlay(baseState({ hidden: true, screenPosition: { x: 40, y: 40 } }), true)).toBe(true);
+    expect(shouldShowBuddyOverlay(baseState({ screenPosition: null }), true, false)).toBe(false);
+    expect(shouldShowBuddyOverlay(baseState({ screenPosition: { x: 40, y: 40 } }), true, false)).toBe(true);
     expect(shouldShowBuddyOverlay(baseState(), true)).toBe(true);
+  });
+
+  it('detects whether the bear center is inside mainWindow and follows window moves when attached', () => {
+    const main = { x: 100, y: 80, width: 1000, height: 700 };
+    const dims = BUDDY_WINDOW_DIMENSIONS.md;
+    // Place bear in left-middle of mainWindow.
+    const inLeft = { x: 120, y: 260, width: dims.width, height: dims.height };
+    expect(isBuddyInsideMainWindow(inLeft, main, 'md')).toBe(true);
+    expect(resolvePeekSideForRect(inLeft, main, 'md')).toBe('left');
+
+    const anchor = computeAnchorFromBuddyBounds(inLeft, main, 'md');
+    const movedMain = { x: 320, y: 140, width: 1000, height: 700 };
+    const followed = computeAnchoredBuddyBounds(movedMain, 'md', PRIMARY_WORK_AREA, anchor);
+    expect(followed.x - inLeft.x).toBe(220);
+    expect(followed.y - inLeft.y).toBe(60);
+
+    // Place bear outside mainWindow (right of main.x + main.width).
+    const outside = { x: 1120, y: 260, width: dims.width, height: dims.height };
+    expect(isBuddyInsideMainWindow(outside, main, 'md')).toBe(false);
+  });
+
+  it('snaps side-peek to mainWindow left/right borders when inside app and display left/right edges when external', () => {
+    const main = { x: 140, y: 100, width: 960, height: 680 };
+    const dims = BUDDY_WINDOW_DIMENSIONS.md;
+
+    const appLeftPeek = computeAppPeekBuddyBounds(main, 'md', 'left', 180, PRIMARY_WORK_AREA);
+    expect(appLeftPeek.x).toBe(main.x);
+    expect(getBearGeometry(appLeftPeek, 'md').bottom).toBe(main.y + main.height - 180);
+
+    const appRightPeek = computeAppPeekBuddyBounds(main, 'md', 'right', 24, PRIMARY_WORK_AREA);
+    expect(appRightPeek.x).toBe(main.x + main.width - dims.width);
+
+    const movedMain = { x: 240, y: 130, width: 960, height: 680 };
+    const movedLeftPeek = computeAppPeekBuddyBounds(movedMain, 'md', 'left', 180, PRIMARY_WORK_AREA);
+    expect(movedLeftPeek.x).toBe(movedMain.x);
+    expect(computePeekBottomOffset(movedLeftPeek, movedMain, 'md')).toBe(180);
+
+    const desktopLeftPeek = computePeekBuddyBounds(
+      { x: 40, y: 300, width: dims.width, height: dims.height },
+      'md',
+      PRIMARY_WORK_AREA,
+      'left',
+    );
+    expect(desktopLeftPeek.x).toBe(PRIMARY_WORK_AREA.x);
+  });
+
+  it('guards against Win32 minimized sentinel bounds and validates rect tracking helpers', () => {
+    const a = { x: 120, y: 80, width: 1260, height: 800 };
+    expect(rectsEqual(a, { x: 120, y: 80, width: 1260, height: 800 })).toBe(true);
+    expect(rectsEqual(a, { x: 121, y: 80, width: 1260, height: 800 })).toBe(false);
+
+    expect(rectContains(PRIMARY_WORK_AREA, { x: 40, y: 40, width: 1200, height: 800 })).toBe(true);
+    expect(rectContains(PRIMARY_WORK_AREA, { x: -10, y: 40, width: 1200, height: 800 })).toBe(false);
+
+    expect(isValidTrackedMainBounds(a)).toBe(true);
+    expect(isValidTrackedMainBounds({ x: -1920, y: 40, width: 1200, height: 800 })).toBe(true);
+    expect(isValidTrackedMainBounds({ x: -32000, y: -32000, width: 160, height: 28 })).toBe(false);
+    expect(isValidTrackedMainBounds({ x: 100, y: 100, width: 0, height: 800 })).toBe(false);
   });
 });

@@ -114,6 +114,7 @@ import type { WallpaperService } from "../appearance/wallpaperService";
 import type { NotificationService } from "../notifications/notificationService";
 import type { FaviconService } from "../system/faviconService";
 import type { BuddyWindowService } from "../buddy/buddyWindowService";
+import type { AppUpdateService } from "../update/updateService";
 
 interface RegisterOptions {
   chat: ChatService;
@@ -201,6 +202,7 @@ interface RegisterOptions {
     listener: (state: WallpaperPowerState) => void,
   ) => () => void;
   notifications?: NotificationService;
+  updates?: AppUpdateService;
   favicons?: FaviconService;
   buddy?: BuddyWindowService;
 }
@@ -246,6 +248,7 @@ export function registerIpc({
   getWallpaperPowerState,
   subscribeWallpaperPowerState,
   notifications,
+  updates,
   favicons,
   buddy,
 }: RegisterOptions): () => void {
@@ -1987,6 +1990,63 @@ export function registerIpc({
     notifications.setContext(update);
   });
 
+  const unsubscribeUpdates =
+    updates?.subscribe((snapshot) => broadcast(IPC.updates.changedEvent, snapshot)) ??
+    (() => undefined);
+
+  const unavailableUpdateSnapshot = () => ({
+    state: "idle" as const,
+    currentVersion: app.getVersion(),
+    installMode: "release-page" as const,
+    autoCheck: true,
+    skippedVersion: null,
+    remindAfter: null,
+    promptVisible: false,
+  });
+
+  ipcMain.handle(IPC.updates.getSnapshot, () =>
+    updates?.getSnapshot() ?? unavailableUpdateSnapshot(),
+  );
+  ipcMain.handle(IPC.updates.check, (_event, raw: unknown) => {
+    if (!updates) return unavailableUpdateSnapshot();
+    const manual =
+      typeof raw === "object" && raw !== null && (raw as Record<string, unknown>).manual === true;
+    return updates.check({ manual });
+  });
+  ipcMain.handle(IPC.updates.download, () =>
+    updates ? updates.download() : unavailableUpdateSnapshot(),
+  );
+  ipcMain.handle(IPC.updates.install, () =>
+    updates ? updates.install() : { ok: false, error: "更新服务不可用" },
+  );
+  ipcMain.handle(IPC.updates.skipVersion, (_event, raw: unknown) => {
+    if (!updates) return unavailableUpdateSnapshot();
+    const version = typeof raw === "string" ? raw : undefined;
+    return updates.skipVersion(version);
+  });
+  ipcMain.handle(IPC.updates.remindLater, (_event, raw: unknown) => {
+    if (!updates) return unavailableUpdateSnapshot();
+    const hours = typeof raw === "number" && Number.isFinite(raw) ? raw : undefined;
+    return updates.remindLater(hours);
+  });
+  ipcMain.handle(IPC.updates.dismissPrompt, () =>
+    updates?.dismissPrompt() ?? unavailableUpdateSnapshot(),
+  );
+  ipcMain.handle(IPC.updates.openPrompt, () =>
+    updates?.openPrompt() ?? unavailableUpdateSnapshot(),
+  );
+  ipcMain.handle(IPC.updates.setAutoCheck, (_event, raw: unknown) =>
+    updates ? updates.setAutoCheck(Boolean(raw)) : unavailableUpdateSnapshot(),
+  );
+  ipcMain.handle(IPC.updates.listReleases, (_event, raw: unknown) =>
+    updates ? updates.listReleases(Boolean(raw)) : [],
+  );
+  ipcMain.handle(IPC.updates.openReleasePage, (_event, raw: unknown) =>
+    updates
+      ? updates.openReleasePage(typeof raw === "string" ? raw : undefined)
+      : { ok: false, error: "更新服务不可用" },
+  );
+
   return () => {
     for (const channel of Object.values(IPC.models))
       ipcMain.removeHandler(channel);
@@ -1999,6 +2059,7 @@ export function registerIpc({
     unsubscribeObservatoryRouter();
     unsubscribeWallpaperPower();
     unsubscribeNotificationActions();
+    unsubscribeUpdates();
     unsubscribeChannels();
     for (const channel of [
       IPC.channels.list,
@@ -2079,6 +2140,21 @@ export function registerIpc({
     ]) {
       ipcMain.removeHandler(channel);
     }
+    for (const channel of [
+      IPC.updates.getSnapshot,
+      IPC.updates.check,
+      IPC.updates.download,
+      IPC.updates.install,
+      IPC.updates.skipVersion,
+      IPC.updates.remindLater,
+      IPC.updates.dismissPrompt,
+      IPC.updates.openPrompt,
+      IPC.updates.setAutoCheck,
+      IPC.updates.listReleases,
+      IPC.updates.openReleasePage,
+    ]) {
+      ipcMain.removeHandler(channel);
+    }
   };
 }
 
@@ -2111,8 +2187,14 @@ function isCompaction(value: unknown): value is CompactionSettings {
   return (
     typeof candidate.enabled === "boolean" &&
     typeof candidate.reserveTokens === "number" &&
+    Number.isFinite(candidate.reserveTokens) &&
     typeof candidate.keepRecentTokens === "number" &&
-    typeof candidate.backgroundTokens === "number"
+    Number.isFinite(candidate.keepRecentTokens) &&
+    typeof candidate.backgroundTokens === "number" &&
+    Number.isFinite(candidate.backgroundTokens) &&
+    (candidate.safetyMarginPercent === undefined ||
+      (typeof candidate.safetyMarginPercent === "number" &&
+        Number.isFinite(candidate.safetyMarginPercent)))
   );
 }
 

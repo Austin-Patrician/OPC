@@ -1,6 +1,6 @@
 {
   "common": {
-    "appName": "OPC Agent 工作台",
+    "appName": "Buddy",
     "send": "发送",
     "cancel": "取消",
     "close": "关闭",
@@ -76,6 +76,12 @@
       "system": "系统消息",
       "from": "开始日期",
       "to": "结束日期",
+      "filterBySender": "只看 {{name}} 发送的消息",
+      "today": "今天",
+      "last7Days": "近 7 天",
+      "clearDates": "清除",
+      "prevMonth": "上个月",
+      "nextMonth": "下个月",
       "noResults": "没有找到匹配的消息",
       "loadMore": "加载更多",
       "kind": {
@@ -306,8 +312,13 @@
     "previewText": "今天有 3 个交付物通过了验收。",
     "about": {
       "appTitle": "Buddy",
-      "tagline": "本地优先的个人 AI 助手 · 常驻对话、后台执行、长期记忆与工具扩展",
+      "tagline": "你的个人 AI 助手 · 日常对话、后台办事、记住偏好与常用工具",
       "replayGuide": "重新查看新手引导",
+      "projectHome": "项目主页",
+      "updatesTitle": "版本与更新",
+      "releaseHistory": "历史版本记录",
+      "supportTitle": "本机数据与排障",
+      "openFolder": "打开目录",
       "versions": "应用与运行环境",
       "appVersion": "应用版本",
       "platform": "操作系统",
@@ -315,14 +326,14 @@
       "dataDir": "数据目录",
       "copyPath": "复制路径",
       "copied": "已复制",
-      "envCheck": "运行环境检查",
-      "envCheckHint": "仅在遇到启动或兼容性异常时展开核验本机组件状态。",
+      "envCheck": "系统环境与运行检查",
+      "envCheckHint": "仅在遇到启动或兼容性异常时展开查看内核详情并自检。",
       "envCheckCount": "共 {{count}} 项本机运行检查",
       "envCheckRun": "重新检查",
       "envCheckRunning": "检查中…",
       "privacyFootnote": "业务数据与模型凭据均加密存储在本机目录，不会上传至第三方。"
     },
-    "aboutDesc": "本地优先的 Agent 工作台。业务数据由本机 daemon 持有，界面只负责呈现。",
+    "aboutDesc": "面向日常事务的个人 AI 助手，只管交代任务，做完直接把结果交给你。",
     "tab": {
       "appearance": "外观",
       "models": "模型",
@@ -434,7 +445,7 @@
     },
     "browser": {
       "title": "Personal Agent 浏览器",
-      "description": "浏览器是 OPC 的原生执行能力，支持运行本机正版 Chrome/Edge（带独立持久化登录档案），或直连你日常正在使用的 Chrome。",
+      "description": "浏览器是 Buddy 的原生执行能力，支持运行本机正版 Chrome/Edge（带独立持久化登录档案），或直连你日常正在使用的 Chrome。",
       "heroTitle": "网页浏览器控制",
       "moreActions": "更多操作",
       "switchOn": "已开启",
@@ -453,7 +464,7 @@
       "resetNotice": "浏览器档案已清除",
       "confirmStop": "停用浏览器运行时？你的登录档案会保留。",
       "confirmRemove": "删除 agent-browser 运行时？你的登录档案会保留。",
-      "confirmReset": "清除 OPC 专属浏览器的登录状态与站点数据？此操作不可撤销（不会影响你日常 Chrome 的个人目录）。",
+      "confirmReset": "清除 Buddy 专属浏览器的登录状态与站点数据？此操作不可撤销（不会影响你日常 Chrome 的个人目录）。",
       "openWindow": "打开 Agent 浏览器",
       "openingWindow": "正在打开…",
       "openWindowFailed": "无法打开浏览器窗口",
@@ -484,8 +495,8 @@
       "attachProfileLabel": "共享日常 Chrome 登录态",
       "runMode": "运行模式",
       "modeLabel": {
-        "managed": "OPC 专属真实浏览器（可见）",
-        "managedHidden": "OPC 专属真实浏览器（隐藏）",
+        "managed": "Buddy 专属真实浏览器（可见）",
+        "managedHidden": "Buddy 专属真实浏览器（隐藏）",
         "attach": "直连日常 Chrome（独立 Tab）",
         "headless": "后台静默沙箱"
       },
@@ -504,10 +515,10 @@
       "progressAria": "浏览器安装进度（估算）",
       "progressNote": "百分比为估算值，实际耗时会受网络和本机探测情况影响。",
       "modeSectionTitle": "运行与连接方式",
-      "modeSectionDesc": "默认推荐 OPC 专属真实浏览器：既有完整登录态持久化，又完全隔离你的日常个人隐私。",
+      "modeSectionDesc": "默认推荐 Buddy 专属真实浏览器：既有完整登录态持久化，又完全隔离你的日常个人隐私。",
       "recommendedBadge": "推荐",
       "modes": {
-        "managedTitle": "OPC 专属真实浏览器",
+        "managedTitle": "Buddy 专属真实浏览器",
         "managedDesc": "调用本机正版 Chrome/Edge 启动独立窗口与持久档案，支持随时手动登录常用平台，多任务共享且彼此标签页隔离。",
         "attachTitle": "直连日常 Chrome",
         "attachDesc": "直接复用你日常 Chrome 中已经登录好的平台状态，仅操作专属锁定标签页（需在 Chrome 开启远程调试）。",
@@ -561,7 +572,7 @@
       "approvalHint": "关闭后，该类常规动作不再自动弹出权限确认卡片（显式人机接管仍有效）。",
       "approvalHintNavigation": "允许列表之外的导航仍然会先请求审批。",
       "footer": "遇到登录/验证码/注册确认时，Agent 会自动置顶真实窗口并通过对话卡片等你处理；完成后即可接着跑且登录态永久保留。",
-      "resetProfile": "清除 OPC 登录档案"
+      "resetProfile": "清除 Buddy 登录档案"
     },
     "desktop": {
       "title": "桌面应用",
@@ -737,21 +748,33 @@
       "removeConfirm": "删除「{{name}}」及其模型与密钥？此操作不可撤销。"
     },
     "compaction": {
-      "desc": "上下文接近模型上限时，自动把较早的对话总结成摘要。阈值按所选模型的上下文窗口计算。",
-      "model": "当前大脑模型",
-      "modelHint": "压缩阈值以这个模型的上下文窗口为基准。",
-      "contextHint": "上下文窗口 {{tokens}} tokens（可在模型页逐个调整）。",
+      "desc": "上下文接近触发阈值时，自动把较早的对话总结成摘要。Worker 结合真实窗口与安全留白计算，Router 统一按最高 272K 受控区间防幻觉与翻倍收费。",
+      "model": "当前基准与实际生效阈值",
+      "modelHint": "按实时上下文窗口与下方参数联合算出；可在模型页调整单个模型的上下文窗口。",
+      "workerRole": "Worker",
+      "routerRole": "Router",
+      "routerFollowsLlm": "跟随默认模型",
+      "contextHint": "窗口 {{tokens}} tok",
+      "contextFallbackHint": "未配置窗口，兜底按 {{tokens}} tok",
+      "routerCappedHint": "原生 {{raw}} tok（受控封顶 {{cap}} tok）",
+      "previewDisabled": "自动压缩已停用",
+      "previewTriggers": "后台压缩 {{bg}} tok · 阻塞压缩 {{blocking}} tok",
+      "previewBlockingOnly": "仅阻塞压缩 {{blocking}} tok（已关后台提前压缩）",
+      "previewSafety": "含安全留白 {{tokens}} tok",
       "title": "上下文压缩",
       "sectionDesc": "接近上限时自动摘要较早的对话，避免请求被截断。",
       "enabled": "自动压缩",
       "reserve": "触发阈值",
-      "reserveHint": "剩余可用上下文低于该值时开始压缩；推荐 {{recommended}}。",
+      "reserveHint": "至少为回答预留这么多的剩余可用空间；推荐 {{recommended}}。",
       "applyRecommended": "用推荐值",
       "keep": "保留最近对话",
       "keepHint": "这部分最近的上下文保持原文，不做摘要。",
       "background": "后台压缩提前量",
-      "backgroundHint": "比阻塞阈值再早这么多就开始后台压缩；0 表示关闭。",
-      "footnote": "这些参数直接透传给 pi 的 compaction 策略；改动在下一个 run 生效。"
+      "backgroundHint": "比阻塞阈值再早这么多就开始后台异步压缩；0 表示关闭。",
+      "safetyMargin": "大窗口额外安全空间",
+      "safetyMarginHint": "仅对 >128K 的 Worker 模型生效，在预留空间之上按窗口比例额外留出缓冲（1M 模型默认 15% 可稳压在 900K 以下）；0 表示不留白。",
+      "safetyPresetRecommended": "{{percent}}% 推荐",
+      "footnote": "参数修改后无需重启，对 Worker 与 Router 的下一轮对话即刻生效。"
     },
     "image": {
       "desc": "pi 的 image 模型类型。选定默认图片模型后，视觉产物会走它生成。",
@@ -1495,12 +1518,7 @@
       "routerModelNoChoices": "还没有可用的对话模型：请先在 设置 → 模型 → LLM 中配置密钥并启用模型。",
       "classifier": "分类模型",
       "classifierNone": "未配置（跳过此步骤）",
-      "classifierNoChoices": "尚未启用分类模型：请在 设置 → 模型 → Decision 中启用一个，否则此步骤会被跳过。",
-      "channelsLinkTitle": "外部应用接入已独立迁移",
-      "channelsLinkDesc": "无需本地端口或公网隧道，飞书、钉钉、Slack、企业微信、Telegram 与 GitHub 等外部平台现已统一通过「应用渠道」以长连接或条件轮询方式双向接入。",
-      "channelsLinkRow": "外部应用渠道（IM 群聊 / GitHub）",
-      "channelsLinkHint": "管理机器人凭证、配对审批、仓库监控、GitHub 工具与桌面同步策略。",
-      "channelsLinkAction": "前往应用渠道配置"
+      "classifierNoChoices": "尚未启用分类模型：请在 设置 → 模型 → Decision 中启用一个，否则此步骤会被跳过。"
     },
     "channels": {
       "description": "将 Buddy 真实接入飞书、钉钉、Slack、企业微信、Telegram 与 GitHub。即时感知外部消息或 Issue/PR 动态、自动同单直通，并支持 Router 与执行体主动回帖及研发协作。",
@@ -1585,7 +1603,7 @@
       },
       "slack": {
         "title": "Slack Bot（Socket Mode 长连接）",
-        "subtitle": "自动遵循 OPC「网络与代理」配置，无需公网地址即可通过 Socket Mode 双向收发 mrkdwn、表情与文件。",
+        "subtitle": "自动遵循 Buddy「网络与代理」配置，无需公网地址即可通过 Socket Mode 双向收发 mrkdwn、表情与文件。",
         "enableToggle": "启用 Slack 渠道",
         "botIdentity": "当前工作区与 Bot",
         "guideTitle": "Slack 开放平台 4 步极速配置指南（含 App Manifest）",
@@ -1639,14 +1657,14 @@
       },
       "telegram": {
         "title": "Telegram Bot（Long Polling 长轮询）",
-        "subtitle": "自动遵循 OPC「网络与代理」配置，无需公网域名即可双向收发富文本、话题消息与多媒体附件。",
+        "subtitle": "自动遵循 Buddy「网络与代理」配置，无需公网域名即可双向收发富文本、话题消息与多媒体附件。",
         "enableToggle": "启用 Telegram 渠道",
         "botIdentity": "当前 Bot 身份",
         "guideTitle": "Telegram @BotFather 4 步极速配置指南",
         "guideHint": "展开查看创建 Bot 与隐私模式说明",
         "step1": "在 Telegram 中私聊官方 @BotFather，发送 /newbot，按提示设置机器人显示名称与以 bot 结尾的用户名。",
         "step2": "复制 @BotFather 返回的 HTTP API Bot Token，粘贴到下方输入框（将使用系统钥匙串加密保存在本机）。",
-        "step3": "如有需要，在「自定义 Bot API 地址」填写反代镜像或自建服务端地址；留空默认直连官方 api.telegram.org 并自动走 OPC 代理。",
+        "step3": "如有需要，在「自定义 Bot API 地址」填写反代镜像或自建服务端地址；留空默认直连官方 api.telegram.org 并自动走 Buddy 代理。",
         "step4": "点击「测试连接」验证身份后打开右上角开关，向你的 Bot 发送 /start 或在群里 @bot 即可开始协作。",
         "privacyTip": "群聊提示：Telegram 默认 Privacy Mode 已支持在群内通过 @BotUsername 或回复机器人消息触发；若需开启「群白名单」或「全部群消息」，请在 @BotFather 发送 /setprivacy 并选择 Disable。",
         "botToken": "Bot Token",
@@ -1654,7 +1672,7 @@
         "tokenEmptyHint": "尚未保存 Bot Token。",
         "tokenSavedPlaceholder": "••••••••（已安全保存，留空则保持不变）",
         "apiBaseUrl": "自定义 Bot API 地址（可选）",
-        "apiBaseUrlHint": "留空默认使用官方 https://api.telegram.org 并自动遵循 OPC 全局代理；仅在自建 Local Bot API 或反代镜像时填写。",
+        "apiBaseUrlHint": "留空默认使用官方 https://api.telegram.org 并自动遵循 Buddy 全局代理；仅在自建 Local Bot API 或反代镜像时填写。",
         "addDmPlaceholder": "输入 Telegram 用户数字 ID（例如 123456789）",
         "addGroupPlaceholder": "输入 Telegram 群组 ID（例如 -1001234567890）",
         "mirrorHint": "开启后，来自 Telegram 的问题及 Buddy 的外部回复也会实时记录到桌面端主对话，便于随时切换设备衔接。",
@@ -1689,7 +1707,7 @@
         "notificationsTokenEmptyHint": "选填：主 Token 使用 Fine-grained PAT 且需要接收全账号跨仓库通知时填写（只需勾选 notifications 一个权限）；若主 Token 已是带 notifications 的 Classic PAT 可留空。",
         "notificationsTokenSavedPlaceholder": "••••••••（已安全保存，留空则保持不变）",
         "apiBaseUrl": "GitHub API 地址（可选）",
-        "apiBaseUrlHint": "留空默认官方 https://api.github.com 并自动遵循 OPC 代理；自建 GitHub Enterprise Server 可填写企业 API 地址（如 https://git.example.com/api/v3）。",
+        "apiBaseUrlHint": "留空默认官方 https://api.github.com 并自动遵循 Buddy 代理；自建 GitHub Enterprise Server 可填写企业 API 地址（如 https://git.example.com/api/v3）。",
         "pollInterval": "轮询周期（秒）",
         "pollIntervalHint": "范围 30–600 秒（默认 60 秒）；未更新时服务端返回 304 Not Modified，不消耗 API 配额。",
         "wakeWord": "本人唤醒词",
@@ -1916,6 +1934,8 @@
     "userApprove": "通过",
     "userReject": "否决",
     "userVerdict": "你的终审",
+    "showProcess": "查看执行细节",
+    "hideProcess": "收起执行细节",
     "failure": {
       "retryable": "运行中断",
       "rejected": "验收未通过",
@@ -2077,7 +2097,7 @@
       "title": "MCP 服务器",
       "description": "Model Context Protocol：把外部工具（数据库、内部 API、别人的服务）接进来，和内置工具一样出现在 Agent 的工具清单里。",
       "empty": "还没有接入任何 MCP 服务器。",
-      "emptyHint": "这一页现在是占位：OPC 还没有 MCP 客户端，所以这里没有可列出的东西。接上之后，每个服务器会像扩展一样列出来，带连接状态和它暴露的工具清单。",
+      "emptyHint": "这一页现在是占位：Buddy 还没有 MCP 客户端，所以这里没有可列出的东西。接上之后，每个服务器会像扩展一样列出来，带连接状态和它暴露的工具清单。",
       "needsTitle": "要接上它，至少需要",
       "needClient": "一个 stdio / SSE 客户端，按配置启动进程或连接端点，并处理重连与退出",
       "needTools": "把 MCP 的 tools 翻译成 pi-durable 的工具，名字加前缀，避免和内置工具撞名",
@@ -2102,7 +2122,7 @@
       "working": "处理中…",
       "groupDescription": "本机 Pi 扩展。开关在页面上方的「本机 Pi 扩展」里，关掉后所有 Agent 都不再安装它。",
       "trustTitle": "启用 {{name}}？",
-      "trustBody": "这是一个普通 JavaScript 扩展，不是沙箱插件。启用后它会在主进程里运行，权限和 OPC 本身相同。",
+      "trustBody": "这是一个普通 JavaScript 扩展，不是沙箱插件。启用后它会在主进程里运行，权限和 Buddy 本身相同。",
       "trustRisk": {
         "code": "可以执行任意代码，包括启动时",
         "data": "可以读取工作台数据库、工作区、API Key 与会话历史",
@@ -2112,7 +2132,7 @@
     },
     "skills": {
       "title": "内置技能",
-      "description": "OPC 专属精选技能，开启后自动为执行体提供文档处理与创意生产能力。",
+      "description": "Buddy 专属精选技能，开启后自动为助手提供文档处理与创意生产能力。",
       "sectionOffice": "办公文档套件",
       "sectionCreative": "创意与工作流",
       "sourceBuiltin": "内置",
@@ -2238,7 +2258,7 @@
       },
       "skills": {
         "title": "内置技能",
-        "description": "将已启用的 OPC 内置技能列进系统提示，并给 Agent 一个 read_skill 工具按需读全文。"
+        "description": "将已启用的 Buddy 内置技能列进系统提示，并给助手一个 read_skill 工具按需读全文。"
       },
       "browser": {
         "title": "浏览器控制",
@@ -2275,7 +2295,7 @@
     }
   },
   "onboarding": {
-    "ariaLabel": "OPC 个人助手新手引导",
+    "ariaLabel": "Buddy 个人助手新手引导",
     "skip": "跳过引导",
     "skipStep": "跳过",
     "laterConfig": "稍后配置",
@@ -2292,12 +2312,12 @@
       "done": "就绪"
     },
     "welcome": {
-      "brandName": "OPC",
-      "brandTagline": "本地优先的个人 AI 助手",
-      "badge": "全新升级 · 个人 AI 助手工作台",
+      "brandName": "Buddy",
+      "brandTagline": "你的个人 AI 助手",
+      "badge": "全新升级 · 个人 AI 助手",
       "titleLead": "陪在你桌面的 ",
       "titleAccent": "AI 得力伙伴。",
-      "subtitle": "日常对话、后台执行复杂任务、长期记住你的习惯、连接浏览器与 MCP 工具，以及你的北极熊桌面伙伴 Buddy，都在这里就位。",
+      "subtitle": "日常聊天、把事情交给后台办完再拿结果、长久记住你的习惯、按需连接常用工具，还有你的北极熊桌面伙伴 Buddy，都在这里就位。",
       "start": "开始快速配置",
       "skipToWorkspace": "直接进入工作台",
       "pressPrefix": "按",
@@ -2308,8 +2328,8 @@
       "capMemoryDesc": "记住你的称呼、语气偏好与常见习惯，越用越默契。",
       "capToolsTitle": "工具、技能与 MCP",
       "capToolsDesc": "联网检索、浏览器、桌面控制、定时任务一站打通。",
-      "capLocalTitle": "本机存储与审批",
-      "capLocalDesc": "数据与密钥加密留在本地，关键外发与操作需你拍板。"
+      "capLocalTitle": "隐私安心与确认",
+      "capLocalDesc": "数据与密钥加密保存在自己电脑上，关键外发与操作先请你确认。"
     },
     "profile": {
       "eyebrow": "第一步 · 认识你",
@@ -2354,6 +2374,10 @@
       "showAll": "查看全部 {{count}} 家",
       "collapse": "收起",
       "searchProviderPlaceholder": "搜索服务商名称或 ID…",
+      "wordlessAuth": "默认服务 · API Key",
+      "wordlessRegister": "前往官网注册",
+      "baseUrlLabel": "Base URL",
+      "baseUrlPreset": "已内置",
       "keyLabel": "{{provider}} API Key",
       "keyPlaceholderSaved": "••••••••（已保存，留空则不改动）",
       "keySave": "保存密钥",
@@ -2535,6 +2559,13 @@
       "paused": "已暂停",
       "finished": "已结束"
     },
+    "finishedSection": {
+      "title": "已结束计划",
+      "completedCount": "已完成 {{count}}",
+      "cancelledCount": "已取消 {{count}}",
+      "expand": "展开查看",
+      "collapse": "收起"
+    },
     "searchPlaceholder": "搜索计划名称、内容或时区…",
     "clearSearch": "清除搜索",
     "status": {
@@ -2575,6 +2606,8 @@
     },
     "lastRunAt": "上次 {{time}}",
     "historyToggle": "执行记录 ({{count}})",
+    "historyPopoverTitle": "最近执行",
+    "missedShort": "合并 {{count}} 次",
     "missedMerged": "合并 {{count}} 次错过触发",
     "actions": {
       "edit": "编辑计划",
@@ -2665,5 +2698,62 @@
     "tooLargeDesc": "当前文件体积为 {{size}}。为保持工作台内存轻量稳定，建议通过系统默认应用打开查看。",
     "unsupportedTitle": "暂不支持应用内直接预览该格式",
     "unsupportedDesc": "当前仅对现代 Office 文档（docx / xlsx / xlsm / csv / pptx）、PDF、HTML 与常见文本/图片提供应用内预览；旧版二进制文档（如 doc / xls / ppt）请使用系统应用打开。"
+  },
+  "updates": {
+    "modal": {
+      "badge": "有新版本可升级",
+      "title": "发现新版本 Buddy v{{version}}",
+      "noNotes": "本次更新包含体验优化与稳定性修复，建议下载安装以获得更好体验。"
+    },
+    "status": {
+      "idle": "检查是否有更新",
+      "checking": "正在检查是否有新版本…",
+      "available": "发现新版本 v{{version}}",
+      "upToDate": "当前已是最新版本",
+      "downloading": "正在下载 v{{version}} 安装包",
+      "ready": "新版本 v{{version}} 已下载就绪",
+      "error": "更新检查或下载未完成"
+    },
+    "desc": {
+      "idle": "点击右侧按钮立即检查来自 GitHub Releases 的最新版本。",
+      "available": "下载安装后即可使用新版功能，你现有的记忆、模型配置和对话记录会完整保留。",
+      "downloading": "已完成 {{percent}}%，你可以关闭弹窗继续聊天，下载完会提醒你安装。",
+      "lastChecked": "上次检查时间：{{time}}"
+    },
+    "readyHint": {
+      "win": "已完成安全校验。点击「立即安装并重启」将打开安装向导并自动退出当前 Buddy，原有数据不受影响。",
+      "mac": "已完成安全校验。点击「打开安装包 (.dmg)」后，只需将应用拖入「应用程序」文件夹替换即可，原有数据不受影响。",
+      "linux": "安装包已下载完成并打开所在目录，可按你的系统方式运行或安装。"
+    },
+    "actions": {
+      "checkNow": "检查更新",
+      "checking": "检查中…",
+      "downloadNow": "立即下载更新",
+      "goRelease": "前往发布页下载",
+      "downloadingPct": "下载中 {{percent}}%",
+      "installNow": "立即安装并重启",
+      "openDmg": "打开安装包 (.dmg)",
+      "openDownload": "查看下载目录",
+      "skip": "跳过本次更新",
+      "skippedChip": "已跳过此版本",
+      "later": "稍后",
+      "snoozedChip": "已延后提醒",
+      "viewNotes": "查看更新内容",
+      "hideNotes": "收起更新内容"
+    },
+    "autoCheckLabel": "自动检查并推送更新提醒",
+    "autoCheckHint": "后台发现新版本时，通过系统通知和应用内弹窗提醒你决定是否升级。",
+    "macUnsignedNote": "说明：当前桌面版暂未配置付费 Apple 开发者签名，macOS 会先下载 .dmg 安装镜像供你手动拖入「应用程序」替换更新。",
+    "linuxPackageNote": "说明：如通过 .deb / .rpm 包管理器安装，更新时需前往发布页获取新版安装包。",
+    "history": {
+      "subtitle": "GitHub 历史发布记录",
+      "toggleHint": "展开查看过往各版本的发布说明与更新重点。",
+      "refresh": "刷新列表",
+      "loading": "正在加载版本列表…",
+      "empty": "暂时还没有已发布的正式版本。",
+      "latest": "最新",
+      "viewNotes": "查看本版更新说明",
+      "noNotes": "暂无详细更新说明。"
+    }
   }
 }

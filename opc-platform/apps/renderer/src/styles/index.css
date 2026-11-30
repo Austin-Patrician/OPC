@@ -406,6 +406,12 @@
 .buddy-companion-peek:hover {
   transform: translate3d(34%, 0, 0) rotate(-9deg);
 }
+.buddy-companion-peek-left {
+  transform: translate3d(-52%, 0, 0) rotate(15deg);
+}
+.buddy-companion-peek-left:hover {
+  transform: translate3d(-34%, 0, 0) rotate(9deg);
+}
 .buddy-companion-bubble {
   position: absolute;
   bottom: calc(100% - 4px);
@@ -689,25 +695,6 @@
 }
 [data-theme='dark'] .buddy-search-modal {
   border-color: var(--border-strong);
-}
-[data-theme='dark'] .buddy-search-modal > div:first-child > div {
-  border-color: var(--border-strong);
-  background: var(--surface);
-}
-[data-theme='dark'] .buddy-search-modal nav,
-[data-theme='dark'] .buddy-search-modal nav + div {
-  border-color: var(--border-strong);
-}
-[data-theme='dark'] .buddy-search-modal nav + div label {
-  border-color: var(--border-strong);
-  background: var(--surface);
-}
-[data-theme='dark'] .buddy-search-modal button.group {
-  border-color: color-mix(in srgb, var(--border) 70%, transparent);
-}
-[data-theme='dark'] .buddy-search-modal button.group:hover,
-[data-theme='dark'] .buddy-search-modal button.group:focus-visible {
-  background: color-mix(in srgb, var(--surface) 75%, transparent);
 }
 .buddy-message-gutter {
   max-width: 760px;
@@ -2011,7 +1998,49 @@ dialog.opc-native-dialog::backdrop {
   animation: observatory-pulse 1.8s ease-in-out infinite;
 }
 
+/* Top-layer popover transitions for lightweight schedule run history */
+.opc-history-popover {
+  inset: auto;
+  margin: 0;
+  padding: 0;
+  flex-direction: column;
+  overflow: hidden;
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 160ms;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  transition-behavior: allow-discrete;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .opc-history-popover {
+    transform: scale(0.96);
+  }
+}
+
+.opc-history-popover:is(:popover-open, [data-popover-open='true']) {
+  display: flex;
+  opacity: 1;
+
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .opc-history-popover:is(:popover-open, [data-popover-open='true']) {
+    transform: scale(1);
+
+    @starting-style {
+      transform: scale(0.96);
+    }
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .opc-history-popover {
+    transition-duration: 80ms;
+  }
   .observatory-dot-pulse {
     animation: none !important;
   }

@@ -51,6 +51,7 @@ export function ProviderMark({ providerId, icon, label, size = 'sm', className }
   useEffect(() => setFailed(false), [icon, providerId]);
 
   const showIcon = Boolean(iconUrl) && !failed;
+  const fullBleed = showIcon && Boolean(visual.fullBleed);
 
   return (
     <span
@@ -58,7 +59,7 @@ export function ProviderMark({ providerId, icon, label, size = 'sm', className }
       className={cn(
         BOX[size],
         'relative flex shrink-0 items-center justify-center overflow-hidden font-bold tracking-tight',
-        showIcon ? 'bg-white ring-1 ring-black/5' : 'text-white',
+        showIcon ? (fullBleed ? 'bg-transparent' : 'bg-white ring-1 ring-black/5') : 'text-white',
         className,
       )}
       style={showIcon ? undefined : { backgroundColor: visual.color }}
@@ -69,7 +70,10 @@ export function ProviderMark({ providerId, icon, label, size = 'sm', className }
           alt=""
           loading="lazy"
           decoding="async"
-          className={cn('size-full object-contain', ICON_INSET[size])}
+          className={cn(
+            'size-full',
+            fullBleed ? 'scale-[1.145] object-cover' : cn('object-contain', ICON_INSET[size]),
+          )}
           onError={() => setFailed(true)}
         />
       ) : (

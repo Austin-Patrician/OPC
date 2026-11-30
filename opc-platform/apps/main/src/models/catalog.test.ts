@@ -241,7 +241,7 @@ describe('getCatalog default Wordless gateway', () => {
     expect(first?.baseUrl).toBe('https://newapi.20250230.xyz/v1');
     expect(first?.apis[0]).toBe('openai-completions');
     expect(first?.counts.chat).toBeGreaterThan(30);
-    expect(first?.counts.image).toBeGreaterThanOrEqual(10);
+    expect(first?.counts.image).toBe(5);
     expect(first?.counts.classifier).toBeGreaterThan(0);
     expect(first?.models.map((model) => model.id)).toEqual(
       expect.arrayContaining([
@@ -250,8 +250,6 @@ describe('getCatalog default Wordless gateway', () => {
         'gpt-image-2.5-sunburst',
         'gpt-image-2.6-flare',
         'gpt-image-2.6-sunburst',
-        'gemini-3-pro-image',
-        'gemini-3.1-flash-image',
         'deepseek-v4-pro',
         'deepseek-v4.1-flash',
         'kimi-k3',
@@ -276,6 +274,16 @@ describe('getCatalog default Wordless gateway', () => {
       'mimo-v2.6-flash',
       'deepseek-chat',
       'deepseek-flash',
+      'deepseek-v4-pro-0813',
+      'deepseek-reasoner',
+      'kimi-k2.6',
+      'kimi-k2.7-code',
+      'qwen4-max',
+      'qwen3.8-max',
+      'qwen3.8-flash',
+      'qwen3.7-max',
+      'qwen3.6-plus',
+      'glm-5.2',
       'gpt-5.5',
       'gpt-5.4',
       'gpt-5',
@@ -289,11 +297,19 @@ describe('getCatalog default Wordless gateway', () => {
       'gemini-2.5-pro',
       'gemini-2.5-flash',
       'gemini-2.5-flash-image',
+      'gemini-3-pro-image',
+      'gemini-3-pro-image-preview',
+      'gemini-3.1-flash-image',
+      'gemini-3.1-flash-image-preview',
+      'gemini-3.1-flash-lite-image',
+      'gemini-nano-banana-2.1',
       'grok-4.5',
       'grok-4.3',
     ]) {
       expect(wordlessIds.has(retiredId)).toBe(false);
     }
+    expect(first?.models.some((model) => model.id === 'gpt-6-luna' && model.type === 'chat')).toBe(false);
+    expect(first?.models.some((model) => model.id === 'gpt-6-luna' && model.type === 'classifier')).toBe(true);
     expect(first?.models.some((model) => model.api === 'openai-decisions')).toBe(true);
     expect(first?.models.some((model) => model.api === 'typesafe-system-one')).toBe(true);
   });

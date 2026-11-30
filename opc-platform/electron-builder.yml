@@ -1,5 +1,7 @@
 appId: com.opc.agent.workspace
 productName: OPC Agent 工作台
+artifactName: Buddy-${version}-${os}-${arch}.${ext}
+icon: build/icon.png
 directories:
   output: release
   buildResources: build
@@ -22,10 +24,14 @@ extraResources:
     to: skill-packs
     filter:
       - '**/*'
+      - '!**/__pycache__/**'
+      - '!**/*.pyc'
   - from: resources/skills
     to: skills
     filter:
       - '**/*'
+      - '!**/__pycache__/**'
+      - '!**/*.pyc'
 # Native addons and the loadable SQLite extension cannot run from inside asar.
 asarUnpack:
   - '**/*.node'
@@ -37,17 +43,47 @@ asarUnpack:
   - 'out/main/spreadsheetWorker.js'
 mac:
   category: public.app-category.productivity
+  minimumSystemVersion: '13.0.0'
+  icon: build/icon.png
   target:
-    - target: dir
-      arch:
-        - arm64
-  hardenedRuntime: true
+    - dmg
+    - zip
+  # Ad-hoc signing keeps Apple Silicon builds launchable without paid Developer ID certs.
+  identity: '-'
+  hardenedRuntime: false
   gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
+dmg:
+  title: Buddy
+  sign: false
 win:
+  icon: build/icon.ico
+  verifyUpdateCodeSignature: false
   target:
     - nsis
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: always
+  installerIcon: icon.ico
+  uninstallerIcon: icon.ico
 linux:
   target:
     - AppImage
+    - deb
+    - rpm
+  icon: build/icon.png
+  # Pin x64 across AppImage/deb/rpm so CI upload globs and release metadata stay consistent
+  # instead of diverging between x86_64 and amd64 per distro target.
+  artifactName: Buddy-${version}-linux-x64.${ext}
+  executableName: buddy
   category: Office
+  maintainer: Buddy Contributors <buddy@users.noreply.github.com>
+  vendor: Buddy
+publish:
+  provider: github
+  owner: Austin-Patrician
+  repo: OPC
+  releaseType: release

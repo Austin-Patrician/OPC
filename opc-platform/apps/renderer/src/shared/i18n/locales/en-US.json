@@ -1,6 +1,6 @@
 {
   "common": {
-    "appName": "OPC Agent Workspace",
+    "appName": "Buddy",
     "send": "Send",
     "cancel": "Cancel",
     "close": "Close",
@@ -76,6 +76,12 @@
       "system": "System",
       "from": "From date",
       "to": "To date",
+      "filterBySender": "Filter messages by {{name}}",
+      "today": "Today",
+      "last7Days": "Last 7 days",
+      "clearDates": "Clear",
+      "prevMonth": "Previous month",
+      "nextMonth": "Next month",
       "noResults": "No matching messages found",
       "loadMore": "Load more",
       "kind": {
@@ -306,8 +312,13 @@
     "previewText": "3 deliverables passed acceptance today.",
     "about": {
       "appTitle": "Buddy",
-      "tagline": "Local-first personal AI assistant · instant chat, background execution, memory & tools",
+      "tagline": "Your personal AI assistant · everyday chat, background tasks, memory & tools",
       "replayGuide": "Replay getting-started guide",
+      "projectHome": "Project home",
+      "updatesTitle": "Version & updates",
+      "releaseHistory": "Release history",
+      "supportTitle": "Local data & troubleshooting",
+      "openFolder": "Open folder",
       "versions": "Application & runtime",
       "appVersion": "App version",
       "platform": "Operating system",
@@ -315,14 +326,14 @@
       "dataDir": "Data directory",
       "copyPath": "Copy path",
       "copied": "Copied",
-      "envCheck": "Runtime environment check",
-      "envCheckHint": "Expand only when troubleshooting startup or local dependency issues.",
+      "envCheck": "System details & runtime check",
+      "envCheckHint": "Expand only when troubleshooting startup or local compatibility issues.",
       "envCheckCount": "{{count}} local runtime checks",
       "envCheckRun": "Re-run check",
       "envCheckRunning": "Checking…",
       "privacyFootnote": "Workspace history and encrypted credentials stay strictly local to this machine."
     },
-    "aboutDesc": "A local-first agent workspace. The daemon owns the data; this shell only renders it.",
+    "aboutDesc": "A personal AI assistant for everyday tasks — hand over what needs doing and get the finished result.",
     "tab": {
       "appearance": "Appearance",
       "models": "Models",
@@ -372,7 +383,7 @@
       "consolidation": "Memory consolidation"
     },
     "notifications": {
-      "description": "Receive native OS notifications when OPC needs your approval or finishes background work without pulling focus unnecessarily.",
+      "description": "Receive native OS notifications when Buddy needs your approval or finishes background work without pulling focus unnecessarily.",
       "testButton": "Send test notification",
       "testing": "Sending…",
       "testSent": "Test notification dispatched. If nothing appeared, check your OS notification permissions or Focus/Do Not Disturb status.",
@@ -434,7 +445,7 @@
     },
     "browser": {
       "title": "Personal Agent browser",
-      "description": "OPC's native browser capability runs your genuine installed Chrome/Edge with an isolated persistent profile, or attaches to your daily Chrome via pinned tabs.",
+      "description": "Buddy's native browser capability runs your genuine installed Chrome/Edge with an isolated persistent profile, or attaches to your daily Chrome via pinned tabs.",
       "heroTitle": "Web browser control",
       "moreActions": "More actions",
       "switchOn": "On",
@@ -453,7 +464,7 @@
       "resetNotice": "Browser profile cleared",
       "confirmStop": "Disable the browser runtime? Your login profile will be kept.",
       "confirmRemove": "Remove the agent-browser runtime? Your login profile will be kept.",
-      "confirmReset": "Clear OPC browser login state and site data? This cannot be undone (your daily Chrome profile is untouched).",
+      "confirmReset": "Clear Buddy browser login state and site data? This cannot be undone (your daily Chrome profile is untouched).",
       "openWindow": "Open Agent Browser",
       "openingWindow": "Opening…",
       "openWindowFailed": "Failed to open browser window",
@@ -484,8 +495,8 @@
       "attachProfileLabel": "Daily Chrome sessions",
       "runMode": "Run mode",
       "modeLabel": {
-        "managed": "OPC Companion Chrome (Visible)",
-        "managedHidden": "OPC Companion Chrome (Hidden)",
+        "managed": "Buddy Companion Chrome (Visible)",
+        "managedHidden": "Buddy Companion Chrome (Hidden)",
         "attach": "Daily Chrome (Pinned tab)",
         "headless": "Headless background sandbox"
       },
@@ -507,7 +518,7 @@
       "modeSectionDesc": "Managed Companion Chrome is recommended by default: real fingerprint & persistent logins without exposing your personal profile.",
       "recommendedBadge": "Recommended",
       "modes": {
-        "managedTitle": "OPC Companion Chrome",
+        "managedTitle": "Buddy Companion Chrome",
         "managedDesc": "Launches your installed Chrome/Edge with a dedicated persistent profile. Open anytime to pre-login; concurrent Workers isolate by tab.",
         "attachTitle": "Daily Chrome",
         "attachDesc": "Connects to your already signed-in everyday Chrome and confines the Agent to its own pinned tab.",
@@ -561,7 +572,7 @@
       "approvalHint": "When off, routine actions of this kind no longer ask before running (explicit takeovers still pause).",
       "approvalHintNavigation": "Navigation outside the allow list always asks for approval first.",
       "footer": "When login/CAPTCHA/registration confirmation is required, the Agent brings the real browser forward and waits for your takeover card.",
-      "resetProfile": "Clear OPC login profile"
+      "resetProfile": "Clear Buddy login profile"
     },
     "desktop": {
       "title": "Desktop apps",
@@ -737,10 +748,19 @@
       "removeConfirm": "Delete “{{name}}” with its models and key? This cannot be undone."
     },
     "compaction": {
-      "desc": "When the context approaches the model limit, older turns are summarized. Thresholds are relative to the selected model's window.",
-      "model": "Current brain model",
-      "modelHint": "Thresholds are computed against this model's context window.",
-      "contextHint": "Context window {{tokens}} tokens (editable per model).",
+      "desc": "Automatically summarize older turns before context gets too large. Workers use the real model window plus a safety margin, while Router stays within a 272K ceiling to avoid hallucinations and tiered price spikes.",
+      "model": "Active baselines & effective thresholds",
+      "modelHint": "Computed live from each model's context window and the controls below.",
+      "workerRole": "Worker",
+      "routerRole": "Router",
+      "routerFollowsLlm": "follows default LLM",
+      "contextHint": "Window {{tokens}} tok",
+      "contextFallbackHint": "Unset window, fallback {{tokens}} tok",
+      "routerCappedHint": "Native {{raw}} tok (capped to {{cap}} tok)",
+      "previewDisabled": "auto-compaction disabled",
+      "previewTriggers": "background {{bg}} tok · blocking {{blocking}} tok",
+      "previewBlockingOnly": "blocking only {{blocking}} tok (background disabled)",
+      "previewSafety": "includes {{tokens}} tok safety margin",
       "title": "Context compaction",
       "sectionDesc": "Summarize older turns before the request would be cut off.",
       "enabled": "Automatic compaction",
@@ -751,7 +771,10 @@
       "keepHint": "Kept verbatim, never summarized.",
       "background": "Background headroom",
       "backgroundHint": "Start a background compaction this much earlier; 0 disables.",
-      "footnote": "Passed straight to pi's compaction policy; applies to the next run."
+      "safetyMargin": "Large-window safety margin",
+      "safetyMarginHint": "Applied to >128K Worker models on top of trigger reserve (15% keeps 1M runs under 900K); 0 disables extra buffer.",
+      "safetyPresetRecommended": "{{percent}}% rec.",
+      "footnote": "Applies to both Worker and Router on the next turn without restarting."
     },
     "image": {
       "desc": "pi's image model type. The default image model will drive visual deliverables.",
@@ -1495,12 +1518,7 @@
       "routerModelNoChoices": "No chat model is available yet: add a key and enable one under Settings → Models → LLM.",
       "classifier": "Classifier model",
       "classifierNone": "Not configured (this step is skipped)",
-      "classifierNoChoices": "No classifier is enabled yet: enable one under Settings → Models → Decision, or this step will be skipped.",
-      "channelsLinkTitle": "External app connections moved to Channels",
-      "channelsLinkDesc": "Feishu, DingTalk, Slack, WeCom, Telegram, and GitHub now connect bidirectionally without local ports or tunnels.",
-      "channelsLinkRow": "External app channels (IM & GitHub)",
-      "channelsLinkHint": "Manage bot tokens, pairing approvals, GitHub repo watchers, built-in tools, and desktop mirroring.",
-      "channelsLinkAction": "Open Channels settings"
+      "classifierNoChoices": "No classifier is enabled yet: enable one under Settings → Models → Decision, or this step will be skipped."
     },
     "channels": {
       "description": "Connect Buddy to Feishu / Lark, DingTalk, Slack, WeCom, Telegram, and GitHub. Receive messages or Issue/PR updates, keep same-thread context via threadKey passthrough, and use built-in GitHub tools anywhere.",
@@ -1585,7 +1603,7 @@
       },
       "slack": {
         "title": "Slack Bot (Socket Mode)",
-        "subtitle": "Automatically follows OPC Network & Proxy settings. Bidirectional mrkdwn, reactions, and private file upload/download over Socket Mode.",
+        "subtitle": "Automatically follows Buddy Network & Proxy settings. Bidirectional mrkdwn, reactions, and private file upload/download over Socket Mode.",
         "enableToggle": "Enable Slack channel",
         "botIdentity": "Workspace & bot",
         "guideTitle": "4-step Slack setup guide (with App Manifest)",
@@ -1639,14 +1657,14 @@
       },
       "telegram": {
         "title": "Telegram Bot (Long Polling)",
-        "subtitle": "Automatically follows OPC Network & Proxy settings. Bidirectional rich HTML, Forum Topics, and media files without a public domain.",
+        "subtitle": "Automatically follows Buddy Network & Proxy settings. Bidirectional rich HTML, Forum Topics, and media files without a public domain.",
         "enableToggle": "Enable Telegram channel",
         "botIdentity": "Bot identity",
         "guideTitle": "4-step @BotFather setup guide",
         "guideHint": "Expand for Bot creation & Privacy Mode tips",
         "step1": "Open Telegram, chat with @BotFather, send /newbot, and choose a display name plus a username ending in \"bot\".",
         "step2": "Copy the HTTP API Bot Token from @BotFather and paste it below (encrypted in your OS keychain).",
-        "step3": "Optionally set a Custom Bot API Base URL for self-hosted or mirror endpoints; leave blank to use api.telegram.org through OPC's proxy.",
+        "step3": "Optionally set a Custom Bot API Base URL for self-hosted or mirror endpoints; leave blank to use api.telegram.org through Buddy's proxy.",
         "step4": "Click \"Test connection\", toggle on the switch, and send /start in a DM or @mention your bot in a group.",
         "privacyTip": "Group chat tip: Telegram's default Privacy Mode allows triggering via @BotUsername or replying to the bot's messages. To allow all group messages or chat allowlists, send /setprivacy -> Disable in @BotFather.",
         "botToken": "Bot Token",
@@ -1654,7 +1672,7 @@
         "tokenEmptyHint": "No Bot Token saved yet.",
         "tokenSavedPlaceholder": "•••••••• (saved securely; leave empty to keep)",
         "apiBaseUrl": "Custom Bot API Base URL (Optional)",
-        "apiBaseUrlHint": "Leave blank to use https://api.telegram.org via OPC global proxy; only set if using a mirror or self-hosted Bot API server.",
+        "apiBaseUrlHint": "Leave blank to use https://api.telegram.org via Buddy global proxy; only set if using a mirror or self-hosted Bot API server.",
         "addDmPlaceholder": "Enter numeric Telegram User ID (e.g. 123456789)",
         "addGroupPlaceholder": "Enter Telegram Group ID (e.g. -1001234567890)",
         "mirrorHint": "Keep inbound Telegram requests and Buddy's external replies visible in your desktop Assistant stream.",
@@ -1689,7 +1707,7 @@
         "notificationsTokenEmptyHint": "Optional: pair a read-only Classic PAT (only the 'notifications' scope checked) with a Fine-grained primary PAT for account-wide notifications without granting Classic repo access.",
         "notificationsTokenSavedPlaceholder": "•••••••• (saved securely; leave empty to keep)",
         "apiBaseUrl": "GitHub API Base URL (Optional)",
-        "apiBaseUrlHint": "Leave blank to use https://api.github.com through OPC's proxy, or enter your GitHub Enterprise Server API URL (e.g. https://git.example.com/api/v3).",
+        "apiBaseUrlHint": "Leave blank to use https://api.github.com through Buddy's proxy, or enter your GitHub Enterprise Server API URL (e.g. https://git.example.com/api/v3).",
         "pollInterval": "Poll interval (seconds)",
         "pollIntervalHint": "30-600s (default 60s). Conditional 304 Not Modified responses consume zero API rate limit.",
         "wakeWord": "Self wake word",
@@ -1916,6 +1934,8 @@
     "userApprove": "Approve",
     "userReject": "Reject",
     "userVerdict": "Your sign-off",
+    "showProcess": "Execution details",
+    "hideProcess": "Hide execution details",
     "failure": {
       "retryable": "Run interrupted",
       "rejected": "Acceptance failed",
@@ -2077,7 +2097,7 @@
       "title": "MCP servers",
       "description": "Model Context Protocol: bring in outside tools (databases, internal APIs, someone else's service) so they show up in an agent's tool list like the built-in ones.",
       "empty": "No MCP server is connected.",
-      "emptyHint": "This tab is a placeholder: OPC has no MCP client yet, so there is nothing real to list. Once it exists, each server appears here the way extensions do — with its connection state and the tools it exposes.",
+      "emptyHint": "This tab is a placeholder: Buddy has no MCP client yet, so there is nothing real to list. Once it exists, each server appears here the way extensions do — with its connection state and the tools it exposes.",
       "needsTitle": "Getting there needs at least",
       "needClient": "A stdio / SSE client that starts the process or connects to the endpoint, with reconnect and exit handling",
       "needTools": "A translation from MCP tools to pi-durable tools, prefixed so names cannot collide with built-ins",
@@ -2102,7 +2122,7 @@
       "working": "Working…",
       "groupDescription": "A Pi extension on this machine. Its switch lives in \"Pi extensions on this machine\" above; turning it off removes it from every agent.",
       "trustTitle": "Enable {{name}}?",
-      "trustBody": "This extension is ordinary JavaScript, not a sandboxed plugin. Once enabled it runs inside the main process with the same rights as OPC itself.",
+      "trustBody": "This extension is ordinary JavaScript, not a sandboxed plugin. Once enabled it runs inside the main process with the same rights as Buddy itself.",
       "trustRisk": {
         "code": "Runs any code, including on startup",
         "data": "Can read the workspace database, workspaces, API keys and session history",
@@ -2112,7 +2132,7 @@
     },
     "skills": {
       "title": "Built-in skills",
-      "description": "Curated OPC built-in skills for document processing and creative production.",
+      "description": "Curated Buddy built-in skills for document processing and creative production.",
       "sectionOffice": "Office Document Suite",
       "sectionCreative": "Creative & Workflows",
       "sourceBuiltin": "Built-in",
@@ -2238,7 +2258,7 @@
       },
       "skills": {
         "title": "Built-in skills",
-        "description": "Lists enabled OPC built-in skills in the system prompt and gives the agent a read_skill tool to load full instructions on demand."
+        "description": "Lists enabled Buddy built-in skills in the system prompt and gives the assistant a read_skill tool to load full instructions on demand."
       },
       "browser": {
         "title": "Browser control",
@@ -2275,12 +2295,12 @@
     }
   },
   "onboarding": {
-    "ariaLabel": "OPC Personal Assistant guide",
+    "ariaLabel": "Buddy Personal Assistant guide",
     "skip": "Skip guide",
     "skipStep": "Skip",
     "laterConfig": "Later",
     "next": "Next",
-    "finish": "Start using OPC",
+    "finish": "Start using Buddy",
     "backHome": "Back to welcome",
     "back": "Back",
     "backToEdit": "Back to edit",
@@ -2292,12 +2312,12 @@
       "done": "Ready"
     },
     "welcome": {
-      "brandName": "OPC",
-      "brandTagline": "Local-first personal AI assistant",
-      "badge": "Redesigned · Personal AI Workspace",
+      "brandName": "Buddy",
+      "brandTagline": "Your personal AI assistant",
+      "badge": "Personal AI Assistant",
       "titleLead": "Your desktop ",
       "titleAccent": "AI partner.",
-      "subtitle": "Instant chat, background execution, long-term memory, browser & MCP tools, and your desktop companion Buddy — all ready in one workspace.",
+      "subtitle": "Everyday chat, background task execution that delivers finished results, long-term memory, helpful tools, and your desktop companion Buddy — all in one place.",
       "start": "Quick setup",
       "skipToWorkspace": "Enter workspace",
       "pressPrefix": "Press",
@@ -2308,8 +2328,8 @@
       "capMemoryDesc": "Remembers your name, tone, rules and ongoing context over time.",
       "capToolsTitle": "Tools, skills & MCP",
       "capToolsDesc": "Web search, browser, desktop control, skills and scheduled runs.",
-      "capLocalTitle": "Local-first & approvals",
-      "capLocalDesc": "Data and API keys stay encrypted locally; external actions ask first."
+      "capLocalTitle": "Privacy & your approval",
+      "capLocalDesc": "Data and API keys stay encrypted on your device; external actions ask first."
     },
     "profile": {
       "eyebrow": "Step 1 · About you",
@@ -2354,6 +2374,10 @@
       "showAll": "Show all {{count}}",
       "collapse": "Collapse",
       "searchProviderPlaceholder": "Search provider name or ID…",
+      "wordlessAuth": "Built-in · API Key",
+      "wordlessRegister": "Register at Wordless",
+      "baseUrlLabel": "Base URL",
+      "baseUrlPreset": "Pre-filled",
       "keyLabel": "{{provider}} API key",
       "keyPlaceholderSaved": "•••••••• (saved — leave blank to keep)",
       "keySave": "Save key",
@@ -2535,6 +2559,13 @@
       "paused": "Paused",
       "finished": "Ended"
     },
+    "finishedSection": {
+      "title": "Ended schedules",
+      "completedCount": "{{count}} completed",
+      "cancelledCount": "{{count}} cancelled",
+      "expand": "Expand",
+      "collapse": "Collapse"
+    },
     "searchPlaceholder": "Search title, prompt or timezone…",
     "clearSearch": "Clear search",
     "status": {
@@ -2575,6 +2606,8 @@
     },
     "lastRunAt": "Last {{time}}",
     "historyToggle": "Runs ({{count}})",
+    "historyPopoverTitle": "Recent runs",
+    "missedShort": "+{{count}} missed",
     "missedMerged": "Coalesced {{count}} missed",
     "actions": {
       "edit": "Edit schedule",
@@ -2665,5 +2698,62 @@
     "tooLargeDesc": "This file is {{size}}. To keep workspace memory low, please open it with your system default app.",
     "unsupportedTitle": "In-app preview is not supported for this format",
     "unsupportedDesc": "In-app preview supports modern Office documents (docx / xlsx / xlsm / csv / pptx), PDF, HTML, text, and images. Legacy binary formats (doc / xls / ppt) can be opened with your system app."
+  },
+  "updates": {
+    "modal": {
+      "badge": "New release ready",
+      "title": "Buddy v{{version}} is available",
+      "noNotes": "This release includes stability improvements and new refinements. Update whenever you're ready."
+    },
+    "status": {
+      "idle": "Check for updates",
+      "checking": "Checking for updates…",
+      "available": "Version v{{version}} is available",
+      "upToDate": "Buddy is up to date",
+      "downloading": "Downloading Buddy v{{version}}",
+      "ready": "Buddy v{{version}} is ready to install",
+      "error": "Could not complete update check"
+    },
+    "desc": {
+      "idle": "Click Check now to look for the latest stable GitHub release.",
+      "available": "Your chats, memories, preferences, and API credentials stay intact after updating.",
+      "downloading": "{{percent}}% downloaded — you can close this dialog and keep chatting while it finishes.",
+      "lastChecked": "Last checked: {{time}}"
+    },
+    "readyHint": {
+      "win": "Checksum verified. Click Install & restart to launch the setup wizard and close Buddy cleanly.",
+      "mac": "Checksum verified. Click Open DMG, then drag the app to Applications to replace your current copy.",
+      "linux": "Package downloaded and verified. Opening your download folder to install or run it."
+    },
+    "actions": {
+      "checkNow": "Check now",
+      "checking": "Checking…",
+      "downloadNow": "Download update",
+      "goRelease": "Open release page",
+      "downloadingPct": "Downloading {{percent}}%",
+      "installNow": "Install & restart",
+      "openDmg": "Open DMG",
+      "openDownload": "Open downloads",
+      "skip": "Skip this version",
+      "skippedChip": "Skipped",
+      "later": "Later",
+      "snoozedChip": "Snoozed",
+      "viewNotes": "View release notes",
+      "hideNotes": "Hide release notes"
+    },
+    "autoCheckLabel": "Automatically check & notify me of updates",
+    "autoCheckHint": "Show a desktop notification and gentle in-app prompt when a newer stable version arrives.",
+    "macUnsignedNote": "Note: Because this build uses free ad-hoc signing without a paid Apple Developer certificate, macOS updates download the DMG so you can drag it to Applications.",
+    "linuxPackageNote": "Note: System package installs (.deb / .rpm) open the GitHub Release page so you can install the matching package.",
+    "history": {
+      "subtitle": "Published release history",
+      "toggleHint": "Expand to browse past versions and release notes from GitHub.",
+      "refresh": "Refresh",
+      "loading": "Loading releases…",
+      "empty": "No published stable releases found yet.",
+      "latest": "Latest",
+      "viewNotes": "View release notes",
+      "noNotes": "No release notes provided."
+    }
   }
 }
