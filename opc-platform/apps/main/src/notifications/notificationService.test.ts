@@ -303,4 +303,32 @@ describe('NotificationService', () => {
     linuxService.dispose();
     db.close();
   });
+
+  it('invokes ensureWindow when notification is clicked after main window was closed', () => {
+    const db = openCompanyDatabase(':memory:');
+    const store = new NotificationSettingsStore(db);
+    const fake = createFakeRuntime('win32');
+    const fakeWin = createFakeWindow();
+    const ensureWindow = vi.fn(() => fakeWin.win);
+
+    const service = new NotificationService({
+      settingsStore: store,
+      getAssistantName: () => 'Buddy',
+      getWindow: () => null,
+      ensureWindow,
+      getWindowState: () => ({ windowVisible: false, windowFocused: false, windowMinimized: false }),
+      runtime: fake.runtime,
+    });
+
+    expect(service.notifyReply({ conversationId: 'dm-router', text: 'Done' })).toBe(true);
+    fake.created[0]?.emit('click');
+
+    expect(ensureWindow).toHaveBeenCalledTimes(1);
+    expect(fakeWin.calls).toContain('restore');
+    expect(fakeWin.calls).toContain('show');
+    expect(fakeWin.calls).toContain('focus');
+
+    service.dispose();
+    db.close();
+  });
 });

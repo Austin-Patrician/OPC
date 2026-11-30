@@ -3,9 +3,20 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   APP_PRODUCT_NAME,
   APP_USER_MODEL_ID,
+  DEV_APP_USER_MODEL_ID,
+  LEGACY_APP_PRODUCT_NAME,
   ensureWindowsDevStartMenuShortcut,
   resolveBrandIconPath,
+  resolveWindowsAppUserModelId,
 } from './brandIcon';
+
+describe('resolveWindowsAppUserModelId', () => {
+  it('separates packaged and unpackaged dev AppUserModelIDs', () => {
+    expect(resolveWindowsAppUserModelId(true)).toBe(APP_USER_MODEL_ID);
+    expect(resolveWindowsAppUserModelId(false)).toBe(DEV_APP_USER_MODEL_ID);
+    expect(APP_USER_MODEL_ID).not.toBe(DEV_APP_USER_MODEL_ID);
+  });
+});
 
 describe('resolveBrandIconPath', () => {
   it('prefers resources/brand when packaged and repo build/icon in dev', () => {
@@ -90,26 +101,22 @@ describe('ensureWindowsDevStartMenuShortcut', () => {
     expect(write).not.toHaveBeenCalled();
   });
 
-  it('creates when missing, skips when matching, and replaces when stale', () => {
+  it('creates Buddy (Dev).lnk with DEV_APP_USER_MODEL_ID and removes legacy shortcut', () => {
     const icon = path.resolve('build/icon.ico');
     const script = path.resolve('out/main/index.js');
     const appDataDir = path.join('C:', 'Users', 'u', 'AppData', 'Roaming');
-    const expectedShortcut = path.join(
-      appDataDir,
-      'Microsoft',
-      'Windows',
-      'Start Menu',
-      'Programs',
-      `${APP_PRODUCT_NAME} (Dev).lnk`,
-    );
+    const programsDir = path.join(appDataDir, 'Microsoft', 'Windows', 'Start Menu', 'Programs');
+    const expectedShortcut = path.join(programsDir, `${APP_PRODUCT_NAME} (Dev).lnk`);
+    const legacyShortcut = path.join(programsDir, `${LEGACY_APP_PRODUCT_NAME} (Dev).lnk`);
 
     const mkdir = vi.fn();
+    const unlink = vi.fn();
     const write = vi.fn(() => true);
     const read = vi.fn(() => ({
       target: 'C:\\node_modules\\electron\\electron.exe',
       args: `"${script}"`,
       icon,
-      appUserModelId: APP_USER_MODEL_ID,
+      appUserModelId: DEV_APP_USER_MODEL_ID,
     }));
 
     expect(
@@ -123,18 +130,20 @@ describe('ensureWindowsDevStartMenuShortcut', () => {
         cwd: 'E:\\repo',
         scriptArg: script,
         iconPath: icon,
-        existsSync: () => false,
+        existsSync: (target) => target === legacyShortcut,
         mkdirSync: mkdir,
+        unlinkSync: unlink,
         readShortcutLink: read,
         writeShortcutLink: write,
       }),
     ).toBe(true);
+    expect(unlink).toHaveBeenCalledWith(legacyShortcut);
     expect(mkdir).toHaveBeenCalledTimes(1);
     expect(write).toHaveBeenCalledWith(
       expectedShortcut,
       'create',
       expect.objectContaining({
-        appUserModelId: APP_USER_MODEL_ID,
+        appUserModelId: DEV_APP_USER_MODEL_ID,
         icon,
         iconIndex: 0,
       }),
@@ -153,19 +162,20 @@ describe('ensureWindowsDevStartMenuShortcut', () => {
         cwd: 'E:\\repo',
         scriptArg: script,
         iconPath: icon,
-        existsSync: () => true,
+        existsSync: (target) => target === expectedShortcut,
         mkdirSync: mkdir,
+        unlinkSync: unlink,
         readShortcutLink: read,
         writeShortcutLink: write,
       }),
     ).toBe(true);
     expect(write).not.toHaveBeenCalled();
 
-    // Stale icon gets replaced.
+    // Legacy APP_USER_MODEL_ID on Buddy (Dev).lnk gets replaced with DEV_APP_USER_MODEL_ID.
     read.mockReturnValueOnce({
       target: 'C:\\node_modules\\electron\\electron.exe',
       args: `"${script}"`,
-      icon: 'C:\\old.ico',
+      icon,
       appUserModelId: APP_USER_MODEL_ID,
     });
     expect(
@@ -179,8 +189,9 @@ describe('ensureWindowsDevStartMenuShortcut', () => {
         cwd: 'E:\\repo',
         scriptArg: script,
         iconPath: icon,
-        existsSync: () => true,
+        existsSync: (target) => target === expectedShortcut,
         mkdirSync: mkdir,
+        unlinkSync: unlink,
         readShortcutLink: read,
         writeShortcutLink: write,
       }),

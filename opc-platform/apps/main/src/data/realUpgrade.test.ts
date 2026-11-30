@@ -1,4 +1,4 @@
-import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
@@ -13,11 +13,11 @@ import { SCHEMA_VERSION } from './schema';
  * 作用域、有 'boss' 的验收记录、有几十条记忆。这个用例只在能找到那份库时运行，
  * 找不到就跳过（CI 上本来就没有）。**它只读副本**：原库一个字节都不碰。
  */
-const REAL_DB = path.join(
-  process.env.APPDATA ?? '',
-  'OPC Agent 工作台',
-  'company.db',
-);
+const REAL_DB_CANDIDATES = [
+  path.join(process.env.APPDATA ?? '', 'Buddy', 'company.db'),
+  path.join(process.env.APPDATA ?? '', 'OPC Agent 工作台', 'company.db'),
+];
+const REAL_DB = REAL_DB_CANDIDATES.find((candidate) => existsSync(candidate)) ?? REAL_DB_CANDIDATES[0]!;
 
 function copyRealDatabase(): string | null {
   const dir = mkdtempSync(path.join(tmpdir(), 'opc-v33-'));

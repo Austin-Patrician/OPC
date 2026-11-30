@@ -310,6 +310,25 @@ export function shouldShowBuddyOverlay(
   return true;
 }
 
+/**
+ * Evaluates whether `mainWindow` is actually visible on-screen rather than
+ * minimized, hidden, or parked at Win32's `(-32000, -32000)` sentinel bounds
+ * while Chromium/DWM transition events settle.
+ */
+export function isMainWindowActuallyVisible(input: {
+  exists: boolean;
+  destroyed: boolean;
+  visible: boolean;
+  minimized: boolean;
+  minimizedLatch?: boolean;
+  bounds?: BuddyRect | null;
+}): boolean {
+  if (!input.exists || input.destroyed) return false;
+  if (!input.visible || input.minimized || input.minimizedLatch) return false;
+  if (input.bounds && !isValidTrackedMainBounds(input.bounds)) return false;
+  return true;
+}
+
 export interface BuddyWindowServiceOptions {
   mainDir: string;
   isDev: boolean;
@@ -328,6 +347,9 @@ export class BuddyWindowService {
   private buddyReady = false;
   private state: BuddyOverlayState | null = null;
   private interactive = false;
+  private mainMinimized = false;
+  private mainMinimizedAt = 0;
+  private visibilityTimers: Array<ReturnType<typeof setTimeout>> = [];
   private prePeekBounds: BuddyRect | null = null;
   private peekBottomOffset: number | null = null;
   private lastAppliedBounds: BuddyRect | null = null;
@@ -347,25 +369,83 @@ export class BuddyWindowService {
 
   attachMainWindow(win: BrowserWindow): void {
     this.unbindMainListeners?.();
+    this.clearVisibilityTimers();
     this.mainWindow = win;
+    this.mainMinimized = !win.isDestroyed() && win.isMinimized();
+    this.mainMinimizedAt = this.mainMinimized ? Date.now() : 0;
 
     // Sync solely from post-commit canonical `mainWindow.getBounds()` on every `move`/`resize`:
     // mixing Win32 `will-move` (`WM_MOVING`, which includes invisible thick-frame border insets
     // on `titleBarStyle: 'hidden'`) or dropping intermediate frames causes severe drag jitter.
-    const handleMoveOrResize = () => {
-      this.syncAnchoredBoundsToMain(false);
+    const handleBoundsTransition = (final: boolean) => {
+      if (final) this.cachedWorkArea = null;
+      if (win.isDestroyed()) return;
+      const bounds = this.safeWindowBounds(win);
+      const hiddenOrMinimized =
+        win.isMinimized() || !win.isVisible() || (bounds !== null && !isValidTrackedMainBounds(bounds));
+      if (hiddenOrMinimized) {
+        this.syncMainWindowVisibility();
+        this.scheduleVisibilityRecheck();
+        return;
+      }
+      // Recover if the OS restored the window (e.g. Win+D toggle) without emitting `restore`/`focus`.
+      if (this.mainMinimized && Date.now() - this.mainMinimizedAt > 250) {
+        this.mainMinimized = false;
+      }
+      if (
+        !this.mainMinimized &&
+        this.state &&
+        !this.state.screenPosition &&
+        (!this.buddyWindow || !this.buddyWindow.isVisible())
+      ) {
+        this.syncMainWindowVisibility();
+        return;
+      }
+      this.syncAnchoredBoundsToMain(final);
     };
-    const handleFinalBoundsChange = () => {
-      this.cachedWorkArea = null;
-      this.syncAnchoredBoundsToMain(true);
+
+    const handleMoveOrResize = () => handleBoundsTransition(false);
+    const handleFinalBoundsChange = () => handleBoundsTransition(true);
+    const handleMaximize = () => {
+      this.mainMinimized = false;
+      handleBoundsTransition(true);
+      this.scheduleVisibilityRecheck();
     };
-    const handleVisibilityChange = () => {
+    const handleUnmaximize = () => {
+      if (!win.isDestroyed() && !win.isMinimized()) {
+        this.mainMinimized = false;
+      }
+      handleBoundsTransition(true);
+    };
+    const handleMinimize = () => {
+      this.mainMinimized = true;
+      this.mainMinimizedAt = Date.now();
       this.syncMainWindowVisibility();
+      this.scheduleVisibilityRecheck();
+    };
+    const handleRestore = () => {
+      this.mainMinimized = false;
+      this.syncMainWindowVisibility();
+      this.scheduleVisibilityRecheck();
+    };
+    const handleShowOrFocus = () => {
+      if (!win.isDestroyed() && !win.isMinimized()) {
+        this.mainMinimized = false;
+      }
+      this.syncMainWindowVisibility();
+      this.scheduleVisibilityRecheck();
+    };
+    const handleHideOrBlur = () => {
+      this.syncMainWindowVisibility();
+      this.scheduleVisibilityRecheck();
     };
     const handleClosed = () => {
+      this.clearVisibilityTimers();
       this.unbindMainListeners?.();
       this.unbindMainListeners = null;
       this.mainWindow = null;
+      this.mainMinimized = false;
+      this.mainMinimizedAt = 0;
       this.cancelDragSession();
       this.destroyBuddyWindow();
     };
@@ -374,26 +454,31 @@ export class BuddyWindowService {
     win.on('moved', handleFinalBoundsChange);
     win.on('resize', handleMoveOrResize);
     win.on('resized', handleFinalBoundsChange);
-    win.on('maximize', handleFinalBoundsChange);
-    win.on('unmaximize', handleFinalBoundsChange);
-    win.on('minimize', handleVisibilityChange);
-    win.on('restore', handleVisibilityChange);
-    win.on('hide', handleVisibilityChange);
-    win.on('show', handleVisibilityChange);
+    win.on('maximize', handleMaximize);
+    win.on('unmaximize', handleUnmaximize);
+    win.on('minimize', handleMinimize);
+    win.on('restore', handleRestore);
+    win.on('hide', handleHideOrBlur);
+    win.on('blur', handleHideOrBlur);
+    win.on('show', handleShowOrFocus);
+    win.on('focus', handleShowOrFocus);
     win.on('closed', handleClosed);
 
     this.unbindMainListeners = () => {
+      this.clearVisibilityTimers();
       if (!win.isDestroyed()) {
         win.off('move', handleMoveOrResize);
         win.off('moved', handleFinalBoundsChange);
         win.off('resize', handleMoveOrResize);
         win.off('resized', handleFinalBoundsChange);
-        win.off('maximize', handleFinalBoundsChange);
-        win.off('unmaximize', handleFinalBoundsChange);
-        win.off('minimize', handleVisibilityChange);
-        win.off('restore', handleVisibilityChange);
-        win.off('hide', handleVisibilityChange);
-        win.off('show', handleVisibilityChange);
+        win.off('maximize', handleMaximize);
+        win.off('unmaximize', handleUnmaximize);
+        win.off('minimize', handleMinimize);
+        win.off('restore', handleRestore);
+        win.off('hide', handleHideOrBlur);
+        win.off('blur', handleHideOrBlur);
+        win.off('show', handleShowOrFocus);
+        win.off('focus', handleShowOrFocus);
         win.off('closed', handleClosed);
       }
     };
@@ -423,10 +508,7 @@ export class BuddyWindowService {
 
     const visible = this.isOverlayVisible(next);
     if (!visible) {
-      this.cancelDragSession();
-      if (this.buddyWindow && !this.buddyWindow.isDestroyed()) {
-        this.buddyWindow.hide();
-      }
+      this.hideBuddyWindow();
       return;
     }
 
@@ -667,11 +749,60 @@ export class BuddyWindowService {
   }
 
   dispose(): void {
+    this.clearVisibilityTimers();
     this.cancelDragSession();
     this.unbindMainListeners?.();
     this.unbindMainListeners = null;
     this.mainWindow = null;
+    this.mainMinimized = false;
+    this.mainMinimizedAt = 0;
     this.destroyBuddyWindow();
+  }
+
+  private safeWindowBounds(win: BrowserWindow): BuddyRect | null {
+    try {
+      return win.getBounds();
+    } catch {
+      return null;
+    }
+  }
+
+  private clearVisibilityTimers(): void {
+    while (this.visibilityTimers.length > 0) {
+      const timer = this.visibilityTimers.pop();
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private scheduleVisibilityRecheck(): void {
+    this.clearVisibilityTimers();
+    for (const delayMs of [60, 200]) {
+      const timer = setTimeout(() => {
+        if (!this.mainWindow || this.mainWindow.isDestroyed()) return;
+        const bounds = this.safeWindowBounds(this.mainWindow);
+        if (
+          this.mainMinimized &&
+          Date.now() - this.mainMinimizedAt >= 180 &&
+          this.mainWindow.isVisible() &&
+          !this.mainWindow.isMinimized() &&
+          bounds !== null &&
+          isValidTrackedMainBounds(bounds)
+        ) {
+          this.mainMinimized = false;
+        }
+        this.syncMainWindowVisibility();
+      }, delayMs);
+      timer.unref?.();
+      this.visibilityTimers.push(timer);
+    }
+  }
+
+  private hideBuddyWindow(): void {
+    this.cancelDragSession();
+    this.setInteractive(false);
+    if (this.buddyWindow && !this.buddyWindow.isDestroyed()) {
+      this.buddyWindow.hide();
+    }
   }
 
   private adoptLegacyStateIfNeeded(next: BuddyOverlayState): BuddyOverlayState {
@@ -704,12 +835,16 @@ export class BuddyWindowService {
   }
 
   private isMainWindowVisible(): boolean {
-    return Boolean(
-      this.mainWindow &&
-        !this.mainWindow.isDestroyed() &&
-        this.mainWindow.isVisible() &&
-        !this.mainWindow.isMinimized(),
-    );
+    const win = this.mainWindow;
+    if (!win || win.isDestroyed()) return false;
+    return isMainWindowActuallyVisible({
+      exists: true,
+      destroyed: false,
+      visible: win.isVisible(),
+      minimized: win.isMinimized(),
+      minimizedLatch: this.mainMinimized,
+      bounds: this.safeWindowBounds(win),
+    });
   }
 
   private isOverlayVisible(state: BuddyOverlayState | null): boolean {
@@ -860,16 +995,14 @@ export class BuddyWindowService {
 
   private syncMainWindowVisibility(): void {
     if (!this.state) return;
+    if (!this.isOverlayVisible(this.state)) {
+      this.hideBuddyWindow();
+      return;
+    }
+
     const adopted = this.adoptLegacyStateIfNeeded(this.state);
     this.state = adopted;
     this.resetBoundsTrackingCache();
-
-    if (!this.isOverlayVisible(adopted)) {
-      if (this.buddyWindow && !this.buddyWindow.isDestroyed() && this.buddyWindow.isVisible()) {
-        this.buddyWindow.hide();
-      }
-      return;
-    }
 
     const win = this.buddyWindow;
     if (!win || win.isDestroyed() || !this.buddyReady) {
@@ -960,6 +1093,8 @@ export class BuddyWindowService {
         }
         this.applyBuddyBounds(win, bounds);
         win.showInactive();
+      } else {
+        this.hideBuddyWindow();
       }
     });
 

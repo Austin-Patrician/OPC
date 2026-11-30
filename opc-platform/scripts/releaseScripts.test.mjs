@@ -58,13 +58,13 @@ afterEach(() => {
 describe('verifyUnpackedDirectory', () => {
   it('passes complete macOS, Windows, and Linux unpacked layouts', () => {
     const macRoot = makeTempDir('buddy-mac-');
-    populateCompleteResources(path.join(macRoot, 'OPC Agent 工作台.app', 'Contents', 'Resources'));
+    populateCompleteResources(path.join(macRoot, 'Buddy.app', 'Contents', 'Resources'));
     const macResult = verifyUnpackedDirectory(macRoot);
     expect(macResult.found.platform).toBe('darwin');
     expect(macResult.failed).toHaveLength(0);
 
     const winRoot = makeTempDir('buddy-win-');
-    writeFixtureFile(winRoot, 'OPC Agent 工作台.exe', 'mz');
+    writeFixtureFile(winRoot, 'Buddy.exe', 'mz');
     populateCompleteResources(path.join(winRoot, 'resources'));
     const winResult = verifyUnpackedDirectory(winRoot);
     expect(winResult.found.platform).toBe('win32');

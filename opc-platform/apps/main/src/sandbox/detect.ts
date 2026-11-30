@@ -57,20 +57,23 @@ export function defaultDeniedRoots(): string[] {
   if (process.platform === 'darwin') {
     roots.push(
       path.join(home, 'Library', 'Keychains'),
+      path.join(home, 'Library', 'Application Support', 'Buddy'),
       path.join(home, 'Library', 'Application Support', 'OPC Agent 工作台'),
     );
   } else if (process.platform === 'win32') {
     const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
-    const opcRoot = path.join(appData, 'OPC Agent 工作台');
-    // Protect database, credentials, and OAuth state while leaving managed
-    // skills, Python venvs, and task workspaces readable as authorized roots.
-    roots.push(
-      path.join(opcRoot, 'opc.sqlite'),
-      path.join(opcRoot, 'opc.sqlite-wal'),
-      path.join(opcRoot, 'opc.sqlite-shm'),
-      path.join(opcRoot, 'secrets.json'),
-      path.join(opcRoot, 'mcp-oauth'),
-    );
+    for (const productDir of ['Buddy', 'OPC Agent 工作台']) {
+      const opcRoot = path.join(appData, productDir);
+      // Protect database, credentials, and OAuth state while leaving managed
+      // skills, Python venvs, and task workspaces readable as authorized roots.
+      roots.push(
+        path.join(opcRoot, 'opc.sqlite'),
+        path.join(opcRoot, 'opc.sqlite-wal'),
+        path.join(opcRoot, 'opc.sqlite-shm'),
+        path.join(opcRoot, 'secrets.json'),
+        path.join(opcRoot, 'mcp-oauth'),
+      );
+    }
   }
   return roots;
 }

@@ -1,5 +1,5 @@
-appId: com.opc.agent.workspace
-productName: OPC Agent 工作台
+appId: com.buddy.desktop
+productName: Buddy
 artifactName: Buddy-${version}-${os}-${arch}.${ext}
 icon: build/icon.png
 directories:

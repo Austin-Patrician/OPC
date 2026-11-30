@@ -5,10 +5,11 @@ import path from 'node:path';
 import { app, BrowserWindow, powerMonitor, session, shell, utilityProcess } from 'electron';
 import { isSafeExternalUrl } from './system/localPathActions';
 import {
-  APP_USER_MODEL_ID,
   ensureWindowsDevStartMenuShortcut,
   resolveBrandIconPath,
+  resolveWindowsAppUserModelId,
 } from './system/brandIcon';
+import { migrateLegacyUserDataDir } from './system/legacyUserData';
 import type { Context } from '@earendil-works/chord/context';
 import { ChatService } from './chat/chatService';
 import {
@@ -164,6 +165,7 @@ const isImageLoopProbe = process.env.OPC_IMAGE_LOOP_PROBE === "1";
 /** `OPC_CRASH_PROBE=start|resume`: kill the app mid-run, then prove it resumes. */
 const crashProbe = process.env.OPC_CRASH_PROBE;
 let mainWindow: BrowserWindow | null = null;
+let ensureAndFocusMainWindow: (() => BrowserWindow | null) | null = null;
 let buddyWindowService: BuddyWindowService | null = null;
 let chat: ChatService | null = null;
 let work: WorkService | null = null;
@@ -358,6 +360,10 @@ function seedExecutor(db: CompanyDatabase): Worker {
 }
 
 async function bootstrap(): Promise<void> {
+  migrateLegacyUserDataDir({
+    currentUserData: app.getPath('userData'),
+    headless: isHeadlessMode,
+  });
   initAppPaths();
 
   const db = openCompanyDatabase(appPaths.database);
@@ -457,6 +463,7 @@ async function bootstrap(): Promise<void> {
     settingsStore: notificationSettingsStore,
     getAssistantName: () => companyService.get().assistantName.trim() || 'Buddy',
     getWindow: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
+    ensureWindow: () => ensureAndFocusMainWindow?.() ?? null,
     getWindowState: () => ({
       windowVisible: wallpaperPowerState.windowVisible,
       windowFocused: wallpaperPowerState.windowFocused,
@@ -1574,19 +1581,43 @@ async function bootstrap(): Promise<void> {
     }),
     resolveSessionFile: (id, subPath) => docPreview.resolveProtocolFile(id, subPath),
   });
-  mainWindow = createMainWindow();
-  buddyWindowService.attachMainWindow(mainWindow);
+  const attachAndFocusMainWindow = (): BrowserWindow => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      if (!mainWindow.isVisible()) mainWindow.show();
+      mainWindow.focus();
+      return mainWindow;
+    }
 
-  const onWindowFocus = () => {
-    publishWallpaperPowerState({ windowFocused: true, windowMinimized: false, windowVisible: true });
-    notifications.onWindowFocused();
+    const window = createMainWindow();
+    mainWindow = window;
+    buddyWindowService?.attachMainWindow(window);
+
+    const onWindowFocus = () => {
+      publishWallpaperPowerState({ windowFocused: true, windowMinimized: false, windowVisible: true });
+      notifications.onWindowFocused();
+    };
+    const onWindowBlur = () => publishWallpaperPowerState({ windowFocused: false });
+    const onWindowMinimize = () => publishWallpaperPowerState({ windowMinimized: true, windowFocused: false });
+    const onWindowRestore = () =>
+      publishWallpaperPowerState({ windowMinimized: false, windowVisible: true });
+    const onWindowHide = () => publishWallpaperPowerState({ windowVisible: false, windowFocused: false });
+    const onWindowShow = () => publishWallpaperPowerState({ windowVisible: true });
+
+    window.on('focus', onWindowFocus);
+    window.on('blur', onWindowBlur);
+    window.on('minimize', onWindowMinimize);
+    window.on('restore', onWindowRestore);
+    window.on('hide', onWindowHide);
+    window.on('show', onWindowShow);
+    window.on('closed', () => {
+      if (mainWindow === window) mainWindow = null;
+    });
+
+    return window;
   };
-  const onWindowBlur = () => publishWallpaperPowerState({ windowFocused: false });
-  const onWindowMinimize = () => publishWallpaperPowerState({ windowMinimized: true, windowFocused: false });
-  const onWindowRestore = () =>
-    publishWallpaperPowerState({ windowMinimized: false, windowVisible: true });
-  const onWindowHide = () => publishWallpaperPowerState({ windowVisible: false, windowFocused: false });
-  const onWindowShow = () => publishWallpaperPowerState({ windowVisible: true });
+  ensureAndFocusMainWindow = attachAndFocusMainWindow;
+
   const onSystemSuspend = () => publishWallpaperPowerState({ systemSuspended: true });
   const onSystemResume = () => {
     publishWallpaperPowerState({ systemSuspended: false });
@@ -1597,12 +1628,6 @@ async function bootstrap(): Promise<void> {
   const onBattery = () => publishWallpaperPowerState({ onBattery: true });
   const onAc = () => publishWallpaperPowerState({ onBattery: false });
 
-  mainWindow.on('focus', onWindowFocus);
-  mainWindow.on('blur', onWindowBlur);
-  mainWindow.on('minimize', onWindowMinimize);
-  mainWindow.on('restore', onWindowRestore);
-  mainWindow.on('hide', onWindowHide);
-  mainWindow.on('show', onWindowShow);
   powerMonitor.on('suspend', onSystemSuspend);
   powerMonitor.on('resume', onSystemResume);
   powerMonitor.on('lock-screen', onLockScreen);
@@ -1610,15 +1635,16 @@ async function bootstrap(): Promise<void> {
   powerMonitor.on('on-battery', onBattery);
   powerMonitor.on('on-ac', onAc);
 
-  mainWindow.on('closed', () => {
+  app.on('before-quit', () => {
     powerMonitor.off('suspend', onSystemSuspend);
     powerMonitor.off('resume', onSystemResume);
     powerMonitor.off('lock-screen', onLockScreen);
     powerMonitor.off('unlock-screen', onUnlockScreen);
     powerMonitor.off('on-battery', onBattery);
     powerMonitor.off('on-ac', onAc);
-    mainWindow = null;
   });
+
+  attachAndFocusMainWindow();
 }
 
 /**
@@ -1651,14 +1677,17 @@ const hasLock = isHeadlessMode ? true : app.requestSingleInstanceLock();
 if (!hasLock) {
   app.quit();
 } else {
+  if (process.platform === 'win32') {
+    app.setAppUserModelId(resolveWindowsAppUserModelId(app.isPackaged));
+  }
   app.on('second-instance', () => {
-    if (!mainWindow) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.focus();
+    ensureAndFocusMainWindow?.();
   });
 
   void app.whenReady().then(async () => {
-    app.setAppUserModelId(APP_USER_MODEL_ID);
+    if (process.platform === 'win32') {
+      app.setAppUserModelId(resolveWindowsAppUserModelId(app.isPackaged));
+    }
     if (!isHeadlessMode) {
       const devIco = resolveBrandIcon('ico');
       ensureWindowsDevStartMenuShortcut({
@@ -2693,14 +2722,7 @@ if (!hasLock) {
     await bootstrap();
 
     app.on('activate', () => {
-      if (!mainWindow || mainWindow.isDestroyed()) {
-        mainWindow = createMainWindow();
-        buddyWindowService?.attachMainWindow(mainWindow);
-      } else {
-        if (mainWindow.isMinimized()) mainWindow.restore();
-        mainWindow.show();
-        mainWindow.focus();
-      }
+      ensureAndFocusMainWindow?.();
     });
   });
 

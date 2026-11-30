@@ -106,6 +106,7 @@ export interface NotificationServiceOptions {
   settingsStore: NotificationSettingsStore;
   getAssistantName: () => string;
   getWindow: () => BrowserWindow | null;
+  ensureWindow?: () => BrowserWindow | null;
   getWindowState: () => Pick<NotificationWindowContext, 'windowVisible' | 'windowFocused' | 'windowMinimized'>;
   isHeadless?: boolean;
   resolveIconPath?: () => string | undefined;
@@ -446,7 +447,9 @@ export class NotificationService {
   }
 
   private focusMainWindow(): void {
-    const win = this.options.getWindow();
+    const existing = this.options.getWindow();
+    const win =
+      existing && !existing.isDestroyed() ? existing : (this.options.ensureWindow?.() ?? null);
     if (!win || win.isDestroyed()) return;
     if (win.isMinimized()) win.restore();
     if (!win.isVisible()) win.show();

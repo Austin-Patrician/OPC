@@ -1,7 +1,24 @@
-import { describe, expect, it } from 'vitest';
+import { EventEmitter } from 'node:events';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { BrowserWindow } from 'electron';
 import type { BuddyOverlayState } from '@opc/shared/ipc';
+
+vi.mock('electron', () => {
+  const workArea = { x: 0, y: 25, width: 1440, height: 875 };
+  return {
+    BrowserWindow: vi.fn(),
+    screen: {
+      getDisplayMatching: () => ({ workArea }),
+      getPrimaryDisplay: () => ({ workArea }),
+      getCursorScreenPoint: () => ({ x: 500, y: 500 }),
+      getDisplayNearestPoint: () => ({ workArea }),
+    },
+  };
+});
+
 import {
   BUDDY_WINDOW_DIMENSIONS,
+  BuddyWindowService,
   computeAnchorFromBuddyBounds,
   computeAnchoredBuddyBounds,
   computeAppPeekBuddyBounds,
@@ -11,6 +28,7 @@ import {
   computeResizedBuddyBounds,
   getBearGeometry,
   isBuddyInsideMainWindow,
+  isMainWindowActuallyVisible,
   isValidTrackedMainBounds,
   rectContains,
   rectsEqual,
@@ -177,5 +195,147 @@ describe('buddyWindowService layout & visibility helpers', () => {
     expect(isValidTrackedMainBounds({ x: -1920, y: 40, width: 1200, height: 800 })).toBe(true);
     expect(isValidTrackedMainBounds({ x: -32000, y: -32000, width: 160, height: 28 })).toBe(false);
     expect(isValidTrackedMainBounds({ x: 100, y: 100, width: 0, height: 800 })).toBe(false);
+
+    expect(
+      isMainWindowActuallyVisible({
+        exists: true,
+        destroyed: false,
+        visible: true,
+        minimized: false,
+        minimizedLatch: false,
+        bounds: a,
+      }),
+    ).toBe(true);
+    expect(
+      isMainWindowActuallyVisible({
+        exists: true,
+        destroyed: false,
+        visible: true,
+        minimized: false,
+        minimizedLatch: true,
+        bounds: a,
+      }),
+    ).toBe(false);
+    expect(
+      isMainWindowActuallyVisible({
+        exists: true,
+        destroyed: false,
+        visible: true,
+        minimized: false,
+        minimizedLatch: false,
+        bounds: { x: -32000, y: -32000, width: 160, height: 28 },
+      }),
+    ).toBe(false);
+  });
+});
+
+class FakeWindow extends EventEmitter {
+  visible = true;
+  minimized = false;
+  destroyed = false;
+  bounds = { x: 100, y: 80, width: 1260, height: 800 };
+  hideCalls = 0;
+  showInactiveCalls = 0;
+  ignoreMouseCalls: boolean[] = [];
+  webContents = { send: vi.fn() };
+
+  isDestroyed = () => this.destroyed;
+  isVisible = () => this.visible;
+  isMinimized = () => this.minimized;
+  getBounds = () => this.bounds;
+  setBounds = (next: { x: number; y: number; width: number; height: number }) => {
+    this.bounds = { ...next };
+  };
+  hide = () => {
+    this.visible = false;
+    this.hideCalls += 1;
+  };
+  showInactive = () => {
+    this.visible = true;
+    this.showInactiveCalls += 1;
+  };
+  setIgnoreMouseEvents = (ignore: boolean) => {
+    this.ignoreMouseCalls.push(ignore);
+  };
+  setAlwaysOnTop = vi.fn();
+  setVisibleOnAllWorkspaces = vi.fn();
+  destroy = () => {
+    this.destroyed = true;
+    this.visible = false;
+  };
+}
+
+describe('BuddyWindowService minimize & visibility latch', () => {
+  const services: BuddyWindowService[] = [];
+
+  afterEach(() => {
+    vi.useRealTimers();
+    while (services.length > 0) {
+      services.pop()?.dispose();
+    }
+  });
+
+  function setupAttachedService() {
+    const main = new FakeWindow();
+    const overlay = new FakeWindow();
+    const service = new BuddyWindowService({ mainDir: '/app/out/main', isDev: false });
+    services.push(service);
+
+    const internal = service as unknown as {
+      buddyWindow: BrowserWindow | null;
+      buddyReady: boolean;
+      state: BuddyOverlayState | null;
+      cachedWorkArea: { workArea: { x: number; y: number; width: number; height: number }; cachedAt: number } | null;
+      syncState: (s: BuddyOverlayState) => void;
+    };
+    internal.buddyWindow = overlay as unknown as BrowserWindow;
+    internal.buddyReady = true;
+    internal.state = baseState({ peekSide: 'right', screenPosition: null });
+    internal.cachedWorkArea = { workArea: PRIMARY_WORK_AREA, cachedAt: Date.now() + 60_000 };
+
+    service.attachMainWindow(main as unknown as BrowserWindow);
+    return { main, overlay, service, internal };
+  }
+
+  it('hides attached buddy immediately on minimize even when isMinimized() lags and stays hidden on syncState', () => {
+    vi.useFakeTimers();
+    const { main, overlay, service } = setupAttachedService();
+    expect(overlay.visible).toBe(true);
+
+    // Win32 minimize can emit `minimize` slightly before `isMinimized()` flips true.
+    main.minimized = false;
+    main.emit('minimize');
+    expect(overlay.visible).toBe(false);
+    expect(overlay.hideCalls).toBeGreaterThanOrEqual(1);
+    expect(overlay.ignoreMouseCalls.at(-1)).toBe(true);
+
+    // Subsequent renderer syncState while minimized must not re-show the attached buddy.
+    main.minimized = true;
+    service.syncState(baseState({ peekSide: 'right', screenPosition: null }));
+    expect(overlay.visible).toBe(false);
+
+    // Restoring main window brings attached buddy back once bounds are valid.
+    main.minimized = false;
+    main.bounds = { x: 120, y: 90, width: 1260, height: 800 };
+    main.emit('restore');
+    expect(overlay.visible).toBe(true);
+    expect(overlay.showInactiveCalls).toBeGreaterThanOrEqual(1);
+  });
+
+  it('hides attached buddy when Win32 moves mainWindow to (-32000, -32000) sentinel bounds before minimize settles', () => {
+    vi.useFakeTimers();
+    const { main, overlay } = setupAttachedService();
+    expect(overlay.visible).toBe(true);
+
+    main.bounds = { x: -32000, y: -32000, width: 160, height: 28 };
+    main.emit('move');
+    expect(overlay.visible).toBe(false);
+    expect(overlay.hideCalls).toBeGreaterThanOrEqual(1);
+
+    // Restoring valid bounds via `moved` re-shows the attached buddy automatically.
+    main.bounds = { x: 140, y: 100, width: 1260, height: 800 };
+    vi.advanceTimersByTime(300);
+    main.emit('moved');
+    expect(overlay.visible).toBe(true);
   });
 });

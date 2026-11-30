@@ -2,8 +2,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { ShortcutDetails } from 'electron';
 
-export const APP_USER_MODEL_ID = 'com.opc.agent.workspace';
-export const APP_PRODUCT_NAME = 'OPC Agent 工作台';
+export const APP_USER_MODEL_ID = 'com.buddy.desktop';
+export const DEV_APP_USER_MODEL_ID = 'com.buddy.desktop.dev';
+export const APP_PRODUCT_NAME = 'Buddy';
+export const LEGACY_APP_PRODUCT_NAME = 'OPC Agent 工作台';
+
+/**
+ * Keeps packaged builds and unpackaged Electron dev launches on distinct Windows
+ * AppUserModelIDs so clicking a packaged Toast notification never launches dev `electron.exe`.
+ */
+export function resolveWindowsAppUserModelId(packaged: boolean): string {
+  return packaged ? APP_USER_MODEL_ID : DEV_APP_USER_MODEL_ID;
+}
 
 export interface BrandIconResolveOptions {
   mainDir: string;
@@ -61,6 +71,7 @@ export interface EnsureWindowsDevShortcutOptions {
   iconPath?: string;
   existsSync?: (target: string) => boolean;
   mkdirSync?: (dir: string, opts: { recursive: boolean }) => unknown;
+  unlinkSync?: (target: string) => void;
   readShortcutLink?: (shortcutPath: string) => ShortcutDetails;
   writeShortcutLink?: (
     shortcutPath: string,
@@ -70,9 +81,9 @@ export interface EnsureWindowsDevShortcutOptions {
 }
 
 /**
- * Registers/updates a Start Menu shortcut for unpackaged Windows dev runs so
- * Windows 10/11 Toast notifications associate `APP_USER_MODEL_ID` with OPC's
- * brand icon & display name rather than `electron.exe` defaults.
+ * Registers/updates a Start Menu shortcut for unpackaged Windows dev runs using
+ * `DEV_APP_USER_MODEL_ID` so dev Toasts show Buddy branding without colliding with
+ * installed packaged shortcuts.
  */
 export function ensureWindowsDevStartMenuShortcut(
   options: EnsureWindowsDevShortcutOptions,
@@ -90,6 +101,7 @@ export function ensureWindowsDevStartMenuShortcut(
 
   const exists = options.existsSync ?? fs.existsSync;
   const mkdir = options.mkdirSync ?? fs.mkdirSync;
+  const unlink = options.unlinkSync ?? fs.unlinkSync;
   const programsDir = path.join(
     options.appDataDir,
     'Microsoft',
@@ -98,6 +110,15 @@ export function ensureWindowsDevStartMenuShortcut(
     'Programs',
   );
   const shortcutPath = path.join(programsDir, `${APP_PRODUCT_NAME} (Dev).lnk`);
+  const legacyShortcutPath = path.join(programsDir, `${LEGACY_APP_PRODUCT_NAME} (Dev).lnk`);
+
+  if (exists(legacyShortcutPath)) {
+    try {
+      unlink(legacyShortcutPath);
+    } catch {
+      // Ignore locked/missing legacy shortcut cleanup errors.
+    }
+  }
 
   const entryTarget =
     options.scriptArg && options.scriptArg.trim().length > 0 && !options.scriptArg.startsWith('-')
@@ -111,7 +132,7 @@ export function ensureWindowsDevStartMenuShortcut(
     cwd: options.cwd,
     icon,
     iconIndex: 0,
-    appUserModelId: APP_USER_MODEL_ID,
+    appUserModelId: DEV_APP_USER_MODEL_ID,
     description: `${APP_PRODUCT_NAME} (Dev)`,
   };
 
@@ -124,7 +145,7 @@ export function ensureWindowsDevStartMenuShortcut(
           current.target.toLowerCase() === options.execPath.toLowerCase() &&
           (current.args ?? '') === args &&
           (current.icon ?? '').toLowerCase() === icon.toLowerCase() &&
-          current.appUserModelId === APP_USER_MODEL_ID
+          current.appUserModelId === DEV_APP_USER_MODEL_ID
         ) {
           return true;
         }
