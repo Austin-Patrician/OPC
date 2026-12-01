@@ -357,6 +357,7 @@
     },
     "page": {
       "appearance": "外观与语言",
+      "shortcuts": "快捷键",
       "notifications": "桌面通知",
       "compaction": "上下文压缩",
       "company": "个人偏好",
@@ -2132,11 +2133,12 @@
     },
     "skills": {
       "title": "内置技能",
-      "description": "Buddy 专属精选技能，开启后自动为助手提供文档处理与创意生产能力。",
+      "description": "管理 Buddy 的内置技能、安装的外部技能和你在聊天中创建的技能。",
       "sectionOffice": "办公文档套件",
       "sectionCreative": "创意与工作流",
       "sourceBuiltin": "内置",
       "sourceLocal": "本地",
+      "sourceCustom": "自定义",
       "enabledSummary": "已开启 {{enabled}} / {{total}} 项技能",
       "localDirHint": "本地技能目录",
       "emptyLocalTitle": "还没有本地技能",
@@ -2260,6 +2262,14 @@
         "title": "内置技能",
         "description": "将已启用的 Buddy 内置技能列进系统提示，并给助手一个 read_skill 工具按需读全文。"
       },
+      "skillAuthoring": {
+        "title": "技能创建",
+        "description": "允许具备 skill-creator 的执行体将工作区内的技能草稿保存或更新到 Buddy 技能列表。"
+      },
+      "skillInstaller": {
+        "title": "技能安装器",
+        "description": "允许执行体浏览精选技能目录，并从 GitHub、skills.sh、URL 或压缩包安装外部技能到 Buddy 技能列表（安装后默认启用）。"
+      },
       "browser": {
         "title": "浏览器控制",
         "description": "在受控会话中打开网页、点击交互并抓取页面内容。"
@@ -2294,6 +2304,182 @@
       }
     }
   },
+  "shortcuts": {
+    "pageDescription": "管理全局唤起热键与应用内自定义快捷键，所有修改实时生效并自动保存。",
+    "searchPlaceholder": "搜索功能或键位…",
+    "resetAll": "全部恢复默认",
+    "resetSingle": "恢复默认",
+    "clearAction": "禁用此快捷键",
+    "customizedTag": "已自定义",
+    "disabledTag": "已禁用",
+    "emptySearch": "没有匹配的快捷键，试试换个关键词。",
+    "recorder": {
+      "clickToRecord": "点击录制新的快捷键",
+      "cancelHint": "按 Esc 取消，按 Backspace 禁用",
+      "listening": "请按下新组合键…",
+      "unassigned": "未设置",
+      "banner": "正在录制快捷键：直接按下目标组合键即可保存，按 Esc 取消，按 Backspace 可清除/禁用。"
+    },
+    "errors": {
+      "globalNeedsModifier": "系统全局快捷键必须包含 Ctrl/Cmd 或 Alt 修饰键，且不能为系统保留键。",
+      "appNeedsModifier": "请至少包含 Ctrl/Cmd、Alt 修饰键，或使用 F1–F12 功能键。",
+      "reserved": "该组合键属于系统基础编辑或退出保留快捷键，无法占用。",
+      "conflict": "与「{{name}}」冲突，请更换其他组合键。"
+    },
+    "global": {
+      "title": "系统级全局唤起",
+      "description": "在电脑上任意其他应用中使用快捷键一键呼出或收起 Buddy 主窗口。",
+      "enableLabel": "启用全局唤起快捷键",
+      "enableHint": "开启后，即使 Buddy 在后台最小化或托盘中也可随时呼出并自动聚焦输入框。",
+      "summonLabel": "唤起 / 收起 Buddy",
+      "summonHint": "窗口在后台时立即呼出到前台；已聚焦时再次按下则最小化收起（保留底部任务栏 / Dock）。",
+      "statusActive": "已生效",
+      "statusOff": "已关闭",
+      "statusConflict": "冲突未生效"
+    },
+    "groups": {
+      "chat": {
+        "title": "对话与输入",
+        "description": "检索消息、管理对话、语音输入、添加附件与中断生成。"
+      },
+      "navigation": {
+        "title": "页面导航",
+        "description": "在对话、定时任务与设置页面之间快速切换。"
+      },
+      "view": {
+        "title": "界面与桌面伙伴",
+        "description": "调整界面字号、切换主题与显隐桌面伙伴 Buddy。"
+      }
+    },
+    "actions": {
+      "searchMessages": {
+        "label": "搜索聊天记录",
+        "desc": "在任意页面快速打开或关闭消息搜索弹窗（对话页同样支持 Ctrl/Cmd+F）。"
+      },
+      "newChat": {
+        "label": "新建 / 重置对话",
+        "desc": "在对话页打开新建对话确认弹窗，开始全新上下文。"
+      },
+      "focusComposer": {
+        "label": "聚焦对话输入框",
+        "desc": "立即将光标移入对话输入框；在其他页面时自动切回对话页（非输入态按 / 也可触发）。"
+      },
+      "attachFiles": {
+        "label": "添加文件附件",
+        "desc": "在对话页直接打开系统文件选择对话框上传附件。"
+      },
+      "toggleVoice": {
+        "label": "开始 / 停止语音输入",
+        "desc": "配置语音识别模型后，一键开始录音或结束转写。"
+      },
+      "stopGeneration": {
+        "label": "停止当前生成 / 执行",
+        "desc": "无论焦点是否在输入框内，均可立即中止当前回答或后台任务。"
+      },
+      "goChat": {
+        "label": "前往对话页",
+        "desc": "切换到主对话界面；若已在对话页则聚焦输入框。"
+      },
+      "goSchedules": {
+        "label": "前往定时任务",
+        "desc": "切换到定时任务与周期提醒管理页。"
+      },
+      "goSettings": {
+        "label": "打开 / 返回设置",
+        "desc": "打开设置页；若当前已在设置页，再按可返回对话页。"
+      },
+      "goShortcuts": {
+        "label": "打开快捷键设置",
+        "desc": "快速直达本快捷键配置页，再按返回对话页。"
+      },
+      "newSchedule": {
+        "label": "新建定时任务",
+        "desc": "在定时任务页直接打开新建任务弹窗。"
+      },
+      "zoomIn": {
+        "label": "放大界面字号",
+        "desc": "按内置缩放档位逐级放大整屏界面字号。"
+      },
+      "zoomOut": {
+        "label": "缩小界面字号",
+        "desc": "按内置缩放档位逐级缩小整屏界面字号。"
+      },
+      "zoomReset": {
+        "label": "重置默认字号",
+        "desc": "一键恢复默认 100% 界面缩放比例。"
+      },
+      "toggleTheme": {
+        "label": "切换明暗主题",
+        "desc": "在浅色模式与深色模式之间即时切换。"
+      },
+      "toggleBuddy": {
+        "label": "显示 / 隐藏桌宠 Buddy",
+        "desc": "在专注工作或录屏时快速隐藏或重新呼出桌面伙伴。"
+      }
+    },
+    "builtin": {
+      "title": "输入框基础手势（内置固定）",
+      "description": "以下基础输入与弹窗交互为固定手势，避免改键误伤日常打字体验。",
+      "send": {
+        "label": "发送消息",
+        "desc": "在输入框内发送当前内容（中文输入法拼写选词时自动跳过）。"
+      },
+      "newline": {
+        "label": "插入换行",
+        "desc": "在对话输入框内换行而不发送。"
+      },
+      "history": {
+        "label": "召回历史消息",
+        "desc": "光标位于输入框开头时，上下切换此前发送过的消息。"
+      },
+      "escape": {
+        "label": "关闭弹窗 / 停止生成",
+        "desc": "关闭当前打开的弹窗，或在输入框聚焦且正在生成时立即停止。"
+      }
+    }
+  },
+  "assistantSearch": {
+    "tutorialTitle": "{{provider}} 免费获取 API Key 教程",
+    "openConsole": "打开控制台",
+    "guideToggle": "获取教程",
+    "testAction": "测试连通",
+    "capabilitySearchRead": "搜网页 · 读正文",
+    "capabilityFullCrawl": "含整站爬取",
+    "capabilitiesStandard": "支持：网页搜索 web_search · 网页正文读取 web_read",
+    "capabilitiesWithCrawl": "支持：网页搜索 web_search · 正文读取 web_read · 整站抓取 web_crawl",
+    "providers": {
+      "exa": {
+        "freeQuota": "每月 $10 免费额度",
+        "tagline": "语义搜索与高质量技术文档/论文检索主力",
+        "summary": "Starter 免费账号无需绑定信用卡即可使用，每月赠送 $10 免费额度（约合 1,400–2,500 次搜索），首次完成控制台引导另赠 $10 一次性体验金。",
+        "keyPlaceholder": "输入 Exa API Key",
+        "resetNote": "免费额度每月 1 日重置（不累积）· 无需绑卡",
+        "step1": "点击右侧「打开控制台」前往 dashboard.exa.ai，使用邮箱或 Google / GitHub 登录即可免费开通 Starter 计划。",
+        "step2": "登录后在控制台左侧菜单点击「API Keys」，按需点击「Create Key」生成密钥（系统通常会预建一个默认 Key）。",
+        "step3": "复制密钥回到此处粘贴，点击「保存并启用」或先点「测试连通」验证即可。"
+      },
+      "tavily": {
+        "freeQuota": "每月 1,000 次免费",
+        "tagline": "专为 AI Agent 设计的实时网页搜索与摘要引擎",
+        "summary": "Researcher 免费计划无需信用卡，每月提供 1,000 次免费 API Credits（Buddy 默认使用基础搜索，每次仅消耗 1 Credit），实时资讯与百科查询速度极快。",
+        "keyPlaceholder": "tvly-…",
+        "resetNote": "免费额度每月 1 日重置 · 无需绑卡 · 每次基础搜索消耗 1 Credit",
+        "step1": "点击右侧「打开控制台」访问 app.tavily.com，免费注册登录 Tavily Researcher 账号。",
+        "step2": "进入控制台首页「Overview / API Keys」面板，查看默认 Key 或点击生成新的 API Key（以 tvly- 开头）。",
+        "step3": "复制以 tvly- 开头的密钥粘贴到上方输入框，点击「保存并启用」即刻生效。"
+      },
+      "firecrawl": {
+        "freeQuota": "每月 1,000 Credits",
+        "tagline": "全能网页抓取与整站多页爬虫（唯一支持 web_crawl）",
+        "summary": "Free 免费账号无需信用卡，每月刷新 1,000 Credits（抓取/提取 1 Credit/页，搜索 2 Credits/10 条，失败无结果不扣费），同时解锁 Buddy 整站文档深度抓取能力。",
+        "keyPlaceholder": "fc-…",
+        "resetNote": "免费额度按月刷新 · 无需绑卡 · 失败无结果不扣费",
+        "step1": "点击右侧「打开控制台」前往 firecrawl.dev/app 注册免费账号并登录控制台。",
+        "step2": "在控制台首页或左侧「API Keys」卡片中直接复制你的 API Key（通常以 fc- 开头）。",
+        "step3": "粘贴到上方输入框并点击「保存并启用」，即可同时开启网页搜索、正文读取与整站抓取。"
+      }
+    }
+  },
   "onboarding": {
     "ariaLabel": "Buddy 个人助手新手引导",
     "skip": "跳过引导",
@@ -2308,6 +2494,7 @@
     "step": {
       "profile": "认识你",
       "model": "接入模型",
+      "search": "联网搜索",
       "general": "外观与伙伴",
       "done": "就绪"
     },
@@ -2397,8 +2584,36 @@
         "unconfigured": "未配置"
       }
     },
+    "search": {
+      "eyebrow": "第三步 · 联网搜索",
+      "title": "开通实时联网搜索与网页读取",
+      "description": "配置 Exa、Tavily 或 Firecrawl，开启实时搜索与网页读取（三家均提供免绑卡月度免费额度）。",
+      "statusSummary": "搜索状态",
+      "notConfiguredYet": "暂未启用",
+      "readyCount": "已启用 {{count}} / {{total}} 家",
+      "chooseProvider": "选择搜索源（点击切换查看对应免费教程）",
+      "freeTierBadge": "3 家均提供每月免费额度 · 无需绑卡",
+      "defaultTag": "默认",
+      "cardReady": "已启用就绪",
+      "cardSaved": "已保存（未启用）",
+      "cardEmpty": "待配置",
+      "setDefault": "设为默认",
+      "defaultUpdated": "已将 {{provider}} 设为默认搜索源。",
+      "getKeyLink": "前往免费获取 Key",
+      "keyLabel": "{{provider}} API Key",
+      "keyPlaceholderSaved": "••••••••（已保存，留空不改动；输入新 Key 可覆盖）",
+      "saveAndEnable": "保存并启用",
+      "keySaved": "{{provider}} 密钥已保存并启用，测试按钮可按需验证连通性。",
+      "keyHint": "密钥采用本机系统钥匙串加密保存，仅保存不发请求、不消耗额度；点击「测试连通」才会发 1 次最小检索验证（约消耗 1–2 次免费额度）。",
+      "multiSourceTip": "小技巧：三家都有独立免费账号每月额度，建议顺手配齐 2–3 家。Buddy 在默认搜索源失败或额度用完时会自动按 Exa → Tavily → Firecrawl 故障转移；整站爬取功能需启用 Firecrawl。",
+      "status": {
+        "enabled": "已启用",
+        "disabled": "已停用",
+        "unconfigured": "未配置"
+      }
+    },
     "general": {
-      "eyebrow": "第三步 · 外观与伙伴",
+      "eyebrow": "第四步 · 外观与伙伴",
       "title": "调整阅读手感与桌面伙伴",
       "description": "主题、内嵌高清字体、字号和桌面伙伴 Buddy 均可实时预览并保存。",
       "theme": "界面主题",
@@ -2420,10 +2635,14 @@
       "subtitle": "你的偏好与配置已保存到本机，现在就和助手聊聊第一件事吧。",
       "profileCard": "个人偏好",
       "modelCard": "默认模型",
+      "searchCard": "联网搜索",
       "appearanceCard": "外观与 Buddy",
       "noModel": "暂未指定模型",
       "modelLine": "{{provider}} · 思考 {{thinking}}",
       "modelFallback": "可随时前往设置配置",
+      "noSearch": "暂未配置",
+      "searchLine": "已启用 {{count}} / {{total}} 个搜索源",
+      "searchFallback": "可在「设置 › 联网与常用工具」随时开启",
       "buddyOn": "桌面伙伴 Buddy 已开启",
       "buddyOff": "桌面伙伴 Buddy 已隐藏",
       "actionChat": "开始第一次对话",
@@ -2721,6 +2940,7 @@
       "lastChecked": "上次检查时间：{{time}}"
     },
     "readyHint": {
+      "auto": "更新已校验就绪。点击「立即安装并重启」将原地静默完成升级并自动重启 Buddy，原有数据不受影响。",
       "win": "已完成安全校验。点击「立即安装并重启」将打开安装向导并自动退出当前 Buddy，原有数据不受影响。",
       "mac": "已完成安全校验。点击「打开安装包 (.dmg)」后，只需将应用拖入「应用程序」文件夹替换即可，原有数据不受影响。",
       "linux": "安装包已下载完成并打开所在目录，可按你的系统方式运行或安装。"

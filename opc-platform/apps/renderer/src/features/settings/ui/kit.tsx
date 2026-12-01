@@ -351,11 +351,15 @@ export function SecretField({
   onChange,
   placeholder,
   ariaLabel,
+  className = '',
+  onKeyDown,
 }: {
   value: string;
   onChange: (next: string) => void;
   placeholder: string;
   ariaLabel: string;
+  className?: string;
+  onKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void;
 }) {
   const { t } = useTranslation();
   const [visible, setVisible] = useState(false);
@@ -366,9 +370,13 @@ export function SecretField({
         type={visible ? 'text' : 'password'}
         value={value}
         onChange={(event) => onChange(event.target.value)}
+        onKeyDown={onKeyDown}
         placeholder={placeholder}
         spellCheck={false}
-        className="h-[30px] w-full rounded-md border border-line bg-surface px-2.5 pr-9 font-mono text-sm text-ink outline-none placeholder:text-ink-quaternary focus:border-accent"
+        className={cn(
+          'h-[30px] w-full rounded-md border border-line bg-surface px-2.5 pr-9 font-mono text-sm text-ink outline-none placeholder:text-ink-quaternary focus:border-accent',
+          className,
+        )}
       />
       <button
         type="button"

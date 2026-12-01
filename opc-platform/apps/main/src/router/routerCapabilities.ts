@@ -116,8 +116,14 @@ export function renderRouterWorkerCapabilities(capabilities: readonly RouterWork
     lines.push(`- ${capability.name} · ${capability.template}${desktop ? '（含桌面应用控制能力）' : ''}：${tools}${suffix}`);
     if (capability.skills && capability.skills.length > 0) {
       const skillLabels = capability.skills.map((skill) => skill.name).join('、');
-      lines.push(`  已启用办公技能（可通过 read_skill 读取说明书并用内置 Python 离线执行）：${skillLabels}`);
+      lines.push(`  已启用技能（可通过 read_skill 读取说明）：${skillLabels}`);
     }
+  }
+  if (capabilities.some((capability) => capability.skills?.some((skill) => skill.name === 'skill-creator'))) {
+    lines.push('用户要求创建或更新 Buddy 技能时，交给具备 skill-creator 的 Worker，并在任务里保留用户对草稿或安装的要求。收到保存成功的执行结果后再向用户确认已加入技能列表。');
+  }
+  if (capabilities.some((capability) => capability.skills?.some((skill) => skill.name === 'skill-installer'))) {
+    lines.push('用户要求浏览、搜索或安装外部技能到 Buddy 时，交给具备 skill-installer 的 Worker，并完整传递技能链接、仓库或名称；严禁通过外部 CLI 装到 ~/.agents 或 ~/.claude。收到安装成功的执行结果后再向用户确认已加入技能列表并默认启用。');
   }
   lines.push(
     '职责边界：文档/表格读写优先用办公技能或 bash；网页自动化用 browser_*；仅本机桌面软件操作用 desktop_*。',

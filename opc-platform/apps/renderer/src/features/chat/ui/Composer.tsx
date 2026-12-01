@@ -15,6 +15,9 @@ import { openDocPreview } from '@/shared/model/docPreviewStore';
 import { assistantName } from '@/entities/company/model/options';
 import { useCompanyProfile } from '@/entities/company/model/useCompany';
 import { emitBuddySignal, subscribeBuddySignal } from '@/shared/ui/buddyEvents';
+import { appendShortcutHint } from '@/shared/shortcuts/matcher';
+import { subscribeShortcutCommand } from '@/shared/shortcuts/shortcutEvents';
+import { useEffectiveShortcuts } from '@/shared/shortcuts/useShortcuts';
 
 /** Maximum visible rows before the composer starts scrolling. */
 const MAX_COMPOSER_ROWS = 6;
@@ -254,11 +257,38 @@ export function Composer({ onSend, history, busy = false, onStop }: ComposerProp
     applyComposerText(history[next] ?? '');
   };
 
+  const shortcuts = useEffectiveShortcuts();
+
   const toggleVoice = () => {
     setVoiceError(null);
     if (voice.state === 'recording') voice.stop();
     else if (voice.state === 'idle' && asrConfigured) void voice.start();
   };
+
+  const openAttachmentPicker = useCallback(() => {
+    setAttachmentError(null);
+    void window.opc?.chat
+      .chooseAttachments()
+      .then((chosen) => appendAttachments(chosen))
+      .catch((error) => setAttachmentError(error instanceof Error ? error.message : String(error)));
+  }, [appendAttachments]);
+
+  const toggleVoiceRef = useRef(toggleVoice);
+  toggleVoiceRef.current = toggleVoice;
+  const openAttachmentPickerRef = useRef(openAttachmentPicker);
+  openAttachmentPickerRef.current = openAttachmentPicker;
+
+  useEffect(() => {
+    return subscribeShortcutCommand((command) => {
+      if (command === 'focus-composer') {
+        inputRef.current?.focus();
+      } else if (command === 'attach-files') {
+        openAttachmentPickerRef.current();
+      } else if (command === 'toggle-voice') {
+        toggleVoiceRef.current();
+      }
+    });
+  }, []);
 
   return (
     <div className="buddy-composer-wrap shrink-0 px-6 pt-1 pb-5">
@@ -316,8 +346,8 @@ export function Composer({ onSend, history, busy = false, onStop }: ComposerProp
           <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => { setAttachmentError(null); void window.opc!.chat.chooseAttachments().then((chosen) => appendAttachments(chosen)).catch((error) => setAttachmentError(error instanceof Error ? error.message : String(error))); }}
-              title={t('chat.action.attach')}
+              onClick={openAttachmentPicker}
+              title={appendShortcutHint(t('chat.action.attach'), shortcuts.attachFiles)}
               aria-label={t('chat.action.attach')}
               className="buddy-composer-icon size-8 rounded-lg text-ink-tertiary hover:bg-surface-hover hover:text-ink"
             >
@@ -327,7 +357,14 @@ export function Composer({ onSend, history, busy = false, onStop }: ComposerProp
               type="button"
               onClick={toggleVoice}
               disabled={!asrConfigured || voice.state === 'transcribing'}
-              title={asrConfigured ? t(voice.state === 'recording' ? 'chat.speech.stopRecording' : 'chat.action.voice') : t('chat.speech.noAsr')}
+              title={
+                asrConfigured
+                  ? appendShortcutHint(
+                      t(voice.state === 'recording' ? 'chat.speech.stopRecording' : 'chat.action.voice'),
+                      shortcuts.toggleVoice,
+                    )
+                  : t('chat.speech.noAsr')
+              }
               aria-label={asrConfigured ? t(voice.state === 'recording' ? 'chat.speech.stopRecording' : 'chat.action.voice') : t('chat.speech.noAsr')}
               aria-pressed={voice.state === 'recording'}
               className={`buddy-composer-icon buddy-mic-button flex size-8 shrink-0 items-center justify-center rounded-lg ${voice.state === 'recording' ? 'buddy-recording-button' : ''} disabled:cursor-not-allowed disabled:opacity-35`}
@@ -340,7 +377,7 @@ export function Composer({ onSend, history, busy = false, onStop }: ComposerProp
               <button
                 type="button"
                 onClick={onStop}
-                title="停止当前执行（Esc）"
+                title={appendShortcutHint('停止当前执行', shortcuts.stopGeneration)}
                 aria-label="停止当前执行"
                 className="flex size-8 shrink-0 items-center justify-center rounded-full bg-danger text-white shadow-card transition hover:opacity-90"
               >

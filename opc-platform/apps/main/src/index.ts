@@ -6,10 +6,13 @@ import { app, BrowserWindow, powerMonitor, session, shell, utilityProcess } from
 import { isSafeExternalUrl } from './system/localPathActions';
 import {
   ensureWindowsDevStartMenuShortcut,
+  removeLegacyWindowsToastShortcut,
   resolveBrandIconPath,
   resolveWindowsAppUserModelId,
 } from './system/brandIcon';
 import { migrateLegacyUserDataDir } from './system/legacyUserData';
+import { MainWindowTray } from './system/mainWindowTray';
+import { ShortcutService } from './system/shortcutService';
 import type { Context } from '@earendil-works/chord/context';
 import { ChatService } from './chat/chatService';
 import {
@@ -37,7 +40,12 @@ import { MAX_CHAT_ATTACHMENTS_PER_MESSAGE, type SubtaskDraft, type WallpaperPowe
 import { IPC } from '@opc/shared/ipc';
 import { CompanyService } from './company/companyService';
 import { NetworkProxyService } from './network/proxyService';
-import { applyProxy, connectProxyRuntime, networkClient } from './network/proxyRuntime';
+import {
+  applyProxy,
+  connectProxyRuntime,
+  getActiveProxyCredentials,
+  networkClient,
+} from './network/proxyRuntime';
 import { RuntimeService } from './runtime/service';
 import { inspectOcrRuntime, resolveOcrAssetsDir } from './ocr/assets';
 import { OcrSettingsStore } from './ocr/settings';
@@ -167,6 +175,7 @@ const crashProbe = process.env.OPC_CRASH_PROBE;
 let mainWindow: BrowserWindow | null = null;
 let ensureAndFocusMainWindow: (() => BrowserWindow | null) | null = null;
 let buddyWindowService: BuddyWindowService | null = null;
+let shortcutService: ShortcutService | null = null;
 let chat: ChatService | null = null;
 let work: WorkService | null = null;
 let ocrService: OcrService | null = null;
@@ -174,7 +183,7 @@ let browserBroker: BrowserBroker | null = null;
 let desktopBroker: DesktopBroker | null = null;
 /** Kept at module scope so IPC can trigger a manual wake (§7.2 P0). */
 let disposeIpc: (() => void) | null = null;
-function resolveBrandIcon(kind: 'ico' | 'png'): string | undefined {
+function resolveBrandIcon(kind: Parameters<typeof resolveBrandIconPath>[0]): string | undefined {
 	return resolveBrandIconPath(kind, {
 		mainDir,
 		appPath: app.getAppPath(),
@@ -472,6 +481,7 @@ async function bootstrap(): Promise<void> {
     isHeadless: isHeadlessMode,
     resolveIconPath: () => resolveBrandIcon('png') ?? resolveBrandIcon('ico'),
   });
+  let windowTray: MainWindowTray | null = null;
   const updatePrefsStore = new UpdatePrefsStore(db);
   const updateReleaseClient = new ReleaseClient({
     userDataPath: appPaths.userData,
@@ -480,6 +490,10 @@ async function bootstrap(): Promise<void> {
   const updateService = new AppUpdateService({
     prefsStore: updatePrefsStore,
     releaseClient: updateReleaseClient,
+    getProxyCredentials: getActiveProxyCredentials,
+    onBeforeQuitForInstall: () => {
+      windowTray?.dispose();
+    },
     onUpdatePrompt: (snapshot) => {
       if (!snapshot.availableVersion) return;
       notifications.notifyUpdate({
@@ -718,6 +732,7 @@ async function bootstrap(): Promise<void> {
       resourcesPath: process.resourcesPath,
     }),
     managedDir: skillPacks.managedSkillsDir,
+    reservedNames: skillPacks.reservedSkillNames(),
   });
   skillPacks.onSkillsChanged = () => piSkills.invalidateCache();
   // 外部能力（MCP）：读 `<userData>/mcp.json`，再读 pi 的 `~/.pi/agent/mcp.json`。
@@ -1157,6 +1172,41 @@ async function bootstrap(): Promise<void> {
     ...(process.env.ELECTRON_RENDERER_URL ? { rendererUrl: process.env.ELECTRON_RENDERER_URL } : {}),
     isSmoke,
   });
+  windowTray = isHeadlessMode ? null : new MainWindowTray({
+    platform: process.platform,
+    iconPath: resolveBrandIcon(process.platform === 'darwin' ? 'tray-template' : process.platform === 'win32' ? 'ico' : 'png'),
+    locale: app.getLocale(),
+    showWindow: () => ensureAndFocusMainWindow?.(),
+    onHiddenChanged: (hidden) => buddyWindowService?.setMainWindowHiddenToTray(hidden),
+  });
+  shortcutService = new ShortcutService({
+    db,
+    isHeadless: isHeadlessMode,
+    onSummon: () => {
+      if (
+        mainWindow &&
+        !mainWindow.isDestroyed() &&
+        mainWindow.isVisible() &&
+        !mainWindow.isMinimized() &&
+        mainWindow.isFocused()
+      ) {
+        mainWindow.minimize();
+        return;
+      }
+      if (process.platform === 'darwin') {
+        app.focus({ steal: true });
+      }
+      const win = ensureAndFocusMainWindow?.();
+      if (win && !win.isDestroyed()) {
+        win.webContents.send(IPC.shortcuts.summonedEvent);
+      }
+    },
+    onChanged: (snapshot) => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) win.webContents.send(IPC.shortcuts.changedEvent, snapshot);
+      }
+    },
+  });
 
   disposeIpc = registerIpc({
     chat,
@@ -1172,6 +1222,7 @@ async function bootstrap(): Promise<void> {
     desktop: desktopBroker,
     favicons: faviconService,
     buddy: buddyWindowService,
+    shortcuts: shortcutService,
     triage,
     schedules,
     watchdog: {
@@ -1613,6 +1664,7 @@ async function bootstrap(): Promise<void> {
     window.on('closed', () => {
       if (mainWindow === window) mainWindow = null;
     });
+    windowTray?.attachWindow(window);
 
     return window;
   };
@@ -1689,6 +1741,9 @@ if (!hasLock) {
       app.setAppUserModelId(resolveWindowsAppUserModelId(app.isPackaged));
     }
     if (!isHeadlessMode) {
+      if (process.platform === 'win32' && app.isPackaged) {
+        removeLegacyWindowsToastShortcut(app.getPath('appData'), shell.readShortcutLink);
+      }
       const devIco = resolveBrandIcon('ico');
       ensureWindowsDevStartMenuShortcut({
         platform: process.platform,
@@ -2730,10 +2785,17 @@ if (!hasLock) {
     if (process.platform !== 'darwin') app.quit();
   });
 
+  app.on('will-quit', () => {
+    shortcutService?.dispose();
+    shortcutService = null;
+  });
+
   // Graceful shutdown: flush the service and close IPC before the process dies.
   app.on('before-quit', () => {
     disposeIpc?.();
     disposeIpc = null;
+    shortcutService?.dispose();
+    shortcutService = null;
     buddyWindowService?.dispose();
     buddyWindowService = null;
     chat?.dispose();

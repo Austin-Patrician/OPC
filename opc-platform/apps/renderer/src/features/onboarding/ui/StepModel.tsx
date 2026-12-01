@@ -286,7 +286,7 @@ export function StepModel() {
         </Block>
 
         {selected ? (
-          <div key={selected.id} className="onb-slide-next rounded-2xl border border-line bg-surface-muted/45 p-5">
+          <div key={selected.id} className="onb-slide-next rounded-xl border border-line bg-surface-muted/45 p-5">
             <div className="flex items-start gap-3">
               <ProviderMark
                 providerId={selected.id}
@@ -320,7 +320,7 @@ export function StepModel() {
             </div>
 
             {selected.baseUrl ? (
-              <div className="mt-3.5 flex items-center justify-between gap-3 rounded-xl border border-line bg-surface px-3 py-2">
+              <div className="mt-3.5 flex items-center justify-between gap-3 rounded-lg border border-line bg-surface px-3 py-2">
                 <div className="flex min-w-0 items-center gap-2">
                   <span className="shrink-0 text-xs font-medium text-ink-secondary">
                     {t('onboarding.model.baseUrlLabel')}

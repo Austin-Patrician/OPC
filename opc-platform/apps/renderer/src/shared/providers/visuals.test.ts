@@ -34,11 +34,14 @@ describe('provider icons on disk', () => {
     expect(missing).toEqual([]);
   });
 
-  it('ships the TypeSafe, Meta, Baseten and Wordless marks', () => {
+  it('ships the TypeSafe, Meta, Baseten, Wordless and web search marks', () => {
     expect(iconFiles.has('typesafeai.svg')).toBe(true);
     expect(iconFiles.has('meta-color.svg')).toBe(true);
     expect(iconFiles.has('baseten.svg')).toBe(true);
     expect(iconFiles.has('wordless-brand.svg')).toBe(true);
+    expect(iconFiles.has('exa-color.svg')).toBe(true);
+    expect(iconFiles.has('tavily-color.svg')).toBe(true);
+    expect(iconFiles.has('firecrawl-color.svg')).toBe(true);
   });
 });
 
@@ -47,6 +50,9 @@ describe('providerVisual', () => {
     expect(providerIconUrl('typesafe')).toBe('./provider-icons/typesafeai.svg');
     expect(providerIconUrl('meta')).toBe('./provider-icons/meta-color.svg');
     expect(providerIconUrl('baseten')).toBe('./provider-icons/baseten.svg');
+    expect(providerIconUrl('exa')).toBe('./provider-icons/exa-color.svg');
+    expect(providerIconUrl('tavily')).toBe('./provider-icons/tavily-color.svg');
+    expect(providerIconUrl('firecrawl')).toBe('./provider-icons/firecrawl-color.svg');
     expect(providerIconUrl('volcengine-ark')).toBe('./provider-icons/volcengine-color.svg');
     expect(providerIconUrl('bailian')).toBe('./provider-icons/bailian-color.svg');
     expect(providerIconUrl('dashscope')).toBe('./provider-icons/bailian-color.svg');

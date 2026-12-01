@@ -118,13 +118,15 @@ function checkOcrAssets(resources) {
   return { ok: true, detail: `${models.length} models + ${ort.length} ORT runtime files` };
 }
 
-function checkBrandIcons(resources) {
+function checkBrandIcons(resources, platform) {
   const brandDir = join(resources, 'brand');
-  const missing = ['icon.png', 'icon.ico'].filter((name) => !existsSync(join(brandDir, name)));
+  const required = ['icon.png', 'icon.ico'];
+  if (platform === 'darwin') required.push('trayTemplate.png', 'trayTemplate@2x.png');
+  const missing = required.filter((name) => !existsSync(join(brandDir, name)));
   if (missing.length > 0) {
     return { ok: false, detail: `missing brand icons: ${missing.join(', ')}` };
   }
-  return { ok: true, detail: 'icon.png, icon.ico' };
+  return { ok: true, detail: required.join(', ') };
 }
 
 function checkSkillsAndCaches(resources) {
@@ -135,6 +137,13 @@ function checkSkillsAndCaches(resources) {
       ok: false,
       detail: `missing bundled skills (skill-packs=${skillPacks.length}, skills=${skills.length})`,
     };
+  }
+  for (const bundledSkill of ['skill-creator', 'skill-installer']) {
+    for (const file of ['SKILL.md', 'LICENSE.txt']) {
+      if (!existsSync(join(resources, 'skills', bundledSkill, file))) {
+        return { ok: false, detail: `missing bundled ${bundledSkill}/${file}` };
+      }
+    }
   }
 
   let cacheCount = 0;
@@ -170,7 +179,7 @@ export function verifyUnpackedDirectory(targetDir, label = targetDir) {
     ['unpacked workers', checkUnpackedWorkers(found.resources)],
     ['native SQLite addons', checkNativeModules(found.resources)],
     ['OCR assets', checkOcrAssets(found.resources)],
-    ['brand icons', checkBrandIcons(found.resources)],
+    ['brand icons', checkBrandIcons(found.resources, found.platform)],
     ['skills & pycache filter', checkSkillsAndCaches(found.resources)],
   ];
   const failed = checks.filter(([, result]) => !result.ok);

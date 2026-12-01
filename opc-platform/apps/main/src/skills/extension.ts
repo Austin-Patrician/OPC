@@ -2,7 +2,9 @@ import path from 'node:path';
 import { defineExtension, defineTool, section } from '@earendil-works/pi-durable';
 import type { ToolExecutionApi } from '@earendil-works/pi-durable';
 import { Type } from 'typebox';
-import { skillSummary } from './host';
+import { skillSummary, type PiSkillHost } from './host';
+import type { SkillInstallerService } from './installer';
+import { workspaceOf } from '../sandbox/workspaces';
 import type { ScannedSkill } from './scanner';
 
 /**
@@ -28,12 +30,236 @@ export interface SkillsExtensionOptions {
   hasImageTool?: () => boolean;
   /** Whether the current agent has `text_to_speech` active (configured TTS model + policy). */
   hasTtsTool?: () => boolean;
+  stageCustom?: (conversationId: unknown, name: string) => string;
 }
 
 const DEFAULT_BODY_LIMIT = 24_000;
+export const SKILL_CREATOR = 'skill-creator';
+export const SKILL_INSTALLER = 'skill-installer';
+
+function skillError(error: unknown) {
+  return {
+    isError: true,
+    output: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }],
+  };
+}
+
+export function createSkillAuthoringExtension(host: PiSkillHost, scopeKey: string) {
+  const workspaceFor = (api: ToolExecutionApi) => {
+    if (!host.enabled().some((skill) => skill.scope === 'bundled' && skill.name === SKILL_CREATOR)) {
+      throw new Error('请先在技能列表启用 skill-creator。');
+    }
+    const workspace = workspaceOf(api.conversationId, scopeKey);
+    if (!workspace) throw new Error('当前会话没有登记工作区。');
+    return workspace;
+  };
+  return defineExtension({
+    name: 'opc.skill-authoring',
+    tools: [
+      defineTool({
+        name: 'save_skill',
+        description: '将当前会话工作区内已完成的技能保存到 Buddy 技能列表。仅在用户要求创建或更新时使用。',
+        parameters: Type.Object({
+          name: Type.String(),
+          sourceDir: Type.String({ description: '相对于当前会话工作区的技能目录，内含 SKILL.md。' }),
+          mode: Type.Union([Type.Literal('create'), Type.Literal('update')]),
+          baseRevision: Type.Optional(Type.String({ description: '更新时传入 prepare_skill_update 返回的 baseRevision。' })),
+        }),
+        async execute(args, api) {
+          try {
+            const skill = host.saveCustom(workspaceFor(api), args);
+            return {
+              output: [{ type: 'text' as const, text: `已保存到 Buddy 技能列表：${skill.name}（${skill.enabled ? '已启用' : '已关闭'}）。` }],
+              details: { id: skill.id, name: skill.name, enabled: skill.enabled },
+            };
+          } catch (error) {
+            return skillError(error);
+          }
+        },
+      }),
+      defineTool({
+        name: 'prepare_skill_update',
+        description: '将指定自定义技能复制到当前会话工作区，并取得用于更新的版本标识。',
+        parameters: Type.Object({ name: Type.String() }),
+        async execute({ name }, api) {
+          try {
+            const draft = host.stageCustom(workspaceFor(api), name);
+            return {
+              output: [{ type: 'text' as const, text: JSON.stringify(draft) }],
+              details: draft,
+            };
+          } catch (error) {
+            return skillError(error);
+          }
+        },
+      }),
+    ],
+  });
+}
+
+export function createSkillInstallerExtension(
+  host: PiSkillHost,
+  installer: SkillInstallerService,
+  scopeKey: string,
+) {
+  const ensureEnabled = () => {
+    if (!host.enabled().some((skill) => skill.scope === 'bundled' && skill.name === SKILL_INSTALLER)) {
+      throw new Error('请先在技能列表启用 skill-installer（技能安装器）。');
+    }
+  };
+
+  return defineExtension({
+    name: 'opc.skill-installer',
+    tools: [
+      defineTool({
+        name: 'list_installable_skills',
+        description:
+          '浏览可安装到 Buddy 技能列表的精选或远端技能目录（默认浏览 openai/skills 精选集与 anthropics/skills，也支持任意 GitHub 仓库或 skills.sh 链接）。',
+        parameters: Type.Object({
+          source: Type.Optional(
+            Type.String({
+              description:
+                '可选：curated（默认）、openai、anthropic，或 GitHub 仓库（owner/repo、GitHub URL、skills.sh URL）。',
+            }),
+          ),
+          path: Type.Optional(Type.String({ description: '可选：仓库内子目录路径。' })),
+          ref: Type.Optional(Type.String({ description: '可选：Git 分支或标签名。' })),
+          query: Type.Optional(Type.String({ description: '可选：按名称或描述过滤关键字。' })),
+        }),
+        async execute(args) {
+          try {
+            ensureEnabled();
+            const result = await installer.listInstallable(args);
+            const lines: string[] = [];
+            if (result.skills.length === 0) {
+              lines.push(`在 ${result.sources.join('、')} 中未找到匹配的技能。`);
+            } else {
+              lines.push(`发现 ${result.skills.length} 个可安装技能（来源：${result.sources.join('、')}）：`);
+              for (const item of result.skills) {
+                const status = item.installed
+                  ? item.enabled
+                    ? ' [已安装·已启用]'
+                    : ' [已安装·已关闭]'
+                  : '';
+                const summary = item.description.length > 140
+                  ? `${item.description.slice(0, 139)}…`
+                  : item.description;
+                lines.push(`- ${item.name}${status}（${item.source} · ${item.repoPath}）— ${summary}`);
+              }
+            }
+            if (result.warnings && result.warnings.length > 0) {
+              lines.push('', `提示：${result.warnings.join('；')}`);
+            }
+            return {
+              output: [{ type: 'text' as const, text: lines.join('\n') }],
+              details: {
+                sources: result.sources,
+                count: result.skills.length,
+                skills: result.skills.map((item) => ({
+                  name: item.name,
+                  repoPath: item.repoPath,
+                  source: item.source,
+                  installed: item.installed,
+                  ...(item.enabled !== undefined ? { enabled: item.enabled } : {}),
+                })),
+                ...(result.warnings ? { warnings: result.warnings } : {}),
+              },
+            };
+          } catch (error) {
+            return skillError(error);
+          }
+        },
+      }),
+      defineTool({
+        name: 'install_skill',
+        description:
+          '从 GitHub 仓库/目录链接、skills.sh 链接、SKILL.md 直链、远程或工作区压缩包/目录安装技能到 Buddy 技能列表，安装后自动出现在技能列表并默认启用。',
+        parameters: Type.Object({
+          source: Type.String({
+            description:
+              '技能来源：GitHub URL、owner/repo、owner/repo@skill、skills.sh URL、SKILL.md URL、或工作区相对路径（目录 / .zip / .tar.gz）。',
+          }),
+          skill: Type.Optional(
+            Type.String({ description: '多技能仓库中要安装的技能名或目录名。' }),
+          ),
+          path: Type.Optional(
+            Type.String({ description: '仓库内技能子目录相对路径，例如 skills/frontend-design。' }),
+          ),
+          name: Type.Optional(
+            Type.String({ description: '可选：自定义保存到 Buddy 时的技能名（小写字母、数字和连字符）。' }),
+          ),
+          ref: Type.Optional(Type.String({ description: '可选：Git 分支或标签名。' })),
+          overwrite: Type.Optional(
+            Type.Boolean({ description: '同名自定义技能已存在时是否覆盖更新，默认 false。' }),
+          ),
+        }),
+        async execute(args, api) {
+          try {
+            ensureEnabled();
+            const workspace = workspaceOf(api.conversationId, scopeKey);
+            const result = await installer.install({
+              ...args,
+              ...(workspace ? { workspace } : {}),
+            });
+            if (result.status === 'multiple') {
+              const lines = [
+                `来源 ${result.source} 包含多个技能，请指定 skill 或 path 参数选择要安装的技能：`,
+                ...result.candidates.map((item) => {
+                  const status = item.installed ? ' [已安装]' : '';
+                  const summary = item.description.length > 120
+                    ? `${item.description.slice(0, 119)}…`
+                    : item.description;
+                  return `- ${item.name}${status}（path: ${item.repoPath}）— ${summary}`;
+                }),
+              ];
+              const details: Record<
+                string,
+                string | number | boolean | Array<Record<string, string | boolean>>
+              > = {
+                status: result.status,
+                source: result.source,
+                candidates: result.candidates.map((item) => ({
+                  name: item.name,
+                  repoPath: item.repoPath,
+                  installed: item.installed,
+                })),
+              };
+              return {
+                output: [{ type: 'text' as const, text: lines.join('\n') }],
+                details,
+              };
+            }
+            const verb = result.status === 'updated' ? '已覆盖更新并启用' : '已安装到 Buddy 技能列表并默认启用';
+            const details: Record<string, string | number | boolean> = {
+              status: result.status,
+              id: result.skill.id,
+              name: result.skill.name,
+              enabled: result.skill.enabled,
+              files: result.skill.files,
+              source: result.source,
+            };
+            if (result.repoPath) details.repoPath = result.repoPath;
+            return {
+              output: [
+                {
+                  type: 'text' as const,
+                  text: `${verb}：${result.skill.name}（id: ${result.skill.id}，包含 ${result.skill.files} 个附属文件，当前状态：${result.skill.enabled ? '已启用' : '已关闭'}）。现在即可直接通过 read_skill 使用，无需重启。`,
+                },
+              ],
+              details,
+            };
+          } catch (error) {
+            return skillError(error);
+          }
+        },
+      }),
+    ],
+  });
+}
 
 function isPptMasterSkill(skill: ScannedSkill): boolean {
-  return skill.name.toLowerCase() === 'ppt-master' || path.basename(skill.dir).toLowerCase() === 'office-ppt';
+  return skill.scope !== 'custom' &&
+    (skill.name.toLowerCase() === 'ppt-master' || path.basename(skill.dir).toLowerCase() === 'office-ppt');
 }
 
 function pptMasterRuntimeBridge(
@@ -81,7 +307,7 @@ export function createSkillsExtension(options: SkillsExtensionOptions) {
         if (skills.length === 0) return undefined;
         const hasManaged = skills.some((skill) => skill.scope === 'managed');
         return [
-          'OPC 工作台已启用下面这些内置技能。技能是一份说明书，不是工具：',
+          'Buddy 工作台已启用以下技能：',
           '需要时先用 read_skill 读出全文，再按里面的步骤做；不要凭名字猜步骤。',
           ...(hasManaged
             ? [
@@ -120,9 +346,20 @@ export function createSkillsExtension(options: SkillsExtensionOptions) {
             };
           }
 
+          let dir = skill.dir;
+          let file = skill.file;
+          if (skill.scope === 'custom' && (skill.files.length > 0 || skill.body.length > bodyLimit)) {
+            try {
+              if (!options.stageCustom) throw new Error('当前会话无法读取技能配套文件。');
+              dir = options.stageCustom(api.conversationId, skill.name);
+              file = dir + '/SKILL.md';
+            } catch (error) {
+              return skillError(error);
+            }
+          }
           const body =
             skill.body.length > bodyLimit
-              ? `${skill.body.slice(0, bodyLimit)}\n\n……（正文过长已截断，完整内容在 ${skill.file}，可用 read 工具读取）`
+              ? `${skill.body.slice(0, bodyLimit)}\n\n……（正文过长已截断，完整内容在 ${file}，可用 read 工具读取）`
               : skill.body;
 
           const bridge = isPptMasterSkill(skill)
@@ -134,7 +371,7 @@ export function createSkillsExtension(options: SkillsExtensionOptions) {
 
           const files =
             skill.files.length > 0
-              ? `\n\n自带文件（相对 ${skill.dir}）：\n${skill.files.map((file) => `- ${file}`).join('\n')}`
+              ? `\n\n自带文件（相对 ${dir}）：\n${skill.files.map((file) => `- ${file}`).join('\n')}`
               : '';
 
           return {
@@ -144,7 +381,7 @@ export function createSkillsExtension(options: SkillsExtensionOptions) {
                 text: `# 技能：${skill.name}\n${skill.description}\n\n${bridge}${body}${files}`,
               },
             ],
-            details: { name: skill.name, dir: skill.dir, files: skill.files.length },
+            details: { name: skill.name, dir, files: skill.files.length },
           };
         },
       }),

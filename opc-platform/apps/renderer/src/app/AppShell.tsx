@@ -14,6 +14,9 @@ import { NewChatConfirmModal } from '@/features/chat/ui/NewChatConfirmModal';
 import { OfficePreviewModal } from '@/features/doc-preview/ui/OfficePreviewModal';
 import { useAppUpdatesSync } from '@/features/updates/model/useAppUpdates';
 import { AppUpdateModal } from '@/features/updates/ui/AppUpdateModal';
+import { useOnboardingOpen } from '@/features/onboarding/model/onboardingStore';
+import { useAppShortcuts } from '@/shared/shortcuts/useAppShortcuts';
+import { useShortcutsSync } from '@/shared/shortcuts/useShortcuts';
 
 const DARK_MEDIA_QUERY = '(prefers-color-scheme: dark)';
 
@@ -37,6 +40,7 @@ export function AppShell() {
   useCompanySync();
   useBillingSync();
   useAppUpdatesSync();
+  useShortcutsSync();
   const background = useUiPrefs((state) => state.background);
   const themeMode = useUiPrefs((state) => state.themeMode);
   const locale = useUiPrefs((state) => state.locale);
@@ -134,18 +138,17 @@ export function AppShell() {
     });
   }, [navigate]);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (searchOpen || (isChat && welcomeVisible)) return;
-      const key = event.key.toLowerCase();
-      if (isChat && (event.ctrlKey || event.metaKey) && event.shiftKey && key === 'n') {
-        event.preventDefault();
-        setNewChatOpen(true);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isChat, welcomeVisible, searchOpen]);
+  const onboardingOpen = useOnboardingOpen();
+  useAppShortcuts({
+    isChat,
+    welcomeVisible,
+    searchOpen,
+    newChatOpen,
+    disabled: onboardingOpen,
+    resolvedTheme,
+    onToggleSearch: () => setSearchOpen((open) => !open),
+    onOpenNewChat: () => setNewChatOpen(true),
+  });
 
   return (
     <div className="buddy-viewport relative isolate flex h-full w-full overflow-hidden">

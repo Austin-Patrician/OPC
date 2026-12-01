@@ -11,6 +11,7 @@ type SkillKind =
   | 'code'
   | 'json'
   | 'design'
+  | 'installer'
   | 'default';
 
 interface GradientSpec {
@@ -55,6 +56,10 @@ const KIND_GRADIENT: Record<SkillKind, GradientSpec> = {
     stops: ['#F472B6', '#DB2777', '#9D174D'],
     shadow: 'shadow-[0_4px_12px_-3px_rgba(219,39,119,0.42)]',
   },
+  installer: {
+    stops: ['#2DD4BF', '#0D9488', '#115E59'],
+    shadow: 'shadow-[0_4px_12px_-3px_rgba(13,148,136,0.42)]',
+  },
   default: {
     stops: ['#818CF8', '#4F46E5', '#3730A3'],
     shadow: 'shadow-[0_4px_12px_-3px_rgba(79,70,229,0.42)]',
@@ -73,6 +78,7 @@ function detectSkillKind(nameOrId: string): SkillKind {
   if (key.includes('video') || key.includes('film') || key.includes('reel')) return 'video';
   if (key.includes('code') || key.includes('dev')) return 'code';
   if (key.includes('json') || key.includes('schema')) return 'json';
+  if (key.includes('install')) return 'installer';
   if (key.includes('design') || key.includes('creative')) return 'design';
   return 'default';
 }
@@ -323,6 +329,27 @@ function renderArtwork(kind: SkillKind) {
             d="M19.5 20H24.5L22 33l-2.5-13Z"
             fill="#DB2777"
             fillOpacity="0.2"
+          />
+        </g>
+      );
+
+    case 'installer':
+      return (
+        <g>
+          {/* Receiving package tray */}
+          <path
+            d="M11.5 24.5h21v6.2a3.3 3.3 0 0 1-3.3 3.3H14.8a3.3 3.3 0 0 1-3.3-3.3v-6.2Z"
+            fill="#FFFFFF"
+            fillOpacity="0.95"
+          />
+          <rect x="16" y="28.2" width="12" height="2.2" rx="1.1" fill="#0D9488" fillOpacity="0.45" />
+          {/* Downward install arrow */}
+          <path
+            d="M22 10v12.2m0 0-4.6-4.5m4.6 4.5 4.6-4.5"
+            stroke="#FFFFFF"
+            strokeWidth="2.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
           />
         </g>
       );

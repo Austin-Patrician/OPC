@@ -1,4 +1,8 @@
 import type {
+  ShortcutSettingsPatch,
+  ShortcutSnapshot,
+} from "./shortcuts";
+import type {
   Agent,
   BillingSettings,
   BillingSettingsPatch,
@@ -302,6 +306,14 @@ export const IPC = {
     toggleMaximize: "window:toggleMaximize",
     close: "window:close",
   },
+  shortcuts: {
+    get: "shortcuts:get",
+    update: "shortcuts:update",
+    reset: "shortcuts:reset",
+    setGlobalSuspended: "shortcuts:setGlobalSuspended",
+    changedEvent: "shortcuts:changed",
+    summonedEvent: "shortcuts:summoned",
+  },
   network: {
     get: "network:get",
     update: "network:update",
@@ -311,6 +323,7 @@ export const IPC = {
   assistantTools: {
     getSettings: "assistantTools:getSettings",
     updateSettings: "assistantTools:updateSettings",
+    testSearch: "assistantTools:testSearch",
   },
   runtime: {
     snapshot: "runtime:snapshot",
@@ -341,6 +354,7 @@ export const IPC = {
   skills: {
     list: "skills:list",
     setEnabled: "skills:setEnabled",
+    changedEvent: "skills:changed",
   },
   skillPacks: {
     list: "skillPacks:list",
@@ -828,11 +842,11 @@ export interface ExtensionsBridge {
 }
 
 /** Where a skill folder was discovered: bundled with app, app-managed, user's home, or project. */
-export type PiSkillScope = "bundled" | "managed" | "global" | "project";
+export type PiSkillScope = "bundled" | "managed" | "custom" | "global" | "project";
 
 /** One `SKILL.md` folder found on disk. */
 export interface PiSkillView {
-  /** Absolute path of the SKILL.md, POSIX-normalized. */
+  /** Stable ID across scans and updates. */
   id: string;
   name: string;
   title?: string;
@@ -857,10 +871,11 @@ export interface PiSkillCatalog {
 }
 
 export interface SkillsBridge {
-  /** Every built-in curated skill shipped with OPC (`bundled` and `managed`). */
+  /** Every discovered Buddy skill, including disabled entries. */
   list(): Promise<PiSkillCatalog>;
   /** Turns one skill on or off for every agent; no trust gate, a skill is text. */
   setEnabled(id: string, enabled: boolean): Promise<PiSkillCatalog>;
+  onChanged(listener: (catalog: PiSkillCatalog) => void): () => void;
 }
 
 export type SkillPackEnvState = "uninstalled" | "installing" | "ready" | "error";
@@ -1234,7 +1249,23 @@ export interface NetworkBridge {
   onChanged(listener: (config: ProxyConfig) => void): () => void;
 }
 
-export type AssistantSearchProvider = "exa" | "tavily" | "firecrawl";
+export const ASSISTANT_SEARCH_PROVIDERS = ["exa", "tavily", "firecrawl"] as const;
+export type AssistantSearchProvider = (typeof ASSISTANT_SEARCH_PROVIDERS)[number];
+
+export function isAssistantSearchProvider(value: unknown): value is AssistantSearchProvider {
+  return (
+    typeof value === "string" &&
+    (ASSISTANT_SEARCH_PROVIDERS as readonly string[]).includes(value)
+  );
+}
+
+export interface AssistantSearchTestResult {
+  ok: boolean;
+  provider: AssistantSearchProvider;
+  message: string;
+  latencyMs?: number;
+}
+
 export interface AssistantToolsSettings {
   timezone: string | null;
   weatherCity: string;
@@ -1252,6 +1283,10 @@ export interface AssistantToolsBridge {
     enabled?: Partial<Record<AssistantSearchProvider, boolean>>;
     keys?: Partial<Record<AssistantSearchProvider, string | null>>;
   }): Promise<AssistantToolsSettings>;
+  testSearch(
+    provider: AssistantSearchProvider,
+    apiKey?: string,
+  ): Promise<AssistantSearchTestResult>;
 }
 
 /**
@@ -1438,6 +1473,15 @@ export interface LocalPathActionResult {
   error?: string;
 }
 
+export interface ShortcutsBridge {
+  get(): Promise<ShortcutSnapshot>;
+  update(patch: ShortcutSettingsPatch): Promise<ShortcutSnapshot>;
+  reset(): Promise<ShortcutSnapshot>;
+  setGlobalSuspended(suspended: boolean): Promise<void>;
+  onChanged(listener: (snapshot: ShortcutSnapshot) => void): () => void;
+  onSummoned(listener: () => void): () => void;
+}
+
 export interface OpcBridge {
   readonly platform: string;
   readonly isElectron: true;
@@ -1487,6 +1531,7 @@ export interface OpcBridge {
   wallpaper: WallpaperBridge;
   notifications: NotificationsBridge;
   updates: UpdatesBridge;
+  shortcuts: ShortcutsBridge;
   diagnostics: {
     report(): Promise<DiagnosticsReport>;
   };

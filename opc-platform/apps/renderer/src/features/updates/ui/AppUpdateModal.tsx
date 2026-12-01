@@ -155,7 +155,9 @@ export function AppUpdateModal() {
           {downloading ? (
             <div className="space-y-1.5 rounded-xl border border-line bg-surface-muted/60 px-3.5 py-3">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-medium text-ink">{t('updates.status.downloading')}</span>
+                <span className="font-medium text-ink">
+                  {t('updates.status.downloading', { version: snapshot.availableVersion })}
+                </span>
                 <span className="font-mono text-ink-secondary">{progress}%</span>
               </div>
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-hover">
@@ -169,11 +171,13 @@ export function AppUpdateModal() {
 
           {ready ? (
             <div className="rounded-xl border border-success/30 bg-success/10 px-3.5 py-2.5 text-xs leading-relaxed text-ink">
-              {installMode === 'manual-dmg'
-                ? t('updates.readyHint.mac')
-                : installMode === 'release-page'
-                  ? t('updates.readyHint.linux')
-                  : t('updates.readyHint.win')}
+              {installMode === 'auto'
+                ? t('updates.readyHint.auto')
+                : installMode === 'manual-dmg'
+                  ? t('updates.readyHint.mac')
+                  : installMode === 'release-page'
+                    ? t('updates.readyHint.linux')
+                    : t('updates.readyHint.win')}
             </div>
           ) : null}
 

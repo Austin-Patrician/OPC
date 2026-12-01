@@ -16,6 +16,7 @@ extraResources:
     to: brand
     filter:
       - 'icon.*'
+      - 'trayTemplate*.png'
   - from: resources/ocr
     to: ocr
     filter:

@@ -22,7 +22,7 @@ const SKILL_FILE = 'SKILL.md';
 const MAX_FILES = 200;
 const MAX_DEPTH = 4;
 
-export type SkillScope = 'bundled' | 'managed' | 'global' | 'project';
+export type SkillScope = 'bundled' | 'managed' | 'custom' | 'global' | 'project';
 export type SkillCategory = 'office' | 'creative';
 
 export interface ScannedSkill {
@@ -116,6 +116,16 @@ export function scanSkills(options: ScanSkillsOptions): ScanSkillsResult {
     roots: roots.map((root) => root.dir),
     entries: [...byName.values()].sort((a, b) => a.name.localeCompare(b.name)),
   };
+}
+
+export function scanCustomSkill(dir: string, name: string): ScannedSkill | undefined {
+  const skill = describe(dir, 'custom', {
+    readDir: defaultReadDir,
+    readText: defaultReadText,
+    stat: defaultStat,
+  });
+  if (!skill || skill.name !== name) return undefined;
+  return { ...skill, id: `custom:${name}` };
 }
 
 function describe(

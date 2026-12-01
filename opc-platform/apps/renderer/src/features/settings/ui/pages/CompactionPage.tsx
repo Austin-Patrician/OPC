@@ -94,7 +94,7 @@ export function CompactionPage() {
   return (
     <>
       <PageHeader
-        crumbs={[t('settings.title'), t('settings.group.general')]}
+        crumbs={[t('settings.title'), t('settings.group.runtime')]}
         title={t('settings.page.compaction')}
         description={t('settings.compaction.desc')}
       />

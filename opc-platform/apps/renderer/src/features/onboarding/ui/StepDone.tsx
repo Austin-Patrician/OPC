@@ -1,8 +1,13 @@
 import type { ReactNode } from 'react';
-import { ArrowRight, MessagesSquare, Palette, Settings2, UserRound } from 'lucide-react';
+import { ArrowRight, Globe, MessagesSquare, Palette, Settings2, UserRound } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import type { AssistantToolsSettings } from '@opc/shared/ipc';
 import type { ModelDefaults, ProviderConfig } from '@opc/shared/domain';
 import { useCompanyProfile } from '@/entities/company/model/useCompany';
+import {
+  SEARCH_PROVIDERS,
+  SEARCH_PROVIDER_ORDER,
+} from '@/shared/assistant/searchProviders';
 import { useUiPrefs } from '@/shared/prefs/useUiPrefs';
 import { THINKING_LEVELS, findProvider } from '@/shared/providers/catalog';
 import { FONT_FAMILIES } from '@/shared/theme/presets';
@@ -30,11 +35,18 @@ interface StepDoneProps {
   providers: ProviderConfig[];
   defaults: ModelDefaults;
   thinking: string;
+  searchSettings: AssistantToolsSettings | null;
   onAction: (target: DoneTarget) => void;
 }
 
-/** Live summary of profile, model engine, appearance, and desktop companion. */
-export function StepDone({ providers, defaults, thinking, onAction }: StepDoneProps) {
+/** Live summary of profile, model engine, web search, appearance, and desktop companion. */
+export function StepDone({
+  providers,
+  defaults,
+  thinking,
+  searchSettings,
+  onAction,
+}: StepDoneProps) {
   const { t } = useTranslation();
   const profile = useCompanyProfile();
   const prefs = useUiPrefs();
@@ -46,6 +58,18 @@ export function StepDone({ providers, defaults, thinking, onAction }: StepDonePr
   const thinkingLabel = THINKING_LEVELS.find((level) => level.value === thinking)?.label;
   const displayUser = profile.userName.trim() || t('company.userFallback');
   const fontEntry = FONT_FAMILIES.find((f) => f.id === prefs.fontFamilyId);
+
+  const enabledSearchProviders = searchSettings
+    ? SEARCH_PROVIDER_ORDER.filter(
+        (id) => searchSettings.configured[id] && searchSettings.enabled[id],
+      )
+    : [];
+  const activeSearchId =
+    searchSettings &&
+    searchSettings.configured[searchSettings.defaultSearch] &&
+    searchSettings.enabled[searchSettings.defaultSearch]
+      ? searchSettings.defaultSearch
+      : enabledSearchProviders[0];
 
   return (
     <div className="relative">
@@ -68,7 +92,7 @@ export function StepDone({ providers, defaults, thinking, onAction }: StepDonePr
         </p>
       </div>
 
-      <div className="relative mt-7 grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <div className="relative mt-7 grid grid-cols-1 gap-3 sm:grid-cols-2">
         <SummaryCard label={t('onboarding.done.profileCard')} delay={0.28}>
           <div className="flex min-w-0 items-center gap-2.5">
             <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-line bg-surface-muted text-accent-ink">
@@ -107,7 +131,34 @@ export function StepDone({ providers, defaults, thinking, onAction }: StepDonePr
           </div>
         </SummaryCard>
 
-        <SummaryCard label={t('onboarding.done.appearanceCard')} delay={0.4}>
+        <SummaryCard label={t('onboarding.done.searchCard')} delay={0.38}>
+          <div className="flex min-w-0 items-center gap-2.5">
+            {activeSearchId ? (
+              <ProviderMark providerId={activeSearchId} size="md" />
+            ) : (
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-dashed border-line-strong bg-surface-muted text-ink-quaternary">
+                <Globe className="size-4" />
+              </span>
+            )}
+            <div className="min-w-0">
+              <div className="truncate text-sm-plus font-semibold text-ink">
+                {activeSearchId
+                  ? SEARCH_PROVIDERS[activeSearchId].name
+                  : t('onboarding.done.noSearch')}
+              </div>
+              <div className="truncate text-xs text-ink-tertiary">
+                {activeSearchId
+                  ? t('onboarding.done.searchLine', {
+                      count: enabledSearchProviders.length,
+                      total: SEARCH_PROVIDER_ORDER.length,
+                    })
+                  : t('onboarding.done.searchFallback')}
+              </div>
+            </div>
+          </div>
+        </SummaryCard>
+
+        <SummaryCard label={t('onboarding.done.appearanceCard')} delay={0.42}>
           <div className="flex min-w-0 items-center gap-2.5">
             <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-line bg-surface-muted text-accent-ink">
               <Palette className="size-4" />
@@ -128,7 +179,7 @@ export function StepDone({ providers, defaults, thinking, onAction }: StepDonePr
       </div>
 
       <div
-        className="onb-fade-up relative mt-5 overflow-hidden rounded-2xl border border-line"
+        className="onb-fade-up relative mt-5 overflow-hidden rounded-xl border border-line"
         style={{ animationDelay: '0.46s' }}
       >
         {ACTIONS.map(({ target, icon: Icon, titleKey, subKey }, index) => (
@@ -138,7 +189,7 @@ export function StepDone({ providers, defaults, thinking, onAction }: StepDonePr
             onClick={() => onAction(target)}
             className={cnRow(index)}
           >
-            <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent-ink">
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent-ink">
               <Icon className="size-[1.125rem]" />
             </span>
             <span className="min-w-0 flex-1">
@@ -169,7 +220,7 @@ function SummaryCard({
 }) {
   return (
     <div
-      className="onb-fade-up rounded-2xl border border-line bg-surface px-4 py-3.5"
+      className="onb-fade-up rounded-xl border border-line bg-surface px-4 py-3.5"
       style={{ animationDelay: `${delay}s` }}
     >
       <div className="mb-2 text-xs font-medium text-ink-tertiary">{label}</div>

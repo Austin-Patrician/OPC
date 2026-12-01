@@ -15,6 +15,8 @@ export const EXTENSION_KEY: Record<string, string> = {
   'opc.memory': 'memory',
   'opc.decompose': 'decompose',
   'opc.skills': 'skills',
+  'opc.skill-authoring': 'skillAuthoring',
+  'opc.skill-installer': 'skillInstaller',
   'opc.comm': 'comm',
   'opc.browser': 'browser',
   'opc.desktop': 'desktop',

@@ -73,11 +73,14 @@ describe('selectPlatformInstallerAsset & resolveInstallMode', () => {
     ).toBe('Buddy-0.2.0-linux-x64.AppImage');
   });
 
-  it('resolves install mode cleanly per OS', () => {
-    expect(resolveInstallMode('darwin')).toBe('manual-dmg');
-    expect(resolveInstallMode('win32')).toBe('installer');
-    expect(resolveInstallMode('linux', '/home/u/Buddy.AppImage')).toBe('installer');
-    expect(resolveInstallMode('linux')).toBe('release-page');
+  it('resolves install mode cleanly per OS and packaging state', () => {
+    expect(resolveInstallMode('darwin', undefined, true)).toBe('manual-dmg');
+    expect(resolveInstallMode('darwin', undefined, false)).toBe('manual-dmg');
+    expect(resolveInstallMode('win32', undefined, true)).toBe('auto');
+    expect(resolveInstallMode('win32', undefined, false)).toBe('installer');
+    expect(resolveInstallMode('linux', '/home/u/Buddy.AppImage', true)).toBe('auto');
+    expect(resolveInstallMode('linux', '/home/u/Buddy.AppImage', false)).toBe('installer');
+    expect(resolveInstallMode('linux', undefined, true)).toBe('release-page');
   });
 });
 

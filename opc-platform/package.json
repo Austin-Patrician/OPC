@@ -36,6 +36,7 @@
     "@earendil-works/pi-schema": "1.7.0",
     "better-sqlite3": "^13.0.3",
     "cross-spawn": "7.0.6",
+    "electron-updater": "^6.8.11",
     "exceljs": "^4.4.0",
     "iconv-lite": "^0.7.3",
     "jiti": "^2.7.0",

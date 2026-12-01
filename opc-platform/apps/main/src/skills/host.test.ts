@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PiSkillHost, promptTokens, skillSummary } from './host';
 
 /**
@@ -67,7 +67,7 @@ describe('PiSkillHost', () => {
       scope: 'bundled',
       files: 1,
     });
-    expect(catalog.roots).toHaveLength(2);
+    expect(catalog.roots).toEqual([bundledDir, managedDir, path.join(userData, 'skills-custom')]);
   });
 
   it('remembers an opt-out and reports it in enabled()', () => {
@@ -127,6 +127,76 @@ describe('PiSkillHost', () => {
     expect(instance.enabled()[0]).toMatchObject({ name: 'office-ppt', scope: 'managed' });
   });
 
+  it('publishes a created skill immediately and retains it independently of managed packs', () => {
+    writeSkill(project, 'review-notes');
+    writeSkill(managedDir, 'office-pdf');
+    const instance = host();
+    expect(instance.enabled().map((entry) => entry.name)).toEqual(['office-pdf']);
+    const onChanged = vi.fn();
+    instance.subscribe(onChanged);
+
+    const saved = instance.saveCustom(project, {
+      name: 'review-notes', sourceDir: './review-notes/', mode: 'create',
+    });
+    expect(saved).toMatchObject({ id: 'custom:review-notes', scope: 'custom', enabled: true, files: 1 });
+    expect(onChanged).toHaveBeenCalledWith(expect.objectContaining({
+      entries: expect.arrayContaining([saved]),
+    }));
+    expect(instance.enabled().map((entry) => entry.name)).toContain('review-notes');
+
+    rmSync(managedDir, { recursive: true });
+    const reopened = host();
+    expect(reopened.list().entries).toEqual([saved]);
+    const { sourceDir } = reopened.stageCustom(project, saved.name);
+    expect(readFileSync(path.join(project, sourceDir, 'scripts', 'run.py'), 'utf8')).toBe('print(1)\n');
+  });
+
+  it('preserves the installed revision and enabled state across invalid and stale updates', () => {
+    writeSkill(project, 'review-notes');
+    const instance = host();
+    const input = { name: 'review-notes', sourceDir: 'review-notes', mode: 'create' } as const;
+    const old = instance.saveCustom(project, input);
+    instance.setEnabled(old.id, false);
+    expect(() => instance.saveCustom(project, input)).toThrow(/同名/);
+    const draft = instance.stageCustom(project, old.name);
+    const otherDraft = instance.stageCustom(project, old.name);
+    const entry = path.join(project, draft.sourceDir, 'SKILL.md');
+    writeFileSync(entry, '# Missing frontmatter');
+    expect(() => instance.saveCustom(project, { name: old.name, mode: 'update', ...draft })).toThrow(/description/);
+    expect(host().list().entries).toEqual([{ ...old, enabled: false }]);
+
+    writeFileSync(entry, '---\nname: review-notes\ndescription: Updated guidance.\n---\nNew body.');
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      throw new Error('simulated commit failure');
+    });
+    try {
+      expect(() => instance.saveCustom(project, { name: old.name, mode: 'update', ...draft }))
+        .toThrow('simulated commit failure');
+    } finally {
+      rename.mockRestore();
+    }
+    expect(host().list().entries).toEqual([{ ...old, enabled: false }]);
+
+    const updated = instance.saveCustom(project, { name: old.name, mode: 'update', ...draft });
+    expect(updated).toMatchObject({ id: old.id, enabled: false, description: 'Updated guidance.' });
+    expect(() => instance.saveCustom(project, { name: old.name, mode: 'update', ...otherDraft })).toThrow(/版本/);
+    expect(host().list().entries).toEqual([updated]);
+  });
+
+  it('rejects reserved names, directory traversal, and linked files before publication', () => {
+    const instance = new PiSkillHost({ userDataDir: userData, bundledDir, reservedNames: ['ppt-master'] });
+    writeSkill(bundledDir, 'skill-creator');
+    writeSkill(project, 'notes');
+    const entry = path.join(project, 'notes', 'references');
+    symlinkSync(bundledDir, entry, 'junction');
+    const input = { name: 'notes', sourceDir: 'notes', mode: 'create' } as const;
+    expect(() => instance.saveCustom(project, { ...input, name: 'ppt-master' })).toThrow(/保留/);
+    expect(() => instance.saveCustom(project, { ...input, name: 'skill-creator' })).toThrow(/保留/);
+    expect(() => instance.saveCustom(project, { ...input, sourceDir: '../resources/skills/skill-creator' })).toThrow(/相对目录/);
+    expect(() => instance.saveCustom(project, input)).toThrow(/普通文件/);
+    expect(instance.list().entries.map((skill) => skill.name)).toEqual(['skill-creator']);
+  });
+
   it('discovers real resources/skills/video-production with Chinese title and creative category', () => {
     const realBundledDir = path.resolve(process.cwd(), 'resources', 'skills');
     const instance = new PiSkillHost({
@@ -141,6 +211,11 @@ describe('PiSkillHost', () => {
     expect(videoSkill?.category).toBe('creative');
     expect(videoSkill?.files).toContain('references/model-prompting.md');
     expect(videoSkill?.files).toContain('references/ffmpeg-postproduction.md');
+
+    const installerSkill = instance.enabled().find((entry) => entry.name === 'skill-installer');
+    expect(installerSkill).toBeDefined();
+    expect(installerSkill?.scope).toBe('bundled');
+    expect(installerSkill?.title).toBe('技能安装器');
   });
 });
 

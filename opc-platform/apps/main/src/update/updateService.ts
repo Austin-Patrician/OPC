@@ -1,6 +1,12 @@
 import { chmodSync, existsSync } from 'node:fs';
+import path from 'node:path';
 import { app, shell } from 'electron';
 import type { AppUpdateRelease, AppUpdateSnapshot } from '@opc/shared/domain';
+import {
+  createElectronAutoUpdater,
+  normalizeUpdaterReleaseNotes,
+  type NativeAutoUpdater,
+} from './electronAutoUpdater';
 import { REPOSITORY_URL, type ReleaseClient, type ReleaseRecord } from './releaseClient';
 import {
   DEFAULT_REMIND_LATER_MS,
@@ -23,15 +29,44 @@ export interface AppUpdateServiceOptions {
   packaged?: boolean;
   prefsStore: UpdatePrefsStore;
   releaseClient: ReleaseClient;
+  /** Optional injection point for `electron-updater` (pass `null` to disable native auto-update). */
+  nativeUpdater?: NativeAutoUpdater | null;
+  getProxyCredentials?: () => { username: string; password: string } | null;
   now?: () => number;
   openExternal?: (url: string) => Promise<void>;
   openPath?: (targetPath: string) => Promise<string>;
   showItemInFolder?: (targetPath: string) => void;
+  /** Runs right before quitting to install (e.g. dispose tray close interception). */
+  onBeforeQuitForInstall?: () => void;
   requestQuit?: () => void;
   onUpdatePrompt?: (snapshot: AppUpdateSnapshot) => void;
 }
 
-/** Coordinates release discovery, verified installer downloads, skip/snooze state, and prompt notifications. */
+function isNoPublishedReleasesError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : '';
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    code === 'ERR_UPDATER_NO_PUBLISHED_VERSIONS' ||
+    /No published versions on GitHub/i.test(message)
+  );
+}
+
+function formatUpdaterError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  const firstLine = raw.split(/\r?\n/, 1)[0]?.trim() || raw.trim();
+  return firstLine.length > 260 ? `${firstLine.slice(0, 257)}…` : firstLine;
+}
+
+/**
+ * Coordinates release discovery, downloads, skip/snooze state, and prompt notifications.
+ * - Packaged Windows (NSIS) & Linux AppImage use `electron-updater` for differential downloads
+ *   and silent in-place updates + auto-relaunch.
+ * - macOS intentionally stays on verified `.dmg` download & manual drag-to-replace.
+ * - Linux `.deb` / `.rpm` opens the GitHub Release page.
+ */
 export class AppUpdateService {
   private readonly currentVersion: string;
   private readonly platform: NodeJS.Platform;
@@ -41,18 +76,24 @@ export class AppUpdateService {
   private readonly packaged: boolean;
   private readonly prefsStore: UpdatePrefsStore;
   private readonly releaseClient: ReleaseClient;
+  private readonly nativeUpdater: NativeAutoUpdater | null;
   private readonly now: () => number;
   private readonly openExternal: (url: string) => Promise<void>;
   private readonly openPath: (targetPath: string) => Promise<string>;
   private readonly showItemInFolder: (targetPath: string) => void;
+  private readonly onBeforeQuitForInstall?: () => void;
   private readonly requestQuit: () => void;
   private readonly onUpdatePrompt?: (snapshot: AppUpdateSnapshot) => void;
 
   private readonly listeners = new Set<(snapshot: AppUpdateSnapshot) => void>();
+  private readonly nativeUnsubscribes: Array<() => void> = [];
   private snapshot: AppUpdateSnapshot;
   private activeCheck: Promise<AppUpdateSnapshot> | null = null;
   private activeDownload: Promise<AppUpdateSnapshot> | null = null;
   private cachedLatestRelease: ReleaseRecord | null = null;
+  private nativeAvailableVersion: string | null = null;
+  private nativeDownloadedVersion: string | null = null;
+  private installTriggered = false;
   private startupTimer: ReturnType<typeof setTimeout> | null = null;
   private periodicTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -68,20 +109,75 @@ export class AppUpdateService {
     this.now = options.now ?? (() => Date.now());
     this.openExternal = options.openExternal ?? ((url) => shell.openExternal(url));
     this.openPath = options.openPath ?? ((targetPath) => shell.openPath(targetPath));
-    this.showItemInFolder = options.showItemInFolder ?? ((targetPath) => shell.showItemInFolder(targetPath));
+    this.showItemInFolder =
+      options.showItemInFolder ?? ((targetPath) => shell.showItemInFolder(targetPath));
+    this.onBeforeQuitForInstall = options.onBeforeQuitForInstall;
     this.requestQuit = options.requestQuit ?? (() => setTimeout(() => app.quit(), 350));
     this.onUpdatePrompt = options.onUpdatePrompt;
+
+    this.nativeUpdater =
+      options.nativeUpdater !== undefined
+        ? options.nativeUpdater
+        : createElectronAutoUpdater({
+            platform: this.platform,
+            ...(this.appImagePath ? { appImagePath: this.appImagePath } : {}),
+            packaged: this.packaged,
+            ...(options.getProxyCredentials
+              ? { getProxyCredentials: options.getProxyCredentials }
+              : {}),
+          });
+
+    const installMode = this.nativeUpdater
+      ? 'auto'
+      : resolveInstallMode(this.platform, this.appImagePath, false);
 
     const prefs = this.prefsStore.get();
     this.snapshot = {
       state: 'idle',
       currentVersion: this.currentVersion,
-      installMode: resolveInstallMode(this.platform, this.appImagePath),
+      installMode,
       autoCheck: prefs.autoCheck,
       skippedVersion: prefs.skippedVersion,
       remindAfter: prefs.remindAfter,
       promptVisible: false,
     };
+
+    if (this.nativeUpdater) {
+      this.attachNativeUpdaterListeners(this.nativeUpdater);
+    }
+  }
+
+  private attachNativeUpdaterListeners(updater: NativeAutoUpdater): void {
+    this.nativeUnsubscribes.push(
+      updater.onProgress((progress) => {
+        if (this.snapshot.state !== 'downloading') return;
+        const pct = Math.max(0, Math.min(99, Math.round(progress.percent)));
+        if (pct !== this.snapshot.progress) {
+          this.emit({
+            state: 'downloading',
+            progress: pct,
+            error: undefined,
+          });
+        }
+      }),
+      updater.onDownloaded((info) => {
+        const cleanVersion = info.version.replace(/^v/i, '').trim();
+        if (cleanVersion) {
+          this.nativeDownloadedVersion = cleanVersion;
+        }
+      }),
+      updater.onError((error) => {
+        // Active `check()` / `download()` handle their rejected promises directly;
+        // only report out-of-band errors (e.g. installer spawn failure after `quitAndInstall`).
+        if (this.activeCheck || this.activeDownload || !this.installTriggered) return;
+        this.installTriggered = false;
+        this.emit({
+          state: 'error',
+          promptVisible: true,
+          error: formatUpdaterError(error),
+        });
+      }),
+    );
   }
 
   subscribe = (listener: (snapshot: AppUpdateSnapshot) => void): (() => void) => {
@@ -126,6 +222,10 @@ export class AppUpdateService {
 
   dispose = (): void => {
     this.stopAutoCheck();
+    while (this.nativeUnsubscribes.length > 0) {
+      this.nativeUnsubscribes.pop()?.();
+    }
+    this.nativeUpdater?.dispose();
     this.listeners.clear();
   };
 
@@ -134,13 +234,109 @@ export class AppUpdateService {
     if (this.activeCheck) return this.activeCheck;
     if (this.snapshot.state === 'downloading') return this.getSnapshot();
 
-    this.activeCheck = this.runCheck(manual).finally(() => {
+    const runner = this.nativeUpdater
+      ? this.runNativeCheck(this.nativeUpdater, manual)
+      : this.runManualCheck(manual);
+
+    this.activeCheck = runner.finally(() => {
       this.activeCheck = null;
     });
     return this.activeCheck;
   };
 
-  private async runCheck(manual: boolean): Promise<AppUpdateSnapshot> {
+  private async runNativeCheck(
+    updater: NativeAutoUpdater,
+    manual: boolean,
+  ): Promise<AppUpdateSnapshot> {
+    const prefs = this.prefsStore.get();
+    this.emit({
+      state: 'checking',
+      error: undefined,
+      skippedVersion: prefs.skippedVersion,
+      remindAfter: prefs.remindAfter,
+      autoCheck: prefs.autoCheck,
+    });
+
+    try {
+      const result = await updater.checkForUpdates();
+      const checkedAt = this.now();
+
+      if (!result || !result.isUpdateAvailable) {
+        this.nativeAvailableVersion = null;
+        this.nativeDownloadedVersion = null;
+        return this.emitUpToDate(checkedAt);
+      }
+
+      const version = result.updateInfo.version.replace(/^v/i, '').trim();
+      if (!version) {
+        this.nativeAvailableVersion = null;
+        this.nativeDownloadedVersion = null;
+        return this.emitUpToDate(checkedAt);
+      }
+
+      this.nativeAvailableVersion = version;
+      if (this.nativeDownloadedVersion && this.nativeDownloadedVersion !== version) {
+        this.nativeDownloadedVersion = null;
+      }
+
+      // Enrich with clean Markdown notes & metadata from GitHub Releases API (best-effort).
+      let releaseMeta: ReleaseRecord | undefined;
+      try {
+        const releases = await this.releaseClient.fetchReleases(manual);
+        releaseMeta = releases.find((item) => item.version === version);
+      } catch {
+        // Ignore REST API failures (e.g. rate limits) and fall back to UpdateInfo metadata.
+      }
+
+      const primaryFile = result.updateInfo.files?.[0];
+      const alreadyDownloaded = this.nativeDownloadedVersion === version;
+      const shouldPrompt = shouldPromptUpdate({
+        availableVersion: version,
+        prefs,
+        now: checkedAt,
+        manual,
+      });
+
+      const next = this.emit({
+        state: alreadyDownloaded ? 'ready' : 'available',
+        checkedAt,
+        availableVersion: version,
+        releaseTitle:
+          releaseMeta?.title || result.updateInfo.releaseName?.trim() || `Buddy v${version}`,
+        releaseNotes:
+          releaseMeta?.notes || normalizeUpdaterReleaseNotes(result.updateInfo.releaseNotes) || '',
+        publishedAt: releaseMeta?.publishedAt || result.updateInfo.releaseDate || '',
+        htmlUrl:
+          releaseMeta?.htmlUrl || `${REPOSITORY_URL}/releases/tag/v${encodeURIComponent(version)}`,
+        assetName: primaryFile?.url ? path.basename(primaryFile.url) : undefined,
+        assetSize: primaryFile?.size,
+        progress: alreadyDownloaded ? 100 : undefined,
+        downloadedPath: alreadyDownloaded ? this.snapshot.downloadedPath : undefined,
+        promptVisible: shouldPrompt,
+        error: undefined,
+      });
+
+      if (!manual && shouldPrompt) {
+        this.onUpdatePrompt?.(next);
+      }
+      return next;
+    } catch (error) {
+      if (isNoPublishedReleasesError(error)) {
+        this.nativeAvailableVersion = null;
+        this.nativeDownloadedVersion = null;
+        return this.emitUpToDate(this.now());
+      }
+      return this.emit({
+        state: 'error',
+        checkedAt: this.now(),
+        progress: undefined,
+        promptVisible: manual ? this.snapshot.promptVisible : false,
+        error: formatUpdaterError(error),
+      });
+    }
+  }
+
+  private async runManualCheck(manual: boolean): Promise<AppUpdateSnapshot> {
     const prefs = this.prefsStore.get();
     const previousReady =
       this.snapshot.state === 'ready' && this.snapshot.downloadedPath
@@ -167,21 +363,7 @@ export class AppUpdateService {
 
       if (!newest) {
         this.cachedLatestRelease = null;
-        return this.emit({
-          state: 'up-to-date',
-          checkedAt,
-          availableVersion: undefined,
-          releaseTitle: undefined,
-          releaseNotes: undefined,
-          publishedAt: undefined,
-          htmlUrl: undefined,
-          assetName: undefined,
-          assetSize: undefined,
-          progress: undefined,
-          downloadedPath: undefined,
-          promptVisible: false,
-          error: undefined,
-        });
+        return this.emitUpToDate(checkedAt);
       }
 
       this.cachedLatestRelease = newest;
@@ -228,24 +410,104 @@ export class AppUpdateService {
         checkedAt: this.now(),
         progress: undefined,
         promptVisible: manual ? this.snapshot.promptVisible : false,
-        error: error instanceof Error ? error.message : String(error),
+        error: formatUpdaterError(error),
       });
     }
   }
 
+  private emitUpToDate(checkedAt: number): AppUpdateSnapshot {
+    return this.emit({
+      state: 'up-to-date',
+      checkedAt,
+      availableVersion: undefined,
+      releaseTitle: undefined,
+      releaseNotes: undefined,
+      publishedAt: undefined,
+      htmlUrl: undefined,
+      assetName: undefined,
+      assetSize: undefined,
+      progress: undefined,
+      downloadedPath: undefined,
+      promptVisible: false,
+      error: undefined,
+    });
+  }
+
   download = async (): Promise<AppUpdateSnapshot> => {
     if (this.activeDownload) return this.activeDownload;
-    if (this.snapshot.state === 'ready' && this.snapshot.downloadedPath && existsSync(this.snapshot.downloadedPath)) {
+
+    if (this.nativeUpdater) {
+      if (
+        this.snapshot.state === 'ready' &&
+        this.nativeDownloadedVersion &&
+        this.nativeDownloadedVersion === this.snapshot.availableVersion
+      ) {
+        return this.getSnapshot();
+      }
+      const updater = this.nativeUpdater;
+      this.activeDownload = this.runNativeDownload(updater).finally(() => {
+        this.activeDownload = null;
+      });
+      return this.activeDownload;
+    }
+
+    if (
+      this.snapshot.state === 'ready' &&
+      this.snapshot.downloadedPath &&
+      existsSync(this.snapshot.downloadedPath)
+    ) {
       return this.getSnapshot();
     }
 
-    this.activeDownload = this.runDownload().finally(() => {
+    this.activeDownload = this.runManualDownload().finally(() => {
       this.activeDownload = null;
     });
     return this.activeDownload;
   };
 
-  private async runDownload(): Promise<AppUpdateSnapshot> {
+  private async runNativeDownload(updater: NativeAutoUpdater): Promise<AppUpdateSnapshot> {
+    if (!this.nativeAvailableVersion || !this.snapshot.availableVersion) {
+      const checked = await this.check({ manual: true });
+      if (checked.state === 'error' || checked.state === 'ready') {
+        return checked;
+      }
+    }
+    const targetVersion = this.nativeAvailableVersion;
+    if (!targetVersion) {
+      throw new Error('当前没有可下载的新版本');
+    }
+
+    // User explicitly accepted download -> clear any previous skip/snooze for this target.
+    const prefs = this.prefsStore.update({ skippedVersion: null, remindAfter: null });
+    this.emit({
+      state: 'downloading',
+      progress: 0,
+      error: undefined,
+      skippedVersion: prefs.skippedVersion,
+      remindAfter: prefs.remindAfter,
+      promptVisible: true,
+    });
+
+    try {
+      const downloadedFiles = await updater.downloadUpdate();
+      this.nativeDownloadedVersion = targetVersion;
+      return this.emit({
+        state: 'ready',
+        progress: 100,
+        downloadedPath: downloadedFiles[0] ?? this.snapshot.downloadedPath,
+        promptVisible: true,
+        error: undefined,
+      });
+    } catch (error) {
+      return this.emit({
+        state: 'error',
+        progress: undefined,
+        error: formatUpdaterError(error),
+      });
+    }
+  }
+
+  private async runManualDownload(): Promise<AppUpdateSnapshot> {
     if (!this.cachedLatestRelease || !this.snapshot.availableVersion) {
       await this.check({ manual: true });
     }
@@ -312,12 +574,31 @@ export class AppUpdateService {
       return this.emit({
         state: 'error',
         progress: undefined,
-        error: error instanceof Error ? error.message : String(error),
+        error: formatUpdaterError(error),
       });
     }
   }
 
   install = async (): Promise<{ ok: boolean; error?: string }> => {
+    if (this.nativeUpdater) {
+      if (this.snapshot.state !== 'ready' || !this.nativeDownloadedVersion) {
+        return { ok: false, error: '更新包尚未下载完成，请先下载更新' };
+      }
+      try {
+        this.installTriggered = true;
+        this.onBeforeQuitForInstall?.();
+        // Silent in-place upgrade + automatic relaunch (`isSilent = true, isForceRunAfter = true`).
+        this.nativeUpdater.quitAndInstall(true, true);
+        return { ok: true };
+      } catch (error) {
+        this.installTriggered = false;
+        return {
+          ok: false,
+          error: formatUpdaterError(error),
+        };
+      }
+    }
+
     const targetPath = this.snapshot.downloadedPath;
     if (this.snapshot.installMode === 'release-page' && !targetPath) {
       await this.openReleasePage(this.snapshot.availableVersion);
@@ -338,13 +619,14 @@ export class AppUpdateService {
         return { ok: false, error: `无法打开安装包：${openError}` };
       }
       if (this.platform === 'win32') {
+        this.onBeforeQuitForInstall?.();
         this.requestQuit();
       }
       return { ok: true };
     } catch (error) {
       return {
         ok: false,
-        error: error instanceof Error ? error.message : String(error),
+        error: formatUpdaterError(error),
       };
     }
   };
@@ -363,7 +645,10 @@ export class AppUpdateService {
   };
 
   remindLater = (hours = 24): AppUpdateSnapshot => {
-    const prefs = this.prefsStore.remindLater(this.now(), hours * 60 * 60 * 1_000 || DEFAULT_REMIND_LATER_MS);
+    const prefs = this.prefsStore.remindLater(
+      this.now(),
+      hours * 60 * 60 * 1_000 || DEFAULT_REMIND_LATER_MS,
+    );
     return this.emit({
       remindAfter: prefs.remindAfter,
       promptVisible: false,
@@ -407,7 +692,7 @@ export class AppUpdateService {
     } catch (error) {
       return {
         ok: false,
-        error: error instanceof Error ? error.message : String(error),
+        error: formatUpdaterError(error),
       };
     }
   };

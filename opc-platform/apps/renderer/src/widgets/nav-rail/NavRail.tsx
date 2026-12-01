@@ -14,6 +14,8 @@ import { BuddyMark } from '@/shared/ui/BuddyMark';
 import { emitBuddySignal } from '@/shared/ui/buddyEvents';
 import { IdentityPopover } from '@/widgets/title-bar/IdentityPopover';
 import { hasPendingUpdateBadge, useAppUpdates } from '@/features/updates/model/useAppUpdates';
+import { appendShortcutHint } from '@/shared/shortcuts/matcher';
+import { useEffectiveShortcuts } from '@/shared/shortcuts/useShortcuts';
 
 export function NavRail() {
   const { t } = useTranslation();
@@ -33,6 +35,7 @@ export function NavRail() {
   const settingsActive = location.pathname.startsWith('/settings');
   const updateSnapshot = useAppUpdates((state) => state.snapshot);
   const showUpdateDot = hasPendingUpdateBadge(updateSnapshot);
+  const shortcuts = useEffectiveShortcuts();
 
   useEffect(() => {
     return () => {
@@ -110,7 +113,7 @@ export function NavRail() {
             onClick={() => navigate('/chat')}
             aria-label={t('nav.im')}
             aria-current={chatActive ? 'page' : undefined}
-            title={t('nav.im')}
+            title={appendShortcutHint(t('nav.im'), shortcuts.goChat)}
             className={cn('buddy-rail-button relative', chatActive && 'buddy-rail-button-active')}
           >
             <MessageCircle size={19} strokeWidth={1.75} />
@@ -120,7 +123,7 @@ export function NavRail() {
             onClick={() => navigate('/schedules')}
             aria-label={t('nav.schedules')}
             aria-current={schedulesActive ? 'page' : undefined}
-            title={t('nav.schedules')}
+            title={appendShortcutHint(t('nav.schedules'), shortcuts.goSchedules)}
             className={cn('buddy-rail-button relative', schedulesActive && 'buddy-rail-button-active')}
           >
             <CalendarClock size={18} strokeWidth={1.75} />
@@ -134,7 +137,7 @@ export function NavRail() {
           onClick={() => navigate('/settings')}
           aria-label={t('common.settings')}
           aria-current={settingsActive ? 'page' : undefined}
-          title={t('common.settings')}
+          title={appendShortcutHint(t('common.settings'), shortcuts.goSettings)}
           className={cn('buddy-rail-button buddy-settings-button relative', settingsActive && 'buddy-rail-button-active')}
         >
           <Settings size={18} strokeWidth={1.75} />

@@ -1,11 +1,17 @@
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { Type } from 'typebox';
+import {
+  ASSISTANT_SEARCH_PROVIDERS,
+  isAssistantSearchProvider,
+  type AssistantSearchProvider,
+  type AssistantSearchTestResult,
+} from '@opc/shared/ipc';
 import type { CompanyDatabase } from '../data/companyDatabase';
 import { decryptSecret, encryptSecret } from '../models/keyCipher';
 import type { NetworkClient } from '../network/networkClient';
 
-export type SearchProvider = 'exa' | 'tavily' | 'firecrawl';
-const PROVIDERS: SearchProvider[] = ['exa', 'tavily', 'firecrawl'];
+export type SearchProvider = AssistantSearchProvider;
+const PROVIDERS: readonly SearchProvider[] = ASSISTANT_SEARCH_PROVIDERS;
 const SETTINGS_KEY = 'assistant.tools';
 const DEFAULT_SETTINGS: AssistantSettings = { timezone: null, weatherCity: '', defaultSearch: 'exa', enabled: { exa: false, tavily: false, firecrawl: false } };
 export interface AssistantSettings { timezone: string | null; weatherCity: string; defaultSearch: SearchProvider; enabled: Record<SearchProvider, boolean> }
@@ -145,12 +151,69 @@ export class AssistantToolsService {
     return JSON.stringify(await response.json(), null, 2);
   }
 
-  private async searchWith(provider: SearchProvider, key: string, query: string): Promise<unknown> {
+  async testSearch(provider: SearchProvider, apiKey?: string): Promise<AssistantSearchTestResult> {
+    if (!isAssistantSearchProvider(provider)) {
+      return { ok: false, provider, message: `未知搜索源：${String(provider)}` };
+    }
+    const stored = this.stored();
+    const key = apiKey?.trim() || stored.keys[provider];
+    if (!key) {
+      return { ok: false, provider, message: '请先输入 API Key 再进行测试' };
+    }
+    const startedAt = Date.now();
+    try {
+      await this.searchWith(provider, key, 'test', {
+        limit: 1,
+        includeAnswer: false,
+        withContents: false,
+      });
+      const latencyMs = Date.now() - startedAt;
+      return {
+        ok: true,
+        provider,
+        message: `${provider} 连接成功（${latencyMs} ms）`,
+        latencyMs,
+      };
+    } catch (error) {
+      const latencyMs = Date.now() - startedAt;
+      const detail = error instanceof Error ? error.message : String(error);
+      return {
+        ok: false,
+        provider,
+        message: `${provider} 测试失败：${detail}`,
+        latencyMs,
+      };
+    }
+  }
+
+  private async searchWith(
+    provider: SearchProvider,
+    key: string,
+    query: string,
+    options: { limit?: number; includeAnswer?: boolean; withContents?: boolean } = {},
+  ): Promise<unknown> {
+    const limit = options.limit ?? 8;
+    const includeAnswer = options.includeAnswer ?? true;
+    const withContents = options.withContents ?? true;
     const data = provider === 'exa'
-      ? await this.post('https://api.exa.ai/search', { query, type: 'auto', numResults: 8, contents: { text: { maxCharacters: 2500 } } }, { 'x-api-key': key })
+      ? await this.post(
+          'https://api.exa.ai/search',
+          withContents
+            ? { query, type: 'auto', numResults: limit, contents: { text: { maxCharacters: 2500 } } }
+            : { query, type: 'auto', numResults: limit },
+          { 'x-api-key': key },
+        )
       : provider === 'tavily'
-        ? await this.post('https://api.tavily.com/search', { query, search_depth: 'basic', max_results: 8, include_answer: true }, { Authorization: `Bearer ${key}` })
-        : await this.post('https://api.firecrawl.dev/v2/search', { query, limit: 8 }, { Authorization: `Bearer ${key}` });
+        ? await this.post(
+            'https://api.tavily.com/search',
+            { query, search_depth: 'basic', max_results: limit, include_answer: includeAnswer },
+            { Authorization: `Bearer ${key}` },
+          )
+        : await this.post(
+            'https://api.firecrawl.dev/v2/search',
+            { query, limit },
+            { Authorization: `Bearer ${key}` },
+          );
     return data;
   }
 

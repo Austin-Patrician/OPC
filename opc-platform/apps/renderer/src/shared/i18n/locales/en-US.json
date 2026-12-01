@@ -357,6 +357,7 @@
     },
     "page": {
       "appearance": "Appearance & language",
+      "shortcuts": "Shortcuts",
       "notifications": "Notifications",
       "compaction": "Context compaction",
       "company": "Personal preferences",
@@ -2132,11 +2133,12 @@
     },
     "skills": {
       "title": "Built-in skills",
-      "description": "Curated Buddy built-in skills for document processing and creative production.",
+      "description": "Manage Buddy's built-in skills, installed external skills, and skills you create in chat.",
       "sectionOffice": "Office Document Suite",
       "sectionCreative": "Creative & Workflows",
       "sourceBuiltin": "Built-in",
       "sourceLocal": "Local",
+      "sourceCustom": "Custom",
       "enabledSummary": "{{enabled}} of {{total}} skills active",
       "localDirHint": "Local folder",
       "emptyLocalTitle": "No local skills yet",
@@ -2260,6 +2262,14 @@
         "title": "Built-in skills",
         "description": "Lists enabled Buddy built-in skills in the system prompt and gives the assistant a read_skill tool to load full instructions on demand."
       },
+      "skillAuthoring": {
+        "title": "Skill authoring",
+        "description": "Lets workers with skill-creator save or update skill drafts from the workspace into Buddy's skill library."
+      },
+      "skillInstaller": {
+        "title": "Skill installer",
+        "description": "Lets workers browse curated catalogs and install external skills from GitHub, skills.sh, URLs, or archives directly into Buddy (enabled by default)."
+      },
       "browser": {
         "title": "Browser control",
         "description": "Opens pages, interacts with elements, and reads web content inside a managed browser session."
@@ -2294,6 +2304,182 @@
       }
     }
   },
+  "shortcuts": {
+    "pageDescription": "Configure system-wide summon hotkeys and custom in-app shortcuts. Changes take effect immediately.",
+    "searchPlaceholder": "Search actions or keys…",
+    "resetAll": "Reset all",
+    "resetSingle": "Reset to default",
+    "clearAction": "Disable shortcut",
+    "customizedTag": "Custom",
+    "disabledTag": "Disabled",
+    "emptySearch": "No shortcuts matched your filter.",
+    "recorder": {
+      "clickToRecord": "Click to record a new shortcut",
+      "cancelHint": "Esc to cancel · Backspace to disable",
+      "listening": "Press shortcut…",
+      "unassigned": "Unassigned",
+      "banner": "Recording shortcut: press your desired key combination to save, Esc to cancel, or Backspace to disable."
+    },
+    "errors": {
+      "globalNeedsModifier": "Global shortcuts must include Ctrl/Cmd or Alt and cannot be system-reserved.",
+      "appNeedsModifier": "Include Ctrl/Cmd, Alt, or a function key (F1–F12).",
+      "reserved": "This key combination is reserved by the OS for core editing or quit actions.",
+      "conflict": "Conflicts with \"{{name}}\". Pick a different combination."
+    },
+    "global": {
+      "title": "System-wide global summon",
+      "description": "Bring Buddy to the front or tuck it away from anywhere on your desktop.",
+      "enableLabel": "Enable global summon hotkey",
+      "enableHint": "Summons Buddy even when minimized or hidden in the system tray, and focuses the chat input.",
+      "summonLabel": "Summon / hide Buddy",
+      "summonHint": "Brings Buddy forward when inactive; minimizes back to the taskbar/Dock when already focused.",
+      "statusActive": "Active",
+      "statusOff": "Disabled",
+      "statusConflict": "Conflict"
+    },
+    "groups": {
+      "chat": {
+        "title": "Chat & composer",
+        "description": "Search history, start fresh conversations, attach files, dictate, or interrupt."
+      },
+      "navigation": {
+        "title": "Navigation",
+        "description": "Switch quickly between Chat, Schedules, and Settings."
+      },
+      "view": {
+        "title": "View & Buddy companion",
+        "description": "Adjust UI zoom, switch themes, and show or hide Buddy."
+      }
+    },
+    "actions": {
+      "searchMessages": {
+        "label": "Search messages",
+        "desc": "Toggle the message search modal from anywhere (Ctrl/Cmd+F also works in Chat)."
+      },
+      "newChat": {
+        "label": "New / reset chat",
+        "desc": "Open the new conversation confirmation dialog while in Chat."
+      },
+      "focusComposer": {
+        "label": "Focus chat input",
+        "desc": "Move focus directly to the composer, switching to Chat if needed (also works with / outside inputs)."
+      },
+      "attachFiles": {
+        "label": "Attach files",
+        "desc": "Open the file picker to attach files in Chat."
+      },
+      "toggleVoice": {
+        "label": "Start / stop voice input",
+        "desc": "Toggle microphone recording when an ASR voice model is configured."
+      },
+      "stopGeneration": {
+        "label": "Stop generation / task",
+        "desc": "Interrupt active replies or running tasks even when the composer is unfocused."
+      },
+      "goChat": {
+        "label": "Go to Chat",
+        "desc": "Switch to Chat, or focus the composer if you are already there."
+      },
+      "goSchedules": {
+        "label": "Go to Schedules",
+        "desc": "Switch to scheduled tasks and recurring reminders."
+      },
+      "goSettings": {
+        "label": "Open / exit Settings",
+        "desc": "Open Settings, or press again from Settings to return to Chat."
+      },
+      "goShortcuts": {
+        "label": "Open Shortcuts settings",
+        "desc": "Jump straight to this Shortcuts page, or press again to return to Chat."
+      },
+      "newSchedule": {
+        "label": "New schedule",
+        "desc": "Open the create schedule dialog while on the Schedules page."
+      },
+      "zoomIn": {
+        "label": "Zoom in interface",
+        "desc": "Step up to the next built-in UI font scale."
+      },
+      "zoomOut": {
+        "label": "Zoom out interface",
+        "desc": "Step down to the previous built-in UI font scale."
+      },
+      "zoomReset": {
+        "label": "Reset zoom",
+        "desc": "Restore the default 100% UI scale."
+      },
+      "toggleTheme": {
+        "label": "Toggle light / dark theme",
+        "desc": "Switch immediately between light and dark appearance."
+      },
+      "toggleBuddy": {
+        "label": "Show / hide Buddy companion",
+        "desc": "Hide or restore the desktop Buddy companion during focus or screen sharing."
+      }
+    },
+    "builtin": {
+      "title": "Built-in composer gestures",
+      "description": "Core typing and dialog controls stay fixed so everyday input remains reliable.",
+      "send": {
+        "label": "Send message",
+        "desc": "Send the current message (ignored while composing with an IME)."
+      },
+      "newline": {
+        "label": "Insert newline",
+        "desc": "Add a line break in the composer without sending."
+      },
+      "history": {
+        "label": "Recall previous messages",
+        "desc": "Cycle through previously sent messages when the caret is at the start."
+      },
+      "escape": {
+        "label": "Close modal / stop reply",
+        "desc": "Dismiss active popovers or stop an active reply from the composer."
+      }
+    }
+  },
+  "assistantSearch": {
+    "tutorialTitle": "How to get a free {{provider}} API key",
+    "openConsole": "Open console",
+    "guideToggle": "Setup guide",
+    "testAction": "Test connection",
+    "capabilitySearchRead": "Search · Read",
+    "capabilityFullCrawl": "+ Site crawl",
+    "capabilitiesStandard": "Supports: web_search · page reader (web_read)",
+    "capabilitiesWithCrawl": "Supports: web_search · page reader (web_read) · full-site crawl (web_crawl)",
+    "providers": {
+      "exa": {
+        "freeQuota": "$10 free credits / month",
+        "tagline": "Semantic search ideal for docs, research and high-signal pages",
+        "summary": "Exa's Starter plan requires no credit card and includes $10 in free credits each month (~1,400–2,500 searches), plus a one-time $10 onboarding bonus after dashboard setup.",
+        "keyPlaceholder": "Enter Exa API key",
+        "resetNote": "Free credits reset monthly on the 1st · No credit card required",
+        "step1": "Click \"Open console\" to visit dashboard.exa.ai and sign up free with email, Google, or GitHub.",
+        "step2": "Open \"API Keys\" in the left sidebar and copy your key or click \"Create Key\".",
+        "step3": "Paste the key above and click \"Save & enable\" (or \"Test connection\" first)."
+      },
+      "tavily": {
+        "freeQuota": "1,000 free credits / month",
+        "tagline": "Real-time AI-ready web search with concise built-in answers",
+        "summary": "Tavily's free Researcher tier needs no credit card and provides 1,000 API credits every month (Buddy defaults to basic search, costing just 1 credit per request).",
+        "keyPlaceholder": "tvly-…",
+        "resetNote": "Resets on the 1st of every month · No credit card · 1 credit per basic search",
+        "step1": "Click \"Open console\" to open app.tavily.com and create a free Researcher account.",
+        "step2": "In Overview / API Keys on the dashboard, copy your default key or generate a new one (starts with tvly-).",
+        "step3": "Paste your tvly- key into the box above and click \"Save & enable\"."
+      },
+      "firecrawl": {
+        "freeQuota": "1,000 credits / month",
+        "tagline": "Clean Markdown scraping, search & multi-page site crawl (web_crawl)",
+        "summary": "Firecrawl's Free plan needs no credit card and grants 1,000 credits monthly (1 credit per scraped page, 2 credits per 10 search results; failed empty requests cost 0), and unlocks full-site crawling.",
+        "keyPlaceholder": "fc-…",
+        "resetNote": "Refreshes monthly · No credit card required · Failed requests not charged",
+        "step1": "Click \"Open console\" to visit firecrawl.dev/app and sign up for a free account.",
+        "step2": "Find the \"API Keys\" panel on the dashboard and copy your key (usually starts with fc-).",
+        "step3": "Paste it above and click \"Save & enable\" to unlock search, page scraping and web_crawl."
+      }
+    }
+  },
   "onboarding": {
     "ariaLabel": "Buddy Personal Assistant guide",
     "skip": "Skip guide",
@@ -2308,6 +2494,7 @@
     "step": {
       "profile": "About you",
       "model": "AI model",
+      "search": "Web search",
       "general": "Look & Buddy",
       "done": "Ready"
     },
@@ -2397,8 +2584,36 @@
         "unconfigured": "Not configured"
       }
     },
+    "search": {
+      "eyebrow": "Step 3 · Web search",
+      "title": "Enable live web search & page reading",
+      "description": "Connect Exa, Tavily, or Firecrawl for live search and page reading (all include free monthly credits).",
+      "statusSummary": "Search status",
+      "notConfiguredYet": "Not enabled yet",
+      "readyCount": "{{count}} / {{total}} enabled",
+      "chooseProvider": "Choose a search provider (click to view its free setup guide)",
+      "freeTierBadge": "All 3 include monthly free credits · No card required",
+      "defaultTag": "Default",
+      "cardReady": "Enabled",
+      "cardSaved": "Saved (off)",
+      "cardEmpty": "Not configured",
+      "setDefault": "Set as default",
+      "defaultUpdated": "{{provider}} set as the default search provider.",
+      "getKeyLink": "Get free key",
+      "keyLabel": "{{provider}} API key",
+      "keyPlaceholderSaved": "•••••••• (saved — leave blank to keep, or enter new key)",
+      "saveAndEnable": "Save & enable",
+      "keySaved": "{{provider}} key saved and enabled.",
+      "keyHint": "Keys stay encrypted locally on this device. Saving sends zero requests; clicking \"Test connection\" runs 1 minimal search (~1–2 free credits).",
+      "multiSourceTip": "Tip: Configuring 2–3 free providers stacks your monthly quotas and lets Buddy automatically fall back in Exa → Tavily → Firecrawl order. Firecrawl also unlocks multi-page site crawling (web_crawl).",
+      "status": {
+        "enabled": "Enabled",
+        "disabled": "Disabled",
+        "unconfigured": "Not configured"
+      }
+    },
     "general": {
-      "eyebrow": "Step 3 · Look & Buddy",
+      "eyebrow": "Step 4 · Look & Buddy",
       "title": "Tune typography and your desktop companion",
       "description": "Theme, embedded fonts, interface scale and Buddy update live and save automatically.",
       "theme": "Theme",
@@ -2420,10 +2635,14 @@
       "subtitle": "Your preferences are saved locally. Start a conversation whenever you're ready.",
       "profileCard": "Personal style",
       "modelCard": "Default model",
+      "searchCard": "Web search",
       "appearanceCard": "Look & Buddy",
       "noModel": "No model set yet",
       "modelLine": "{{provider}} · thinking {{thinking}}",
       "modelFallback": "Configure any time in Settings",
+      "noSearch": "Not configured yet",
+      "searchLine": "{{count}} / {{total}} search sources active",
+      "searchFallback": "Configure any time in Settings › Assistant tools",
       "buddyOn": "Buddy companion enabled",
       "buddyOff": "Buddy companion hidden",
       "actionChat": "Start your first chat",
@@ -2721,6 +2940,7 @@
       "lastChecked": "Last checked: {{time}}"
     },
     "readyHint": {
+      "auto": "Update verified and ready. Click Install & restart to update in place silently and relaunch Buddy—your data stays intact.",
       "win": "Checksum verified. Click Install & restart to launch the setup wizard and close Buddy cleanly.",
       "mac": "Checksum verified. Click Open DMG, then drag the app to Applications to replace your current copy.",
       "linux": "Package downloaded and verified. Opening your download folder to install or run it."

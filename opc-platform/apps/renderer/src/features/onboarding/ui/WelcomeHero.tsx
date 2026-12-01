@@ -152,7 +152,7 @@ export function WelcomeHero({ leaving, onStart, onSkip }: WelcomeHeroProps) {
           {pillars.map(({ icon: Icon, title, desc }) => (
             <div
               key={title}
-              className="rounded-2xl border border-line bg-surface/85 px-4 py-3.5 backdrop-blur-xl"
+              className="rounded-xl border border-line bg-surface/85 px-4 py-3.5 backdrop-blur-xl"
             >
               <div className="flex items-center gap-2">
                 <span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-line bg-surface-muted text-accent-ink">

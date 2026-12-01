@@ -46,6 +46,10 @@ function populateCompleteResources(resourcesDir) {
   writeFixtureFile(resourcesDir, 'brand/icon.ico', 'ico');
   writeFixtureFile(resourcesDir, 'skill-packs/office-pdf/SKILL.md', '# pdf');
   writeFixtureFile(resourcesDir, 'skills/video-production/SKILL.md', '# video');
+  writeFixtureFile(resourcesDir, 'skills/skill-creator/SKILL.md', '# skill creator');
+  writeFixtureFile(resourcesDir, 'skills/skill-creator/LICENSE.txt', 'Apache-2.0');
+  writeFixtureFile(resourcesDir, 'skills/skill-installer/SKILL.md', '# skill installer');
+  writeFixtureFile(resourcesDir, 'skills/skill-installer/LICENSE.txt', 'Apache-2.0');
 }
 
 afterEach(() => {
@@ -58,7 +62,10 @@ afterEach(() => {
 describe('verifyUnpackedDirectory', () => {
   it('passes complete macOS, Windows, and Linux unpacked layouts', () => {
     const macRoot = makeTempDir('buddy-mac-');
-    populateCompleteResources(path.join(macRoot, 'Buddy.app', 'Contents', 'Resources'));
+    const macResources = path.join(macRoot, 'Buddy.app', 'Contents', 'Resources');
+    populateCompleteResources(macResources);
+    writeFixtureFile(macResources, 'brand/trayTemplate.png', 'png');
+    writeFixtureFile(macResources, 'brand/trayTemplate@2x.png', 'png');
     const macResult = verifyUnpackedDirectory(macRoot);
     expect(macResult.found.platform).toBe('darwin');
     expect(macResult.failed).toHaveLength(0);

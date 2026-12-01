@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { AppInfo } from '@opc/shared/ipc';
+import type { AppInfo, AssistantToolsSettings } from '@opc/shared/ipc';
 import type { ModelDefaults, ProviderConfig } from '@opc/shared/domain';
 
 export interface OnboardingData {
@@ -7,6 +7,7 @@ export interface OnboardingData {
   defaults: ModelDefaults;
   thinking: string;
   info: AppInfo | null;
+  searchSettings: AssistantToolsSettings | null;
 }
 
 const EMPTY: OnboardingData = {
@@ -14,6 +15,7 @@ const EMPTY: OnboardingData = {
   defaults: { llm: null, router: null, image: null, video: null, asr: null, tts: null, decision: null },
   thinking: 'medium',
   info: null,
+  searchSettings: null,
 };
 
 /** Live model & app metadata used by the onboarding welcome stage and completion summary. */
@@ -29,13 +31,14 @@ export function useOnboardingData() {
       return;
     }
     try {
-      const [providers, defaults, thinking, info] = await Promise.all([
+      const [providers, defaults, thinking, info, searchSettings] = await Promise.all([
         bridge.models.list(),
         bridge.models.getDefaults(),
         bridge.models.getThinking(),
         bridge.app.getInfo(),
+        bridge.assistantTools.getSettings().catch(() => null),
       ]);
-      setData({ providers, defaults, thinking, info });
+      setData({ providers, defaults, thinking, info, searchSettings });
       setError(null);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));

@@ -1,5 +1,6 @@
 import {
   IPC,
+  isAssistantSearchProvider,
   type WatchdogActionView,
   type WatchdogIncidentView,
   type ResetChatOptions,
@@ -115,7 +116,10 @@ import type { WallpaperService } from "../appearance/wallpaperService";
 import type { NotificationService } from "../notifications/notificationService";
 import type { FaviconService } from "../system/faviconService";
 import type { BuddyWindowService } from "../buddy/buddyWindowService";
+import type { ShortcutService } from "../system/shortcutService";
 import type { AppUpdateService } from "../update/updateService";
+import type { ShortcutSettingsPatch } from "@opc/shared/shortcuts";
+import { DEFAULT_SHORTCUT_SETTINGS } from "@opc/shared/shortcuts";
 
 interface RegisterOptions {
   chat: ChatService;
@@ -206,6 +210,7 @@ interface RegisterOptions {
   updates?: AppUpdateService;
   favicons?: FaviconService;
   buddy?: BuddyWindowService;
+  shortcuts?: ShortcutService;
 }
 
 /** Thin transport adapters: validate, delegate, broadcast. No business logic here. */
@@ -252,6 +257,7 @@ export function registerIpc({
   updates,
   favicons,
   buddy,
+  shortcuts,
 }: RegisterOptions): () => void {
   // Pending interactive prompts, keyed by prompt id; answered from the renderer.
   const pending = new Map<string, (value: string | null) => void>();
@@ -476,6 +482,31 @@ export function registerIpc({
     BrowserWindow.fromWebContents(event.sender)?.close();
   });
 
+  ipcMain.handle(IPC.shortcuts.get, () =>
+    shortcuts?.getSnapshot() ?? {
+      globalSummon: { ...DEFAULT_SHORTCUT_SETTINGS.globalSummon },
+      bindings: {},
+      globalRegistered: false,
+    },
+  );
+  ipcMain.handle(IPC.shortcuts.update, (_event, patch: unknown) => {
+    if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
+      throw new Error("shortcuts:update 参数非法");
+    }
+    if (!shortcuts) throw new Error("快捷键服务未就绪");
+    return shortcuts.update(patch as ShortcutSettingsPatch);
+  });
+  ipcMain.handle(IPC.shortcuts.reset, () => {
+    if (!shortcuts) throw new Error("快捷键服务未就绪");
+    return shortcuts.reset();
+  });
+  ipcMain.handle(IPC.shortcuts.setGlobalSuspended, (_event, suspended: unknown) => {
+    if (typeof suspended !== "boolean") {
+      throw new Error("shortcuts:setGlobalSuspended 参数非法");
+    }
+    shortcuts?.setGlobalSuspended(suspended);
+  });
+
   ipcMain.handle(IPC.network.get, () => network.get());
 
   ipcMain.handle(IPC.network.update, async (_event, input: unknown) => {
@@ -493,6 +524,11 @@ export function registerIpc({
   ipcMain.handle(IPC.assistantTools.updateSettings, (_event, patch: unknown) => {
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('助手工具设置参数非法');
     return assistantTools.updateSettings(patch as Parameters<AssistantToolsService['updateSettings']>[0]);
+  });
+  ipcMain.handle(IPC.assistantTools.testSearch, (_event, provider: unknown, apiKey?: unknown) => {
+    if (!isAssistantSearchProvider(provider)) throw new Error('assistantTools:testSearch provider 非法');
+    if (apiKey !== undefined && typeof apiKey !== 'string') throw new Error('assistantTools:testSearch apiKey 非法');
+    return assistantTools.testSearch(provider, apiKey);
   });
 
   ipcMain.handle(IPC.runtime.snapshot, () => runtime.snapshot());
@@ -981,6 +1017,7 @@ export function registerIpc({
       return catalog;
     },
   );
+  const unsubscribeSkills = piSkills.subscribe((catalog) => broadcast(IPC.skills.changedEvent, catalog));
   ipcMain.handle(IPC.skills.list, () => piSkills.list());
   ipcMain.handle(
     IPC.skills.setEnabled,
@@ -2059,6 +2096,9 @@ export function registerIpc({
     unsubscribeWork();
     unsubscribeUsage();
     unsubscribeSchedules();
+    unsubscribeSkills();
+    ipcMain.removeHandler(IPC.skills.list);
+    ipcMain.removeHandler(IPC.skills.setEnabled);
     unsubscribeWorkProgress();
     unsubscribeObservatoryRouter();
     unsubscribeWallpaperPower();
@@ -2101,6 +2141,14 @@ export function registerIpc({
     for (const channel of Object.values(IPC.mcp)) ipcMain.removeHandler(channel);
     for (const channel of Object.values(IPC.browser)) ipcMain.removeHandler(channel);
     for (const channel of Object.values(IPC.buddy)) ipcMain.removeHandler(channel);
+    for (const channel of [
+      IPC.shortcuts.get,
+      IPC.shortcuts.update,
+      IPC.shortcuts.reset,
+      IPC.shortcuts.setGlobalSuspended,
+    ]) {
+      ipcMain.removeHandler(channel);
+    }
     ipcMain.removeHandler(IPC.app.getInfo);
     ipcMain.removeHandler(IPC.app.getFavicon);
     ipcMain.removeHandler(IPC.company.get);

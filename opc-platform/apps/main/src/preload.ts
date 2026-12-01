@@ -13,6 +13,7 @@ import {
   type DesktopInstallProgress,
   type AssistantToolsSettings,
   type AssistantSearchProvider,
+  type AssistantSearchTestResult,
   type BuddyOverlayPrefsPatch,
   type BuddyOverlaySignalPayload,
   type BuddyOverlayState,
@@ -20,6 +21,7 @@ import {
   type UsageReport,
 } from "@opc/shared/ipc";
 import type { OcrSettings } from "@opc/shared/ocr";
+import type { ShortcutSettingsPatch, ShortcutSnapshot } from "@opc/shared/shortcuts";
 import type {
   BundledRuntime,
   CatalogProvider,
@@ -123,6 +125,8 @@ const bridge: OpcBridge = {
     getSettings: () => ipcRenderer.invoke(IPC.assistantTools.getSettings) as Promise<AssistantToolsSettings>,
     updateSettings: (patch: { timezone?: string | null; weatherCity?: string; defaultSearch?: AssistantSearchProvider; enabled?: Partial<Record<AssistantSearchProvider, boolean>>; keys?: Partial<Record<AssistantSearchProvider, string | null>> }) =>
       ipcRenderer.invoke(IPC.assistantTools.updateSettings, patch) as Promise<AssistantToolsSettings>,
+    testSearch: (provider: AssistantSearchProvider, apiKey?: string) =>
+      ipcRenderer.invoke(IPC.assistantTools.testSearch, provider, apiKey) as Promise<AssistantSearchTestResult>,
   },
   runtime: {
     snapshot: () =>
@@ -663,6 +667,13 @@ const bridge: OpcBridge = {
     list: () => ipcRenderer.invoke(IPC.skills.list),
     setEnabled: (id: string, enabled: boolean) =>
       ipcRenderer.invoke(IPC.skills.setEnabled, id, enabled),
+    onChanged: (listener) => {
+      const handler = (_event: IpcRendererEvent, catalog: Parameters<typeof listener>[0]) => listener(catalog);
+      ipcRenderer.on(IPC.skills.changedEvent, handler);
+      return () => {
+        ipcRenderer.off(IPC.skills.changedEvent, handler);
+      };
+    },
   },
   skillPacks: {
     list: () => ipcRenderer.invoke(IPC.skillPacks.list),
@@ -853,6 +864,28 @@ const bridge: OpcBridge = {
       ipcRenderer.on(IPC.buddy.navigateEvent, handler);
       return () => {
         ipcRenderer.off(IPC.buddy.navigateEvent, handler);
+      };
+    },
+  },
+  shortcuts: {
+    get: () => ipcRenderer.invoke(IPC.shortcuts.get) as Promise<ShortcutSnapshot>,
+    update: (patch: ShortcutSettingsPatch) =>
+      ipcRenderer.invoke(IPC.shortcuts.update, patch) as Promise<ShortcutSnapshot>,
+    reset: () => ipcRenderer.invoke(IPC.shortcuts.reset) as Promise<ShortcutSnapshot>,
+    setGlobalSuspended: (suspended: boolean) =>
+      ipcRenderer.invoke(IPC.shortcuts.setGlobalSuspended, suspended) as Promise<void>,
+    onChanged: (listener: (snapshot: ShortcutSnapshot) => void) => {
+      const handler = (_event: IpcRendererEvent, snapshot: ShortcutSnapshot) => listener(snapshot);
+      ipcRenderer.on(IPC.shortcuts.changedEvent, handler);
+      return () => {
+        ipcRenderer.off(IPC.shortcuts.changedEvent, handler);
+      };
+    },
+    onSummoned: (listener: () => void) => {
+      const handler = () => listener();
+      ipcRenderer.on(IPC.shortcuts.summonedEvent, handler);
+      return () => {
+        ipcRenderer.off(IPC.shortcuts.summonedEvent, handler);
       };
     },
   },

@@ -410,6 +410,10 @@ export class SkillPackService {
     this.onSkillsChanged = options.onSkillsChanged;
   }
 
+  reservedSkillNames(): string[] {
+    return this.manifests.flatMap((manifest) => [manifest.id, manifest.name]);
+  }
+
   venvPythonPath(): string {
     return process.platform === 'win32'
       ? path.join(this.officeVenvDir, 'Scripts', 'python.exe')

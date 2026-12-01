@@ -89,7 +89,7 @@ import { buildSubagentPrompt, type SubagentAnswer, type SubagentToolApi } from '
 import { createTraceExtension } from './trace';
 import { registerApprovalBridge } from '../mcp/approval';
 import { priceUsage } from './usage';
-import { registerSandboxWorkspace } from '../sandbox/workspaces';
+import { registerSandboxWorkspace, workspaceOf } from '../sandbox/workspaces';
 import { createRecallToolExtension, type RecallOutcome } from './recallTool';
 import { bodyOf } from '../router/triage';
 import { recallView } from '../router/inline';
@@ -108,7 +108,14 @@ import type { OcrEngine } from '../ocr/service';
 import { RuntimeService } from '../runtime/service';
 import type { PiExtensionHost } from '../extensions/host';
 import type { PiSkillHost } from '../skills/host';
-import { createSkillsExtension } from '../skills/extension';
+import {
+  createSkillAuthoringExtension,
+  createSkillInstallerExtension,
+  createSkillsExtension,
+  SKILL_CREATOR,
+  SKILL_INSTALLER,
+} from '../skills/extension';
+import { SkillInstallerService } from '../skills/installer';
 import type { SkillPackService } from '../skills/packs';
 import type { BrowserBroker } from '../browser/broker';
 import { createBrowserToolExtension } from './browserTool';
@@ -342,6 +349,7 @@ export class WorkService {
    */
   private readonly modelBrain: HarnessBrain | null;
   private readonly imageProcessor = createWorkerImageProcessor();
+  private readonly skillInstaller?: SkillInstallerService;
 
   constructor(private readonly deps: WorkServiceDeps) {
     this.repository = new TaskRepository(deps.db);
@@ -373,6 +381,12 @@ export class WorkService {
         userDataDir: deps.paths.userData,
         ...(deps.network ? { network: deps.network } : {}),
       });
+    this.skillInstaller = deps.piSkills
+      ? new SkillInstallerService({
+          host: deps.piSkills,
+          ...(deps.network ? { network: deps.network } : {}),
+        })
+      : undefined;
 
 
     // The real loop: HarnessBrain drives pi's generation/tool tasks. Without a
@@ -2229,19 +2243,31 @@ export class WorkService {
         name: pack.title,
         summary: pack.summary,
       })) ?? [];
-    const bundledSkills =
+    const standaloneSkills =
       this.deps.piSkills
         ?.enabled()
-        .filter((skill) => skill.scope === 'bundled')
+        .filter((skill) => skill.scope === 'bundled' || skill.scope === 'custom')
         .map((skill) => ({
           name: skill.name,
           summary: skill.description,
         })) ?? [];
-    const activeSkills = [...packSkills, ...bundledSkills];
     return catalog.agents
       .filter((agent) => agent.status !== 'retired')
       .map((agent) => {
         const hasDesktop = agent.tools.some((tool) => tool.name.startsWith('desktop_'));
+        const canReadSkill = agent.tools.some((tool) => tool.name === 'read_skill');
+        const canSaveSkill = agent.tools.some((tool) => tool.name === 'save_skill');
+        const canInstallSkill = agent.tools.some((tool) => tool.name === 'install_skill');
+        const activeSkills = canReadSkill
+          ? [
+              ...packSkills,
+              ...standaloneSkills.filter(
+                (skill) =>
+                  (skill.name !== SKILL_CREATOR || canSaveSkill) &&
+                  (skill.name !== SKILL_INSTALLER || canInstallSkill),
+              ),
+            ]
+          : [];
         return {
           name: agent.name,
           template: agent.template,
@@ -2532,8 +2558,7 @@ export class WorkService {
       slots.push({ name: 'opc.decompose', essential: false, available: false, reason: 'sole-executor' });
     }
 
-    // Built-in OPC skills (`bundled` and `managed`). One extension that
-    // contributes a prompt section plus `read_skill`.
+    // Skill content is resolved at render/call time so installation stays live.
     const skills = this.deps.piSkills;
     if (skills) {
       const enabled = skills.enabled();
@@ -2541,6 +2566,12 @@ export class WorkService {
       // Advertising a skill the model cannot open would be a trap: the section
       // and the tool have to be on or off together.
       const canRead = hasManagedPacks || isToolEnabled(policy, 'read_skill');
+      const canAuthor = canRead &&
+        (hasManagedPacks || isExtensionEnabled(policy, 'opc.skills')) &&
+        isToolActive(policy, 'opc.skill-authoring', 'save_skill');
+      const canInstall = canRead &&
+        (hasManagedPacks || isExtensionEnabled(policy, 'opc.skills')) &&
+        isToolActive(policy, 'opc.skill-installer', 'install_skill');
       slots.push(
         enabled.length > 0 && canRead
           ? {
@@ -2548,7 +2579,17 @@ export class WorkService {
               essential: false,
               available: true,
               extension: createSkillsExtension({
-                skills: () => skills.enabled(),
+                skills: () =>
+                  skills.enabled().filter(
+                    (skill) =>
+                      (skill.name !== SKILL_CREATOR || canAuthor) &&
+                      (skill.name !== SKILL_INSTALLER || canInstall),
+                  ),
+                stageCustom: (conversationId, name) => {
+                  const workspace = workspaceOf(conversationId, workerKey);
+                  if (!workspace) throw new Error('当前会话没有登记工作区。');
+                  return skills.stageCustom(workspace, name).sourceDir;
+                },
                 hasImageTool: () =>
                   Boolean(images?.isAvailable()) && isToolActive(policy, 'opc.image', 'generate_image'),
                 hasTtsTool: () =>
@@ -2557,6 +2598,22 @@ export class WorkService {
             }
           : { name: 'opc.skills', essential: false, available: false, reason: 'no-skills' },
       );
+      const authoringAvailable = canAuthor &&
+        enabled.some((skill) => skill.scope === 'bundled' && skill.name === SKILL_CREATOR);
+      slots.push(authoringAvailable
+        ? {
+            name: 'opc.skill-authoring', essential: false, available: true,
+            extension: createSkillAuthoringExtension(skills, workerKey),
+          }
+        : { name: 'opc.skill-authoring', essential: false, available: false, reason: 'no-skills' });
+      const installerAvailable = Boolean(this.skillInstaller) && canInstall &&
+        enabled.some((skill) => skill.scope === 'bundled' && skill.name === SKILL_INSTALLER);
+      slots.push(installerAvailable && this.skillInstaller
+        ? {
+            name: 'opc.skill-installer', essential: false, available: true,
+            extension: createSkillInstallerExtension(skills, this.skillInstaller, workerKey),
+          }
+        : { name: 'opc.skill-installer', essential: false, available: false, reason: 'no-skills' });
     }
 
     // Pi extensions the user turned on in 技能与工具. They install last, so the

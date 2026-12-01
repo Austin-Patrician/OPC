@@ -1,11 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { PiSkillCatalog, PiSkillView } from '@opc/shared/ipc';
+import { CustomSkillStore, type SaveSkillInput } from './customStore';
 import { scanSkills, type ScanSkillsResult, type ScannedSkill } from './scanner';
 
 /**
- * OPC's curated built-in skills catalog (`bundled` and `managed`), and which ones
- * the user turned off.
+ * OPC's bundled, managed, and user-created skills, with their enabled state.
  *
  * There is no trust gate here, on purpose: a skill is Markdown shipped with OPC.
  * Reading it can only cost prompt tokens, never run code. What *does* run code
@@ -32,6 +32,7 @@ export interface PiSkillHostOptions {
   bundledDir?: string;
   /** App-managed skill packs directory (`<userData>/skills-managed`). */
   managedDir?: string;
+  reservedNames?: readonly string[];
   scan?: typeof scanSkills;
 }
 
@@ -46,6 +47,9 @@ export class PiSkillHost {
   private readonly bundledDir?: string;
   private readonly managedDir?: string;
   private readonly scanFn: typeof scanSkills;
+  private readonly custom: CustomSkillStore;
+  private readonly reservedNames: ReadonlySet<string>;
+  private readonly listeners = new Set<(catalog: PiSkillCatalog) => void>();
 
   private store: Store;
   private lastScan?: { at: number; result: ScanSkillsResult };
@@ -55,12 +59,67 @@ export class PiSkillHost {
     this.bundledDir = options.bundledDir;
     this.managedDir = options.managedDir;
     this.scanFn = options.scan ?? scanSkills;
+    this.custom = new CustomSkillStore(options.userDataDir);
+    this.reservedNames = new Set(options.reservedNames?.map((name) => name.toLowerCase()));
     this.store = this.readStore();
   }
 
   /** Clears the short scan cache after managed skill packs are synced. */
   invalidateCache(): void {
     this.lastScan = undefined;
+  }
+
+  subscribe(listener: (catalog: PiSkillCatalog) => void): () => void {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  saveCustom(workspace: string, input: SaveSkillInput): PiSkillView {
+    if (this.isReserved(input.name, this.scanBuiltIns().entries)) {
+      throw new Error('技能名由内置技能或办公技能包保留，请使用其他名称。');
+    }
+    const saved = this.custom.save(workspace, input);
+    this.invalidateCache();
+    this.notify(this.list());
+    return this.view(saved);
+  }
+
+  /**
+   * Installs or overwrites a custom skill into Buddy's skill library and ensures
+   * it is enabled by default, then pushes a live catalog refresh to the UI.
+   */
+  installCustom(
+    stagingRoot: string,
+    input: { name: string; sourceDir: string; overwrite?: boolean },
+  ): { skill: PiSkillView; action: 'installed' | 'updated' } {
+    if (this.isReserved(input.name, this.scanBuiltIns().entries)) {
+      throw new Error(`技能名「${input.name}」由内置技能或办公技能包保留，请指定其他 name 后重试。`);
+    }
+    const existingRevision = this.custom.currentRevision(input.name);
+    if (existingRevision && !input.overwrite) {
+      throw new Error(`技能「${input.name}」已存在于技能列表；如需覆盖更新请传入 overwrite: true，或指定新的 name。`);
+    }
+    const saved = this.custom.save(
+      stagingRoot,
+      existingRevision
+        ? { name: input.name, sourceDir: input.sourceDir, mode: 'update', baseRevision: existingRevision }
+        : { name: input.name, sourceDir: input.sourceDir, mode: 'create' },
+    );
+    // Installed skills always start enabled by default (even if previously disabled before reinstall).
+    if (this.store.disabled.includes(saved.id)) {
+      this.store.disabled = this.store.disabled.filter((id) => id !== saved.id);
+      this.writeStore();
+    }
+    this.invalidateCache();
+    this.notify(this.list());
+    return {
+      skill: this.view(saved),
+      action: existingRevision ? 'updated' : 'installed',
+    };
+  }
+
+  stageCustom(workspace: string, name: string): { sourceDir: string; baseRevision: string } {
+    return this.custom.stage(workspace, name);
   }
 
   /** Every discovered skill, including the disabled ones (the UI shows both). */
@@ -92,14 +151,42 @@ export class PiSkillHost {
       ? this.store.disabled.filter((value) => value !== id)
       : [...new Set([...this.store.disabled, id])];
     this.writeStore();
-    return this.list();
+    const catalog = this.list();
+    this.notify(catalog);
+    return catalog;
   }
 
-  private scan(): ScanSkillsResult {
-    const result = this.scanFn({
+  private notify(catalog: PiSkillCatalog): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(catalog);
+      } catch (error) {
+        console.warn('推送技能目录失败', error);
+      }
+    }
+  }
+
+  private isReserved(name: string, entries: readonly ScannedSkill[]): boolean {
+    const key = name.toLowerCase();
+    return this.reservedNames.has(key) || entries.some((entry) =>
+      entry.name.toLowerCase() === key || path.basename(entry.dir).toLowerCase() === key,
+    );
+  }
+
+  private scanBuiltIns(): ScanSkillsResult {
+    return this.scanFn({
       ...(this.bundledDir ? { bundledDir: this.bundledDir } : {}),
       ...(this.managedDir ? { managedDir: this.managedDir } : {}),
     });
+  }
+
+  private scan(): ScanSkillsResult {
+    const builtIns = this.scanBuiltIns();
+    const custom = this.custom.list().filter((entry) => !this.isReserved(entry.name, builtIns.entries));
+    const result = {
+      roots: [...builtIns.roots, this.custom.root],
+      entries: [...builtIns.entries, ...custom].sort((a, b) => a.name.localeCompare(b.name)),
+    };
     this.lastScan = { at: Date.now(), result };
     return result;
   }

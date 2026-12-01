@@ -304,6 +304,35 @@ describe('NotificationService', () => {
     db.close();
   });
 
+  it('opens the notified update and restores the window on notification click', () => {
+    const db = openCompanyDatabase(':memory:');
+    const store = new NotificationSettingsStore(db);
+    const fake = createFakeRuntime('win32');
+    const fakeWin = createFakeWindow();
+    const onAction = vi.fn();
+    const service = new NotificationService({
+      settingsStore: store,
+      getAssistantName: () => 'Buddy',
+      getWindow: () => fakeWin.win,
+      getWindowState: () => ({ windowVisible: false, windowFocused: false, windowMinimized: true }),
+      resolveIconPath: () => 'C:\\Buddy\\resources\\brand\\icon.png',
+      runtime: fake.runtime,
+    });
+    service.subscribeAction(onAction);
+
+    expect(service.notifyUpdate({ version: '0.1.3' })).toBe(true);
+    expect(fake.created[0]?.options.icon).toBe('C:\\Buddy\\resources\\brand\\icon.png');
+    fake.created[0]?.emit('click');
+    expect(fakeWin.calls).toEqual(['flash:true', 'restore', 'show', 'focus', 'flash:false']);
+    expect(onAction).toHaveBeenCalledExactlyOnceWith({
+      category: 'update',
+      target: { kind: 'update', action: 'open', version: '0.1.3' },
+    });
+
+    service.dispose();
+    db.close();
+  });
+
   it('invokes ensureWindow when notification is clicked after main window was closed', () => {
     const db = openCompanyDatabase(':memory:');
     const store = new NotificationSettingsStore(db);

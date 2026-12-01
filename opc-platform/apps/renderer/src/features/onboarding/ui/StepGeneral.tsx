@@ -22,7 +22,7 @@ const SCALE_PREVIEW_CLASS: Record<FontScaleId, string> = {
 };
 
 /**
- * Step 3: Theme, embedded typography, interface scale, and Buddy desktop companion switches.
+ * Step 4: Theme, embedded typography, interface scale, and Buddy desktop companion switches.
  * Writes directly to `useUiPrefs`, matching Settings → 外观与语言.
  */
 export function StepGeneral() {
@@ -62,7 +62,7 @@ export function StepGeneral() {
 
         <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
           <Block title={t('onboarding.general.font')} hint={t('onboarding.general.fontHint')}>
-            <div className="space-y-2.5 rounded-xl border border-line bg-surface p-3.5">
+            <div className="space-y-2.5 rounded-lg border border-line bg-surface p-3.5">
               <SelectField
                 ariaLabel={t('onboarding.general.font')}
                 value={prefs.fontFamilyId}
@@ -108,7 +108,7 @@ export function StepGeneral() {
         </div>
 
         <Block title={t('onboarding.general.buddyTitle')} hint={t('onboarding.general.buddyHint')}>
-          <div className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
+          <div className="divide-y divide-line overflow-hidden rounded-lg border border-line bg-surface">
             <div className="flex items-center justify-between gap-4 px-4 py-3">
               <div className="flex min-w-0 items-center gap-3">
                 <BuddyMark size="sm" phase="idle" interactive showAura={false} showShadow={false} />

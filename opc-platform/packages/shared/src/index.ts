@@ -1,5 +1,20 @@
 export type * from './domain';
 export type * from './ipc';
 export type * from './ocr';
-export { IPC } from './ipc';
+export type * from './shortcuts';
+export { ASSISTANT_SEARCH_PROVIDERS, IPC, isAssistantSearchProvider } from './ipc';
 export { MODEL_KEY_SCOPES, hasProviderKeyForScope, isChatModelEnabled } from './domain';
+export {
+  DEFAULT_GLOBAL_SUMMON_ACCELERATOR,
+  DEFAULT_SHORTCUT_BINDINGS,
+  DEFAULT_SHORTCUT_DEFINITIONS,
+  DEFAULT_SHORTCUT_SETTINGS,
+  SHORTCUT_ACTION_IDS,
+  isReservedAppCombo,
+  isShortcutActionId,
+  isValidAppShortcutCombo,
+  normalizeShortcutCombo,
+  parseShortcutCombo,
+  resolveEffectiveBindings,
+  toElectronAccelerator,
+} from './shortcuts';

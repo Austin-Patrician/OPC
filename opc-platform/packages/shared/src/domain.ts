@@ -2256,7 +2256,7 @@ export type AppUpdateState =
   | 'ready'
   | 'error';
 
-export type AppUpdateInstallMode = 'installer' | 'manual-dmg' | 'release-page';
+export type AppUpdateInstallMode = 'auto' | 'installer' | 'manual-dmg' | 'release-page';
 
 export interface AppUpdatePreferences {
   autoCheck: boolean;

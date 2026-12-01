@@ -68,6 +68,18 @@ export const networkClient: NetworkClient = createNetworkClient({
   childEnv: proxyChildEnv,
 });
 
+/** Partition name used internally by `electron-updater`'s `ElectronHttpExecutor`. */
+export const UPDATER_SESSION_PARTITION = 'electron-updater';
+
+/** Returns active manual proxy credentials for Electron `login` challenges (including `electron-updater`). */
+export function getActiveProxyCredentials(): { username: string; password: string } | null {
+  if (authOverride) return authOverride;
+  if (active?.mode === 'manual' && active.username) {
+    return { username: active.username, password: active.password };
+  }
+  return null;
+}
+
 /**
  * Installs the two process-wide hooks. Called once from `bootstrap`, before the
  * first window exists so no request can slip out unproxied.
@@ -82,11 +94,7 @@ export function connectProxyRuntime(): void {
   app.on('login', (event, _webContents, _details, authInfo, callback) => {
     // Only proxy challenges: a site's basic auth prompt must not receive these.
     if (!authInfo.isProxy) return;
-    const credentials =
-      authOverride ??
-      (active?.mode === 'manual' && active.username
-        ? { username: active.username, password: active.password }
-        : null);
+    const credentials = getActiveProxyCredentials();
     if (!credentials) return;
     event.preventDefault();
     callback(credentials.username, credentials.password);
@@ -107,10 +115,15 @@ export async function applyProxy(config: ResolvedProxy): Promise<void> {
   // resolving before switching would report the previously configured proxy when
   // the user just chose "system".
   await applyToSession(ses, config);
+  const updaterSession = session.fromPartition(UPDATER_SESSION_PARTITION, { cache: false });
+  await applyToSession(updaterSession, config);
   const systemProxyResult =
     config.mode === 'system' ? await resolveSystemProxy() : undefined;
   const overrides = proxyChildEnvironment(config, systemProxyResult);
-  await ses.closeAllConnections().catch(() => undefined);
+  await Promise.all([
+    ses.closeAllConnections().catch(() => undefined),
+    updaterSession.closeAllConnections().catch(() => undefined),
+  ]);
 
   active = config;
   childOverrides = overrides;

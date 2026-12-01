@@ -101,4 +101,56 @@ describe('assistant tools', () => {
     expect(network.fetch).toHaveBeenCalledTimes(1);
     expect(String(vi.mocked(network.fetch).mock.calls[0]?.[0])).toContain('tavily.com');
   });
+
+  it('tests search connectivity with candidate or saved keys using minimal payloads', async () => {
+    const { db } = database();
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('exa.ai')) return response({ results: [] });
+      if (url.includes('tavily.com')) {
+        const headers = init?.headers as Record<string, string> | undefined;
+        if (headers?.Authorization === 'Bearer bad-key') return response({ error: 'unauthorized' }, 401);
+        return response({ results: [] });
+      }
+      return response({ data: [] });
+    });
+    const service = new AssistantToolsService(db, { fetch: fetchMock } as unknown as NetworkClient);
+
+    const missing = await service.testSearch('exa');
+    expect(missing).toMatchObject({ ok: false, provider: 'exa' });
+    expect(missing.message).toContain('API Key');
+
+    const candidateOk = await service.testSearch('exa', 'exa-temp-key');
+    expect(candidateOk).toMatchObject({ ok: true, provider: 'exa' });
+    const exaCall = vi.mocked(fetchMock).mock.calls[0];
+    expect(String(exaCall?.[0])).toBe('https://api.exa.ai/search');
+    expect(JSON.parse(String(exaCall?.[1]?.body))).toEqual({
+      query: 'test',
+      type: 'auto',
+      numResults: 1,
+    });
+
+    service.updateSettings({ keys: { tavily: 'tvly-saved' }, enabled: { tavily: true } });
+    const savedOk = await service.testSearch('tavily');
+    expect(savedOk).toMatchObject({ ok: true, provider: 'tavily' });
+    const tavilyCall = vi.mocked(fetchMock).mock.calls[1];
+    expect(JSON.parse(String(tavilyCall?.[1]?.body))).toEqual({
+      query: 'test',
+      search_depth: 'basic',
+      max_results: 1,
+      include_answer: false,
+    });
+
+    const authFailed = await service.testSearch('tavily', 'bad-key');
+    expect(authFailed.ok).toBe(false);
+    expect(authFailed.message).toContain('HTTP 401');
+
+    const firecrawlOk = await service.testSearch('firecrawl', 'fc-temp');
+    expect(firecrawlOk.ok).toBe(true);
+    const firecrawlCall = vi.mocked(fetchMock).mock.calls[3];
+    expect(JSON.parse(String(firecrawlCall?.[1]?.body))).toEqual({
+      query: 'test',
+      limit: 1,
+    });
+  });
 });

@@ -27,6 +27,7 @@ import { AssistantToolsPage } from './pages/AssistantToolsPage';
 import { CapabilitiesExtensionsPage } from './pages/CapabilitiesExtensionsPage';
 import { CapabilitiesSkillsPage } from './pages/CapabilitiesSkillsPage';
 import { UsagePage } from './pages/UsagePage';
+import { ShortcutsPage } from './pages/ShortcutsPage';
 import { useTranslation } from 'react-i18next';
 import { Boxes, Brain, Cpu, Globe, Info, Monitor, Settings2, Share2 } from 'lucide-react';
 import { ChannelBrandIcon } from '@/shared/icons/ChannelBrandIcon';
@@ -64,6 +65,7 @@ const PAGE_IDS = [
   'desktop',
   'network',
   'assistantTools',
+  'shortcuts',
   'about',
 ] as const;
 
@@ -154,10 +156,10 @@ export function SettingsShell() {
       pages: [
         { id: 'appearance', label: t('settings.page.appearance') },
         { id: 'notifications', label: t('settings.page.notifications') },
+        { id: 'shortcuts', label: t('settings.page.shortcuts') },
         { id: 'company', label: t('settings.page.company') },
         { id: 'billing', label: t('settings.page.billing') },
         { id: 'usage', label: t('settings.page.usage') },
-        { id: 'compaction', label: t('settings.page.compaction') },
       ],
     },
     {
@@ -194,6 +196,7 @@ export function SettingsShell() {
       color: '#5856D6',
       pages: [
         { id: 'runtime', label: t('settings.page.runtime') },
+        { id: 'compaction', label: t('settings.page.compaction') },
         { id: 'watchdog', label: t('settings.page.watchdog') },
       ],
     },
@@ -362,6 +365,8 @@ export function SettingsShell() {
         return <NetworkPage />;
       case 'assistantTools':
         return <AssistantToolsPage />;
+      case 'shortcuts':
+        return <ShortcutsPage />;
       case 'about':
         return <AboutPage />;
     }

@@ -31,7 +31,7 @@ type UnifiedSkillItem =
       pack: SkillPackView;
     }
   | {
-      kind: 'bundled';
+      kind: 'standalone';
       category: SkillCategory;
       id: string;
       iconKey: string;
@@ -93,12 +93,12 @@ export function SkillsSection({
       pack,
     }));
 
-    const bundledItems: UnifiedSkillItem[] = (skills?.entries ?? [])
-      .filter((entry) => entry.scope === 'bundled')
+    const standaloneItems: UnifiedSkillItem[] = (skills?.entries ?? [])
+      .filter((entry) => entry.scope === 'bundled' || entry.scope === 'custom')
       .map((entry) => {
         const category: SkillCategory = entry.category === 'office' ? 'office' : 'creative';
         return {
-          kind: 'bundled',
+          kind: 'standalone',
           category,
           id: entry.id,
           iconKey: entry.name,
@@ -112,7 +112,7 @@ export function SkillsSection({
         };
       });
 
-    return [...packItems, ...bundledItems];
+    return [...packItems, ...standaloneItems];
   }, [busySkill, busySkillPack, isInstalling, skillPacks, skills, t]);
 
   const { allCount, enabledCount, officeCount, creativeCount } = useMemo(() => {
@@ -325,7 +325,7 @@ function UnifiedSkillCard({
 
   return (
     <article
-      data-testid={item.kind === 'builtin' ? `skill-pack-${item.id}` : `skill-bundled-${item.entry.name}`}
+      data-testid={item.kind === 'builtin' ? `skill-pack-${item.id}` : `skill-${item.entry.scope}-${item.entry.name}`}
       title={item.tooltip}
       className={cn(
         'group flex items-start gap-3.5 rounded-2xl border p-4 transition-all duration-150',
@@ -344,6 +344,11 @@ function UnifiedSkillCard({
             <span className="shrink-0 rounded-md bg-surface-muted px-1.5 py-0.5 text-[10px] leading-none font-medium text-ink-tertiary">
               {item.categoryLabel}
             </span>
+            {item.kind === 'standalone' && item.entry.scope === 'custom' ? (
+              <span className="shrink-0 rounded-md bg-surface-muted px-1.5 py-0.5 text-[10px] leading-none font-medium text-ink-tertiary">
+                {t('capabilities.skills.sourceCustom')}
+              </span>
+            ) : null}
           </div>
           <Toggle
             checked={item.enabled}

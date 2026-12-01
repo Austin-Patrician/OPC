@@ -347,6 +347,7 @@ export class BuddyWindowService {
   private buddyReady = false;
   private state: BuddyOverlayState | null = null;
   private interactive = false;
+  private mainHiddenToTray = false;
   private mainMinimized = false;
   private mainMinimizedAt = 0;
   private visibilityTimers: Array<ReturnType<typeof setTimeout>> = [];
@@ -371,6 +372,7 @@ export class BuddyWindowService {
     this.unbindMainListeners?.();
     this.clearVisibilityTimers();
     this.mainWindow = win;
+    this.mainHiddenToTray = false;
     this.mainMinimized = !win.isDestroyed() && win.isMinimized();
     this.mainMinimizedAt = this.mainMinimized ? Date.now() : 0;
 
@@ -444,6 +446,7 @@ export class BuddyWindowService {
       this.unbindMainListeners?.();
       this.unbindMainListeners = null;
       this.mainWindow = null;
+      this.mainHiddenToTray = false;
       this.mainMinimized = false;
       this.mainMinimizedAt = 0;
       this.cancelDragSession();
@@ -748,12 +751,19 @@ export class BuddyWindowService {
     }
   }
 
+  setMainWindowHiddenToTray(hidden: boolean): void {
+    if (this.mainHiddenToTray === hidden) return;
+    this.mainHiddenToTray = hidden;
+    this.syncMainWindowVisibility();
+  }
+
   dispose(): void {
     this.clearVisibilityTimers();
     this.cancelDragSession();
     this.unbindMainListeners?.();
     this.unbindMainListeners = null;
     this.mainWindow = null;
+    this.mainHiddenToTray = false;
     this.mainMinimized = false;
     this.mainMinimizedAt = 0;
     this.destroyBuddyWindow();
@@ -836,7 +846,7 @@ export class BuddyWindowService {
 
   private isMainWindowVisible(): boolean {
     const win = this.mainWindow;
-    if (!win || win.isDestroyed()) return false;
+    if (this.mainHiddenToTray || !win || win.isDestroyed()) return false;
     return isMainWindowActuallyVisible({
       exists: true,
       destroyed: false,

@@ -1,6 +1,16 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { ToolExecutionApi } from '@earendil-works/pi-durable';
-import { createSkillsExtension } from './extension';
+import { registerSandboxWorkspace } from '../sandbox/workspaces';
+import {
+  createSkillAuthoringExtension,
+  createSkillInstallerExtension,
+  createSkillsExtension,
+} from './extension';
+import { PiSkillHost } from './host';
+import { SkillInstallerService } from './installer';
 import type { ScannedSkill } from './scanner';
 
 /**
@@ -149,4 +159,99 @@ describe('createSkillsExtension', () => {
     expect(text).not.toContain('调用内置 `text_to_speech`');
     expect(text).toContain('Original upstream body.');
   });
+});
+
+it('installs with the native tool and reads the new skill and resources in the existing conversation', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'buddy-authoring-'));
+  try {
+    const host = new PiSkillHost({
+      userDataDir: path.join(root, 'app'),
+      bundledDir: path.resolve('resources', 'skills'),
+    });
+    const workspace = path.join(root, 'workspace');
+    mkdirSync(path.join(workspace, 'draft', 'references'), { recursive: true });
+    writeFileSync(path.join(workspace, 'draft', 'SKILL.md'),
+      '---\nname: check-palette\ndescription: Check design palette contrast.\n---\nRead references/checks.md.');
+    writeFileSync(path.join(workspace, 'draft', 'references', 'checks.md'), 'Check the text and background colors.');
+    const { api } = fakeApi();
+
+    const runtime = createSkillsExtension({
+      skills: () => host.enabled(),
+      stageCustom: (conversationId, name) => {
+        expect(conversationId).toBe(api.conversationId);
+        return host.stageCustom(workspace, name).sourceDir;
+      },
+    });
+    const reader = runtime.tools![0]!;
+    const authoring = createSkillAuthoringExtension(host, root);
+    const save = authoring.tools!.find((tool) => tool.name === 'save_skill')!;
+    const input = { name: 'check-palette', mode: 'create', sourceDir: 'draft' };
+    expect((await save.execute(input, api, {} as never)).isError).toBe(true);
+    registerSandboxWorkspace(api.conversationId, workspace, root);
+    expect((await reader.execute({ name: input.name }, api, {} as never)).isError).toBe(true);
+
+    const installation = await save.execute(input, api, {} as never);
+    expect(installation.details).toMatchObject({ id: 'custom:check-palette', enabled: true });
+    const section = await runtime.sections![0]!.render({} as never, {} as never);
+    expect(section).toContain('check-palette');
+    const read = await reader.execute({ name: input.name }, api, {} as never);
+    expect(read.isError).toBeUndefined();
+    const relativeDir = (read.details as { dir: string }).dir;
+    expect(path.isAbsolute(relativeDir)).toBe(false);
+    expect(readFileSync(path.join(workspace, relativeDir, 'references', 'checks.md'), 'utf8'))
+      .toBe('Check the text and background colors.');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('installs external skills via skill-installer extension and makes them immediately enabled and readable', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'buddy-installer-ext-'));
+  try {
+    const host = new PiSkillHost({
+      userDataDir: path.join(root, 'app'),
+      bundledDir: path.resolve('resources', 'skills'),
+    });
+    const workspace = path.join(root, 'workspace');
+    mkdirSync(path.join(workspace, 'incoming', 'brand-audit'), { recursive: true });
+    writeFileSync(
+      path.join(workspace, 'incoming', 'brand-audit', 'SKILL.md'),
+      '---\nname: brand-audit\ndescription: Audit brand visual consistency.\n---\nCheck colors and spacing.',
+    );
+
+    const installer = new SkillInstallerService({ host });
+    const extension = createSkillInstallerExtension(host, installer, root);
+    const installTool = extension.tools!.find((tool) => tool.name === 'install_skill')!;
+    const runtime = createSkillsExtension({
+      skills: () => host.enabled(),
+      stageCustom: (_conversationId, name) => host.stageCustom(workspace, name).sourceDir,
+    });
+    const readTool = runtime.tools![0]!;
+    const { api } = fakeApi();
+    registerSandboxWorkspace(api.conversationId, workspace, root);
+
+    // Turning off bundled skill-installer blocks installation.
+    const bundledInstaller = host.list().entries.find((entry) => entry.name === 'skill-installer')!;
+    host.setEnabled(bundledInstaller.id, false);
+    expect(
+      (await installTool.execute({ source: 'incoming/brand-audit' }, api, {} as never)).isError,
+    ).toBe(true);
+
+    // Re-enabling lets install_skill add the skill to Buddy's store enabled by default.
+    host.setEnabled(bundledInstaller.id, true);
+    const installed = await installTool.execute({ source: 'incoming/brand-audit' }, api, {} as never);
+    expect(installed.isError).toBeUndefined();
+    expect(host.list().entries.find((entry) => entry.name === 'brand-audit')).toMatchObject({
+      id: 'custom:brand-audit',
+      scope: 'custom',
+      enabled: true,
+    });
+
+    const section = await runtime.sections![0]!.render({} as never, {} as never);
+    expect(section).toContain('brand-audit');
+    const readResult = await readTool.execute({ name: 'brand-audit' }, api, {} as never);
+    expect(readResult.isError).toBeUndefined();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

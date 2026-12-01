@@ -1,10 +1,22 @@
 import { useEffect, useState } from 'react';
+import { ChevronDown, Gift, LoaderCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { AssistantSearchProvider, AssistantToolsSettings } from '@opc/shared/ipc';
+import type {
+  AssistantSearchProvider,
+  AssistantSearchTestResult,
+  AssistantToolsSettings,
+} from '@opc/shared/ipc';
+import {
+  SEARCH_PROVIDERS,
+  SEARCH_PROVIDER_ORDER,
+} from '@/shared/assistant/searchProviders';
+import { SearchProviderGuide } from '@/shared/assistant/SearchProviderGuide';
+import { ProviderMark } from '@/shared/ui/ProviderMark';
+import { cn } from '@/shared/lib/cn';
 import { buttonClass, PageHeader, Row, SecretField, Section, SelectField, TextField, Toggle } from '../kit';
 import { setAppTimeZone } from '@/shared/lib/appTime';
 
-const PROVIDERS: AssistantSearchProvider[] = ['exa', 'tavily', 'firecrawl'];
+const PROVIDERS = SEARCH_PROVIDER_ORDER;
 const CITIES = [
   ['Shanghai', '上海 / Shanghai'], ['Beijing', '北京 / Beijing'], ['Shenzhen', '深圳 / Shenzhen'],
   ['Hangzhou', '杭州 / Hangzhou'], ['Guangzhou', '广州 / Guangzhou'], ['Chengdu', '成都 / Chengdu'],
@@ -30,6 +42,11 @@ export function AssistantToolsPage() {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
   const [saveFailed, setSaveFailed] = useState(false);
+  const [openGuide, setOpenGuide] = useState<AssistantSearchProvider | null>(null);
+  const [testing, setTesting] = useState<AssistantSearchProvider | null>(null);
+  const [testResults, setTestResults] = useState<
+    Partial<Record<AssistantSearchProvider, AssistantSearchTestResult>>
+  >({});
 
   useEffect(() => {
     let cancelled = false;
@@ -75,6 +92,27 @@ export function AssistantToolsPage() {
       setMessage(error instanceof Error ? error.message : String(error));
       setSaveFailed(true);
     } finally { setSaving(false); }
+  };
+
+  const runTest = async (name: AssistantSearchProvider) => {
+    const bridge = window.opc?.assistantTools;
+    if (!bridge || testing) return;
+    setTesting(name);
+    try {
+      const result = await bridge.testSearch(name, keys[name]?.trim() || undefined);
+      setTestResults((previous) => ({ ...previous, [name]: result }));
+    } catch (error) {
+      setTestResults((previous) => ({
+        ...previous,
+        [name]: {
+          ok: false,
+          provider: name,
+          message: error instanceof Error ? error.message : String(error),
+        },
+      }));
+    } finally {
+      setTesting(null);
+    }
   };
 
   return <>
@@ -124,33 +162,95 @@ export function AssistantToolsPage() {
             {availableProviders.map((name) => <option key={name} value={name}>{name}</option>)}
           </SelectField>
         </Row>
-        {PROVIDERS.map((name) => <Row
-          key={name}
-          label={name}
-          hint={settings?.configured[name] || keys[name]?.trim() ? t('settings.assistantTools.configured') : t('settings.assistantTools.keyRequired')}
-        >
-          <div className="flex w-[24rem] max-w-[52vw] shrink-0 items-center justify-end gap-3">
-            <div className="min-w-0 flex-1">
-              <SecretField ariaLabel={`${name} API Key`} value={keys[name] ?? ''} onChange={(value) => setKeys((current) => ({ ...current, [name]: value }))} placeholder={t('settings.assistantTools.keyPlaceholder')} />
+        {PROVIDERS.map((name) => {
+          const meta = SEARCH_PROVIDERS[name];
+          const hasAnyKey = Boolean(settings?.configured[name] || keys[name]?.trim());
+          const guideOpen = openGuide === name;
+          const result = testResults[name];
+          return (
+            <div key={name} className="border-t border-line first:border-t-0">
+              <Row
+                label={
+                  <span className="flex flex-wrap items-center gap-2">
+                    <ProviderMark providerId={name} size="xs" />
+                    <span className="font-medium">{meta.name}</span>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-success/10 px-2 py-0.5 text-[11px] font-medium text-success">
+                      <Gift className="size-3" aria-hidden />
+                      {t(meta.freeQuotaKey)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setOpenGuide(guideOpen ? null : name)}
+                      className="inline-flex cursor-pointer items-center gap-0.5 text-xs text-accent-ink hover:text-accent"
+                    >
+                      <span>{t('assistantSearch.guideToggle')}</span>
+                      <ChevronDown className={cn('size-3 transition-transform', guideOpen && 'rotate-180')} />
+                    </button>
+                  </span>
+                }
+                hint={
+                  <span>
+                    {hasAnyKey ? t('settings.assistantTools.configured') : t('settings.assistantTools.keyRequired')}
+                    {' · '}
+                    {t(meta.taglineKey)}
+                  </span>
+                }
+              >
+                <div className="flex w-[26rem] max-w-[56vw] shrink-0 items-center justify-end gap-2.5">
+                  <div className="min-w-0 flex-1">
+                    <SecretField
+                      ariaLabel={`${name} API Key`}
+                      value={keys[name] ?? ''}
+                      onChange={(value) => setKeys((current) => ({ ...current, [name]: value }))}
+                      placeholder={t(meta.keyPlaceholderKey)}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    className={buttonClass.secondary}
+                    disabled={!hasAnyKey || testing !== null}
+                    onClick={() => void runTest(name)}
+                  >
+                    {testing === name ? <LoaderCircle className="size-3.5 animate-spin" aria-hidden /> : null}
+                    {t('assistantSearch.testAction')}
+                  </button>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <Toggle
+                      label={`${name} ${t('settings.assistantTools.enable')}`}
+                      checked={enabled[name]}
+                      disabled={!hasAnyKey}
+                      onChange={(checked) => {
+                        setEnabled((current) => ({ ...current, [name]: checked }));
+                        const nextAvailable = PROVIDERS.filter((item) => item === name
+                          ? checked && (settings?.configured[item] || Boolean(keys[item]?.trim()))
+                          : enabled[item] && (settings?.configured[item] || Boolean(keys[item]?.trim())));
+                        if (!checked && provider === name) setProvider(nextAvailable[0] ?? '');
+                        if (checked && !provider && hasAnyKey) setProvider(name);
+                      }}
+                    />
+                    <span className="text-xs text-ink-secondary">{t('settings.assistantTools.enable')}</span>
+                  </div>
+                </div>
+              </Row>
+              {result ? (
+                <p
+                  role="status"
+                  className={cn(
+                    'px-4 pb-2.5 text-xs',
+                    result.ok ? 'text-success' : 'text-danger',
+                  )}
+                >
+                  {result.message}
+                </p>
+              ) : null}
+              {guideOpen ? (
+                <div className="px-4 pb-3.5">
+                  <SearchProviderGuide providerId={name} compact />
+                </div>
+              ) : null}
             </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <Toggle
-                label={`${name} ${t('settings.assistantTools.enable')}`}
-                checked={enabled[name]}
-                disabled={!settings?.configured[name] && !keys[name]?.trim()}
-                onChange={(checked) => {
-                  setEnabled((current) => ({ ...current, [name]: checked }));
-                  const nextAvailable = PROVIDERS.filter((item) => item === name
-                    ? checked && (settings?.configured[item] || Boolean(keys[item]?.trim()))
-                    : enabled[item] && (settings?.configured[item] || Boolean(keys[item]?.trim())));
-                  if (!checked && provider === name) setProvider(nextAvailable[0] ?? '');
-                  if (checked && !provider && (settings?.configured[name] || keys[name]?.trim())) setProvider(name);
-                }}
-              />
-              <span className="text-xs text-ink-secondary">{t('settings.assistantTools.enable')}</span>
-            </div>
-          </div>
-        </Row>)}
+          );
+        })}
       </Section>
       <p className="text-xs leading-relaxed text-ink-tertiary">{t('settings.assistantTools.toolsNote')}</p>
     </div>

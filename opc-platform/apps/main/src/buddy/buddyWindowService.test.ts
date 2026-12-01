@@ -301,6 +301,7 @@ describe('BuddyWindowService minimize & visibility latch', () => {
     vi.useFakeTimers();
     const { main, overlay, service } = setupAttachedService();
     expect(overlay.visible).toBe(true);
+    service.setInteractive(true);
 
     // Win32 minimize can emit `minimize` slightly before `isMinimized()` flips true.
     main.minimized = false;
@@ -336,6 +337,30 @@ describe('BuddyWindowService minimize & visibility latch', () => {
     main.bounds = { x: 140, y: 100, width: 1260, height: 800 };
     vi.advanceTimersByTime(300);
     main.emit('moved');
+    expect(overlay.visible).toBe(true);
+  });
+
+  it('keeps the attached buddy hidden while in the tray despite stale visibility and incoming state', () => {
+    vi.useFakeTimers();
+    const { main, overlay, service } = setupAttachedService();
+
+    service.setMainWindowHiddenToTray(true);
+    main.emit('blur');
+    vi.advanceTimersByTime(300);
+    service.syncState(baseState({ peekSide: 'right' }));
+    expect(overlay.visible).toBe(false);
+
+    service.setMainWindowHiddenToTray(false);
+    expect(overlay.visible).toBe(true);
+  });
+
+  it('keeps a detached buddy visible while the main window is in the tray', () => {
+    const { main, overlay, service } = setupAttachedService();
+    service.syncState(baseState({ peekSide: 'right', screenPosition: { x: 300, y: 200 } }));
+
+    service.setMainWindowHiddenToTray(true);
+    main.hide();
+    main.emit('hide');
     expect(overlay.visible).toBe(true);
   });
 });

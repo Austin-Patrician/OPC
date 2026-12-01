@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   CapabilityCatalog,
   PiExtensionCatalog,
@@ -34,19 +34,25 @@ export function useCapabilities() {
   const [busySkillPack, setBusySkillPack] = useState('');
   const [skillPackEnvBusy, setSkillPackEnvBusy] = useState(false);
   const [loading, setLoading] = useState(false);
+  const skillsRequest = useRef(0);
+
+  const loadSkills = useCallback(async () => {
+    const request = ++skillsRequest.current;
+    const snapshot = await window.opc?.skills.list();
+    if (request === skillsRequest.current) setSkills(snapshot ?? null);
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [next, found, discovered, packs] = await Promise.all([
+      const [next, found, packs] = await Promise.all([
         window.opc?.capabilities.list(),
         window.opc?.extensions.list(),
-        window.opc?.skills.list(),
         window.opc?.skillPacks?.list(),
+        loadSkills(),
       ]);
       setCatalog(next ?? null);
       setExtensions(found ?? null);
-      setSkills(discovered ?? null);
       setSkillPacks(packs ?? null);
       setError('');
     } catch (cause) {
@@ -54,16 +60,15 @@ export function useCapabilities() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadSkills]);
 
   const refreshSnapshots = useCallback(async () => {
-    const [refreshed, discovered] = await Promise.all([
+    const [refreshed] = await Promise.all([
       window.opc?.capabilities.list(),
-      window.opc?.skills.list(),
+      loadSkills(),
     ]);
     if (refreshed) setCatalog(refreshed);
-    if (discovered) setSkills(discovered);
-  }, []);
+  }, [loadSkills]);
 
   const toggleExtension = useCallback(async (entry: PiExtensionView, next: boolean) => {
     setBusyExtension(entry.id);
@@ -82,11 +87,12 @@ export function useCapabilities() {
   }, []);
 
   const toggleSkill = useCallback(async (entry: PiSkillView, next: boolean) => {
+    const request = ++skillsRequest.current;
     setBusySkill(entry.id);
     setSkillError('');
     try {
       const updated = await window.opc?.skills.setEnabled(entry.id, next);
-      if (updated) setSkills(updated);
+      if (updated && request === skillsRequest.current) setSkills(updated);
       // The skills prompt section is part of the registry, so refresh both.
       const refreshed = await window.opc?.capabilities.list();
       if (refreshed) setCatalog(refreshed);
@@ -154,14 +160,20 @@ export function useCapabilities() {
   }, [runSkillPackEnvAction]);
 
   useEffect(() => {
-    void load();
+    const unsubscribeSkills = window.opc?.skills.onChanged?.((snapshot) => {
+      // An install or toggle can finish while the initial IPC read is pending.
+      skillsRequest.current += 1;
+      setSkills(snapshot);
+    });
     const bridge = window.opc?.skillPacks;
-    if (!bridge) return undefined;
-    const unsubChanged = bridge.onChanged(setSkillPacks);
-    const unsubProgress = bridge.onProgress(setSkillPackProgress);
+    const unsubChanged = bridge?.onChanged(setSkillPacks);
+    const unsubProgress = bridge?.onProgress(setSkillPackProgress);
+    void load();
     return () => {
-      unsubChanged();
-      unsubProgress();
+      skillsRequest.current += 1;
+      unsubscribeSkills?.();
+      unsubChanged?.();
+      unsubProgress?.();
     };
   }, [load]);
 

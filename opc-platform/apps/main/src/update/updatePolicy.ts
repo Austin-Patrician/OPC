@@ -74,14 +74,21 @@ export function selectNewestStableRelease<T extends AppUpdateRelease>(
     .at(0);
 }
 
-/** Determines whether downloads can launch an installer directly, mount a macOS DMG, or defer to release page. */
+/**
+ * Determines how updates are installed per OS:
+ * - Packaged Windows (NSIS) & Linux AppImage: `'auto'` (silent in-place update via `electron-updater`).
+ * - Unpackaged dev builds on Windows / Linux AppImage: `'installer'` (manual installer download fallback).
+ * - macOS: `'manual-dmg'` (ad-hoc signed builds keep manual DMG drag-to-replace to avoid TCC resets).
+ * - Linux `.deb` / `.rpm` (no `APPIMAGE`): `'release-page'`.
+ */
 export function resolveInstallMode(
   platform: NodeJS.Platform,
   appImagePath?: string,
+  packaged = true,
 ): AppUpdateInstallMode {
   if (platform === 'darwin') return 'manual-dmg';
-  if (platform === 'win32') return 'installer';
-  if (platform === 'linux' && appImagePath) return 'installer';
+  if (platform === 'win32') return packaged ? 'auto' : 'installer';
+  if (platform === 'linux' && appImagePath) return packaged ? 'auto' : 'installer';
   return 'release-page';
 }
 

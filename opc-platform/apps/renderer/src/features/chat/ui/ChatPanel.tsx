@@ -14,6 +14,7 @@ import {
 import { assistantName } from '@/entities/company/model/options';
 import { useCompanyProfile } from '@/entities/company/model/useCompany';
 import { BuddyMark } from '@/shared/ui/BuddyMark';
+import { subscribeShortcutCommand } from '@/shared/shortcuts/shortcutEvents';
 import type { ChatAttachmentRef } from '@opc/shared/domain';
 import type { AssistantActivityPhase, ChatMessagePage } from '@opc/shared/ipc';
 
@@ -85,6 +86,16 @@ export function ChatPanel({
   const handleInterruptAll = useCallback(() => {
     void window.opc?.chat?.interrupt('用户点击停止');
   }, []);
+
+  const isBusyRef = useRef(isBusy);
+  isBusyRef.current = isBusy;
+  useEffect(() => {
+    return subscribeShortcutCommand((command) => {
+      if (command === 'stop-generation' && isBusyRef.current) {
+        handleInterruptAll();
+      }
+    });
+  }, [handleInterruptAll]);
 
   useEffect(() => {
     setStreamState((current) => {

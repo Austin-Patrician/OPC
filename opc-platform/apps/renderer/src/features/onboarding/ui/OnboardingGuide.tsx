@@ -11,9 +11,10 @@ import { StepDone, type DoneTarget } from './StepDone';
 import { StepGeneral } from './StepGeneral';
 import { StepModel } from './StepModel';
 import { StepProfile } from './StepProfile';
+import { StepSearch } from './StepSearch';
 import { WelcomeHero } from './WelcomeHero';
 
-const VIEWS = ['profile', 'model', 'general', 'done'] as const;
+const VIEWS = ['profile', 'model', 'search', 'general', 'done'] as const;
 type ViewId = (typeof VIEWS)[number];
 
 const ROUTES: Record<DoneTarget, string> = { chat: '/chat', settings: '/settings?page=llm' };
@@ -29,7 +30,7 @@ export function OnboardingGuide() {
 
 /**
  * First-run personal assistant guide:
- * 1. Profile & reply tone → 2. AI Model → 3. Appearance & Buddy → 4. Ready.
+ * 1. Profile & reply tone → 2. AI Model → 3. Web search → 4. Appearance & Buddy → 5. Ready.
  */
 function OnboardingDialog() {
   const { t } = useTranslation();
@@ -134,7 +135,10 @@ function OnboardingDialog() {
   const primaryLabel =
     currentId === 'done' ? t('onboarding.finish') : t('onboarding.next');
 
-  const skipLabel = currentId === 'model' ? t('onboarding.laterConfig') : t('onboarding.skipStep');
+  const skipLabel =
+    currentId === 'model' || currentId === 'search'
+      ? t('onboarding.laterConfig')
+      : t('onboarding.skipStep');
 
   const content = (() => {
     switch (currentId) {
@@ -142,6 +146,8 @@ function OnboardingDialog() {
         return <StepProfile />;
       case 'model':
         return <StepModel />;
+      case 'search':
+        return <StepSearch />;
       case 'general':
         return <StepGeneral />;
       case 'done':
@@ -150,6 +156,7 @@ function OnboardingDialog() {
             providers={data.providers}
             defaults={data.defaults}
             thinking={data.thinking}
+            searchSettings={data.searchSettings}
             onAction={complete}
           />
         );
@@ -230,15 +237,15 @@ function OnboardingDialog() {
           </header>
 
           <div className="flex min-h-0 flex-1 items-center justify-center px-6 pb-8">
-            <section className="onb-panel-in flex max-h-full w-full max-w-[54rem] flex-col overflow-hidden rounded-[1.75rem] border border-line bg-surface/95 shadow-[0_32px_90px_-24px_rgba(15,23,42,0.14),0_2px_8px_rgba(15,23,42,0.04)] backdrop-blur-2xl">
+            <section className="onb-panel-in flex max-h-full w-full max-w-[54rem] flex-col overflow-hidden rounded-xl border border-line bg-surface/95 shadow-[0_32px_90px_-24px_rgba(15,23,42,0.14),0_2px_8px_rgba(15,23,42,0.04)] backdrop-blur-2xl">
               <div
                 ref={scrollRef}
                 tabIndex={-1}
-                className="min-h-0 flex-1 overflow-y-auto outline-none select-text"
+                className="my-2 mr-1 min-h-0 flex-1 overflow-y-auto outline-none select-text"
               >
                 <div
                   key={step}
-                  className={`px-8 pt-8 pb-7 sm:px-11 ${direction === 'next' ? 'onb-slide-next' : 'onb-slide-prev'}`}
+                  className={`px-8 pt-6 pb-5 sm:px-11 ${direction === 'next' ? 'onb-slide-next' : 'onb-slide-prev'}`}
                 >
                   {content}
                 </div>

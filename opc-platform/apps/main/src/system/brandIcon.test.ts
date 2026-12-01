@@ -6,6 +6,7 @@ import {
   DEV_APP_USER_MODEL_ID,
   LEGACY_APP_PRODUCT_NAME,
   ensureWindowsDevStartMenuShortcut,
+  removeLegacyWindowsToastShortcut,
   resolveBrandIconPath,
   resolveWindowsAppUserModelId,
 } from './brandIcon';
@@ -15,6 +16,50 @@ describe('resolveWindowsAppUserModelId', () => {
     expect(resolveWindowsAppUserModelId(true)).toBe(APP_USER_MODEL_ID);
     expect(resolveWindowsAppUserModelId(false)).toBe(DEV_APP_USER_MODEL_ID);
     expect(APP_USER_MODEL_ID).not.toBe(DEV_APP_USER_MODEL_ID);
+  });
+});
+
+describe('removeLegacyWindowsToastShortcut', () => {
+  const appDataDir = path.resolve('AppData', 'Roaming');
+  const shortcutPath = path.join(appDataDir, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Electron.lnk');
+  const legacyShortcut = {
+    appUserModelId: 'com.opc.agent.workspace',
+    target: 'C:\\repo\\node_modules\\electron\\dist\\electron.exe',
+    args: '',
+  };
+
+  it('removes the shortcut that starts Electron with no app argument', () => {
+    const read = vi.fn(() => legacyShortcut);
+    const unlink = vi.fn();
+
+    removeLegacyWindowsToastShortcut(appDataDir, read, unlink);
+
+    expect(read).toHaveBeenCalledWith(shortcutPath);
+    expect(unlink).toHaveBeenCalledExactlyOnceWith(shortcutPath);
+  });
+
+  it.each([
+    { ...legacyShortcut, appUserModelId: APP_USER_MODEL_ID },
+    { ...legacyShortcut, appUserModelId: DEV_APP_USER_MODEL_ID },
+    { ...legacyShortcut, target: 'C:\\Buddy\\Buddy.exe' },
+    { ...legacyShortcut, args: '"C:\\repo"' },
+  ])('preserves unrelated shortcuts matching %j', (shortcut) => {
+    const unlink = vi.fn();
+
+    removeLegacyWindowsToastShortcut(appDataDir, () => shortcut, unlink);
+
+    expect(unlink).not.toHaveBeenCalled();
+  });
+
+  it('continues startup when the shortcut cannot be read or removed', () => {
+    const unavailable = () => {
+      throw new Error('Shortcut unavailable');
+    };
+    const unlink = vi.fn();
+
+    expect(() => removeLegacyWindowsToastShortcut(appDataDir, unavailable, unlink)).not.toThrow();
+    expect(unlink).not.toHaveBeenCalled();
+    expect(() => removeLegacyWindowsToastShortcut(appDataDir, () => legacyShortcut, unavailable)).not.toThrow();
   });
 });
 

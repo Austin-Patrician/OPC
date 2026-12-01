@@ -21,6 +21,7 @@ import { assistantName } from '@/entities/company/model/options';
 import { useCompanyProfile } from '@/entities/company/model/useCompany';
 import { cn } from '@/shared/lib/cn';
 import { BuddyMark } from '@/shared/ui/BuddyMark';
+import { subscribeShortcutCommand } from '@/shared/shortcuts/shortcutEvents';
 import {
   groupVisibleSchedules,
   isFinishedSchedule,
@@ -134,12 +135,20 @@ export function SchedulesView() {
     setFinishedExpanded((prev) => !prev);
   };
 
-  const openCreate = (preset: ScheduleTemplatePreset | ScheduleDraftSource | null = null) => {
+  const openCreate = useCallback((preset: ScheduleTemplatePreset | ScheduleDraftSource | null = null) => {
     setEditing(null);
     setSeed(preset);
     setError('');
     setDialogOpen(true);
-  };
+  }, []);
+
+  useEffect(() => {
+    return subscribeShortcutCommand((command) => {
+      if (command === 'new-schedule' && !dialogOpen) {
+        openCreate();
+      }
+    });
+  }, [dialogOpen, openCreate]);
 
   const openEdit = (schedule: RouterSchedule) => {
     setEditing(schedule);

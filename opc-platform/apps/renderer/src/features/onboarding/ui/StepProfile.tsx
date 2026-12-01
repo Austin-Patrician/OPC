@@ -117,7 +117,7 @@ export function StepProfile() {
 
       <div className="space-y-6">
         {/* Live Buddy Reply Preview */}
-        <div className="flex items-center gap-3.5 rounded-2xl border border-line bg-surface-muted/45 px-4 py-3">
+        <div className="flex items-center gap-3.5 rounded-xl border border-line bg-surface-muted/45 px-4 py-3">
           <BuddyMark size="md" phase="thinking" interactive showAura={false} showShadow={false} />
           <div className="min-w-0 flex-1">
             <div className="text-xs font-medium text-ink-tertiary">
@@ -141,7 +141,7 @@ export function StepProfile() {
               onChange={(event) => onNameChange(event.target.value)}
               onBlur={() => flushName(nameDraft)}
               placeholder={t('onboarding.profile.namePlaceholder')}
-              className="h-10 w-full rounded-xl border border-line bg-surface px-3 text-base text-ink outline-none placeholder:text-ink-quaternary focus:border-accent"
+              className="h-10 w-full rounded-lg border border-line bg-surface px-3 text-base text-ink outline-none placeholder:text-ink-quaternary focus:border-accent"
             />
           </Block>
 
@@ -155,7 +155,7 @@ export function StepProfile() {
               onChange={(event) => onAssistantChange(event.target.value)}
               onBlur={() => flushAssistant(assistantDraft)}
               placeholder={t('onboarding.profile.assistantPlaceholder')}
-              className="h-10 w-full rounded-xl border border-line bg-surface px-3 text-base text-ink outline-none placeholder:text-ink-quaternary focus:border-accent"
+              className="h-10 w-full rounded-lg border border-line bg-surface px-3 text-base text-ink outline-none placeholder:text-ink-quaternary focus:border-accent"
             />
           </Block>
 

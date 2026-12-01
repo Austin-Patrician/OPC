@@ -6,7 +6,7 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD_DIR = ROOT / 'build'
@@ -78,6 +78,22 @@ def render_brand_icon() -> Image.Image:
     return Image.alpha_composite(halo_shifted, fg)
 
 
+def save_tray_template_icons() -> None:
+    # Buddy's ears, face, and muzzle rendered as a single-color menu bar mask.
+    mask = Image.new('L', (160, 160))
+    draw = ImageDraw.Draw(mask)
+    draw.ellipse((13, 20, 61, 68), fill=255)
+    draw.ellipse((98, 20, 146, 68), fill=255)
+    draw.ellipse((12, 31, 147, 138), fill=255)
+    draw.ellipse((48, 72, 66, 91), fill=0)
+    draw.ellipse((94, 72, 112, 91), fill=0)
+    draw.ellipse((71, 91, 88, 103), fill=0)
+    for size, suffix, dpi in [(16, '', 72), (32, '@2x', 144)]:
+        icon = Image.new('RGBA', (size, size))
+        icon.putalpha(mask.resize((size, size), Image.Resampling.LANCZOS))
+        icon.save(BUILD_DIR / f'trayTemplate{suffix}.png', dpi=(dpi, dpi), optimize=True)
+
+
 def main() -> None:
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     PUBLIC_DIR.mkdir(parents=True, exist_ok=True)
@@ -90,6 +106,7 @@ def main() -> None:
 
     favicon = master.resize((128, 128), Image.Resampling.LANCZOS)
     favicon.save(PUBLIC_DIR / 'favicon.png', format='PNG', optimize=True)
+    save_tray_template_icons()
 
     print(
         f'Generated transparent brand icons: build/icon.png ({(BUILD_DIR / "icon.png").stat().st_size} B), '

@@ -7,6 +7,8 @@ import { useCompanyProfile } from '@/entities/company/model/useCompany';
 import { subscribeBuddySignal } from '@/shared/ui/buddyEvents';
 import { VoiceOrb } from '@/shared/ui/VoiceOrb';
 import { resolveStatusActivityKey, resolveVoiceOrbMode } from '@/shared/ui/voiceOrbState';
+import { appendShortcutHint } from '@/shared/shortcuts/matcher';
+import { useEffectiveShortcuts } from '@/shared/shortcuts/useShortcuts';
 
 interface TitleBarProps {
   /** When true, omits the solid header bar and floats only the window controls + thin drag zone. */
@@ -35,6 +37,7 @@ export function TitleBar({
 }: TitleBarProps) {
   const { t } = useTranslation();
   const profile = useCompanyProfile();
+  const shortcuts = useEffectiveShortcuts();
   const currentAssistantName = assistantName(profile, t('company.assistantFallback'));
   const [maximized, setMaximized] = useState(false);
 
@@ -194,7 +197,7 @@ export function TitleBar({
                 type="button"
                 disabled={newChatDisabled}
                 aria-label={t('chat.newChat.action')}
-                title={t('chat.newChat.actionHint')}
+                title={appendShortcutHint(t('chat.newChat.action'), shortcuts.newChat)}
                 onClick={onNewChat}
                 className="buddy-header-action disabled:pointer-events-none disabled:opacity-35"
               >
@@ -205,7 +208,7 @@ export function TitleBar({
               <button
                 type="button"
                 aria-label={t('common.search')}
-                title={t('common.search')}
+                title={appendShortcutHint(t('common.search'), shortcuts.searchMessages)}
                 onClick={onToggleSearch}
                 className="buddy-header-action"
               >

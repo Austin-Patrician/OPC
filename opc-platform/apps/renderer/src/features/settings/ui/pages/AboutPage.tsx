@@ -163,11 +163,13 @@ export function AboutPage() {
   const statusSubline = (() => {
     if (state === 'error' && updateError) return updateError;
     if (ready) {
-      return installMode === 'manual-dmg'
-        ? t('updates.readyHint.mac')
-        : installMode === 'release-page'
-          ? t('updates.readyHint.linux')
-          : t('updates.readyHint.win');
+      return installMode === 'auto'
+        ? t('updates.readyHint.auto')
+        : installMode === 'manual-dmg'
+          ? t('updates.readyHint.mac')
+          : installMode === 'release-page'
+            ? t('updates.readyHint.linux')
+            : t('updates.readyHint.win');
     }
     if (downloading) return t('updates.desc.downloading', { percent: progress });
     if (hasAvailable) {

@@ -100,7 +100,7 @@ export function ChoiceCard({
       aria-pressed={selected}
       aria-label={label}
       className={cn(
-        'group relative cursor-pointer rounded-xl border bg-surface text-left transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
+        'group relative cursor-pointer rounded-lg border bg-surface text-left transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
         selected
           ? 'border-accent shadow-[0_0_0_3px_var(--accent-soft),0_8px_24px_-12px_rgba(0,119,204,0.45)]'
           : 'border-line hover:-translate-y-px hover:border-line-strong hover:shadow-[0_6px_20px_-12px_rgba(0,0,0,0.25)]',

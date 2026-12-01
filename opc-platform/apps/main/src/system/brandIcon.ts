@@ -6,6 +6,7 @@ export const APP_USER_MODEL_ID = 'com.buddy.desktop';
 export const DEV_APP_USER_MODEL_ID = 'com.buddy.desktop.dev';
 export const APP_PRODUCT_NAME = 'Buddy';
 export const LEGACY_APP_PRODUCT_NAME = 'OPC Agent 工作台';
+const LEGACY_APP_USER_MODEL_ID = 'com.opc.agent.workspace';
 
 /**
  * Keeps packaged builds and unpackaged Electron dev launches on distinct Windows
@@ -13,6 +14,31 @@ export const LEGACY_APP_PRODUCT_NAME = 'OPC Agent 工作台';
  */
 export function resolveWindowsAppUserModelId(packaged: boolean): string {
   return packaged ? APP_USER_MODEL_ID : DEV_APP_USER_MODEL_ID;
+}
+
+function windowsStartMenuProgramsDir(appDataDir: string): string {
+  return path.join(appDataDir, 'Microsoft', 'Windows', 'Start Menu', 'Programs');
+}
+
+/** Removes the obsolete toast shortcut that launched Electron without Buddy's entry point. */
+export function removeLegacyWindowsToastShortcut(
+  appDataDir: string,
+  readShortcutLink: (shortcutPath: string) => ShortcutDetails,
+  unlinkSync: (shortcutPath: string) => void = fs.unlinkSync,
+): void {
+  const shortcutPath = path.join(windowsStartMenuProgramsDir(appDataDir), 'Electron.lnk');
+  try {
+    const shortcut = readShortcutLink(shortcutPath);
+    if (
+      shortcut.appUserModelId === LEGACY_APP_USER_MODEL_ID &&
+      path.win32.basename(shortcut.target).toLowerCase() === 'electron.exe' &&
+      !shortcut.args?.trim()
+    ) {
+      unlinkSync(shortcutPath);
+    }
+  } catch {
+    // The shortcut may be missing, unreadable, or locked during startup.
+  }
 }
 
 export interface BrandIconResolveOptions {
@@ -28,11 +54,11 @@ export interface BrandIconResolveOptions {
  * packaged (`resources/brand`, outside `app.asar` so Windows Shell / Toast can read it).
  */
 export function resolveBrandIconPath(
-  kind: 'ico' | 'png',
+  kind: 'ico' | 'png' | 'tray-template',
   options: BrandIconResolveOptions,
 ): string | undefined {
   const exists = options.existsSync ?? fs.existsSync;
-  const filename = kind === 'ico' ? 'icon.ico' : 'icon.png';
+  const filename = kind === 'tray-template' ? 'trayTemplate.png' : `icon.${kind}`;
 
   const candidates: string[] = [];
   if (options.packaged && options.resourcesPath) {
@@ -102,13 +128,7 @@ export function ensureWindowsDevStartMenuShortcut(
   const exists = options.existsSync ?? fs.existsSync;
   const mkdir = options.mkdirSync ?? fs.mkdirSync;
   const unlink = options.unlinkSync ?? fs.unlinkSync;
-  const programsDir = path.join(
-    options.appDataDir,
-    'Microsoft',
-    'Windows',
-    'Start Menu',
-    'Programs',
-  );
+  const programsDir = windowsStartMenuProgramsDir(options.appDataDir);
   const shortcutPath = path.join(programsDir, `${APP_PRODUCT_NAME} (Dev).lnk`);
   const legacyShortcutPath = path.join(programsDir, `${LEGACY_APP_PRODUCT_NAME} (Dev).lnk`);
 
