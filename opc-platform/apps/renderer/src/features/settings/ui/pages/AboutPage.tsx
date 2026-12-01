@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  BookOpen,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -18,6 +19,7 @@ import {
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useTranslation } from 'react-i18next';
+import { useNavigate } from 'react-router-dom';
 import type { DiagnosticsReport } from '@opc/shared/ipc';
 import { useOnboarding } from '@/features/onboarding/model/onboardingStore';
 import { useAppUpdates } from '@/features/updates/model/useAppUpdates';
@@ -25,21 +27,7 @@ import { ChannelBrandIcon } from '@/shared/icons/ChannelBrandIcon';
 import { cn } from '@/shared/lib/cn';
 import { BuddyMark } from '@/shared/ui/BuddyMark';
 import { buttonClass, PageHeader, Row, Section, StatusBadge, Toggle } from '../kit';
-
-function formatPlatformSummary(platform?: string, arch?: string): string {
-  const os =
-    platform === 'win32'
-      ? 'Windows'
-      : platform === 'darwin'
-        ? 'macOS'
-        : platform === 'linux'
-          ? 'Linux'
-          : platform ?? '—';
-  if (!arch) return os;
-  if (platform === 'darwin' && arch === 'arm64') return 'macOS · Apple Silicon';
-  if (platform === 'darwin' && arch === 'x64') return 'macOS · Intel';
-  return `${os} · ${arch}`;
-}
+import { AboutEnvCheck, formatPlatformSummary } from './AboutEnvCheck';
 
 function formatDate(value: string | undefined, locale: string): string {
   if (!value) return '';
@@ -55,6 +43,7 @@ function formatDate(value: string | undefined, locale: string): string {
 /** Settings → 关于: Buddy brand overview, auto-updates with skip/download/later, release history, and collapsed diagnostics. */
 export function AboutPage() {
   const { t, i18n } = useTranslation();
+  const navigate = useNavigate();
   const reopenOnboarding = useOnboarding((state) => state.reopen);
 
   const appInfo = useAppUpdates((state) => state.appInfo);
@@ -198,10 +187,6 @@ export function AboutPage() {
       ? t('updates.actions.goRelease')
       : t('updates.actions.downloadNow');
 
-  const runtimeSummary = appInfo
-    ? `Electron ${appInfo.versions.electron} · Chromium ${appInfo.versions.chrome} · Node ${appInfo.versions.node}`
-    : '…';
-
   return (
     <>
       <PageHeader crumbs={[t('settings.group.about')]} title={t('settings.group.about')} />
@@ -232,6 +217,14 @@ export function AboutPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => navigate('/settings?page=guide')}
+                className={cn(buttonClass.secondary, 'gap-1.5')}
+              >
+                <BookOpen className="size-3.5 text-accent-ink" />
+                {t('settings.about.openGuide')}
+              </button>
               <button
                 type="button"
                 onClick={reopenOnboarding}
@@ -617,108 +610,15 @@ export function AboutPage() {
             </dd>
           </div>
 
-          <div className="border-t border-line">
-            <button
-              type="button"
-              onClick={toggleEnvCheck}
-              aria-expanded={checkOpen}
-              className="flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-muted/35"
-            >
-              <div className="min-w-0">
-                <div className="text-sm font-medium text-ink">{t('settings.about.envCheck')}</div>
-                <div className="mt-0.5 text-xs text-ink-tertiary">
-                  {t('settings.about.envCheckHint')}
-                </div>
-              </div>
-              <ChevronDown
-                className={cn(
-                  'size-4 shrink-0 text-ink-quaternary transition-transform duration-200',
-                  checkOpen && 'rotate-180',
-                )}
-              />
-            </button>
-
-            {checkOpen ? (
-              <div className="space-y-3 border-t border-line/70 bg-surface-muted/25 px-4 py-3.5">
-                <dl className="grid gap-1.5 rounded-xl border border-line bg-surface px-3.5 py-2.5 text-xs sm:grid-cols-2">
-                  <div className="flex items-center gap-2">
-                    <dt className="text-ink-tertiary">{t('settings.about.platform')}:</dt>
-                    <dd className="font-mono text-ink-secondary">
-                      {formatPlatformSummary(appInfo?.platform, appInfo?.arch)}
-                    </dd>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <dt className="text-ink-tertiary">{t('settings.about.appVersion')}:</dt>
-                    <dd className="font-mono text-ink-secondary">v{appInfo?.version ?? '…'}</dd>
-                  </div>
-                  <div className="flex items-center gap-2 sm:col-span-2">
-                    <dt className="shrink-0 text-ink-tertiary">{t('settings.about.runtime')}:</dt>
-                    <dd className="min-w-0 truncate font-mono text-ink-secondary select-text">
-                      {runtimeSummary}
-                    </dd>
-                  </div>
-                </dl>
-
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs text-ink-tertiary">
-                    {diagnostics
-                      ? t('settings.about.envCheckCount', { count: diagnostics.probes.length })
-                      : t('settings.about.envCheckRunning')}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void runEnvCheck()}
-                    disabled={checkingEnv}
-                    className={cn(buttonClass.secondary, 'h-7 px-2.5 text-xs')}
-                  >
-                    <RefreshCw className={cn('size-3', checkingEnv && 'animate-spin')} />
-                    {checkingEnv
-                      ? t('settings.about.envCheckRunning')
-                      : t('settings.about.envCheckRun')}
-                  </button>
-                </div>
-
-                {checkEnvError ? (
-                  <p className="rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 text-xs text-danger">
-                    {checkEnvError}
-                  </p>
-                ) : null}
-
-                {diagnostics ? (
-                  <ul className="divide-y divide-line/70 rounded-xl border border-line bg-surface">
-                    {diagnostics.probes.map((probe) => (
-                      <li key={probe.id} className="flex items-start gap-2.5 px-3 py-2.5">
-                        <span
-                          aria-hidden
-                          className={cn(
-                            'mt-1.5 size-2 shrink-0 rounded-full',
-                            probe.status === 'ok'
-                              ? 'bg-success'
-                              : probe.status === 'failed'
-                                ? 'bg-danger'
-                                : 'bg-warning',
-                          )}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs-plus font-medium text-ink">{probe.title}</span>
-                            {typeof probe.durationMs === 'number' ? (
-                              <span className="font-mono text-2xs text-ink-quaternary">
-                                {probe.durationMs}ms
-                              </span>
-                            ) : null}
-                          </div>
-                          <p className="mt-0.5 font-mono text-2xs break-all text-ink-tertiary">
-                            {probe.detail}
-                          </p>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
+          <AboutEnvCheck
+            appInfo={appInfo}
+            checkOpen={checkOpen}
+            diagnostics={diagnostics}
+            checkingEnv={checkingEnv}
+            checkEnvError={checkEnvError}
+            onToggle={toggleEnvCheck}
+            onRunCheck={() => void runEnvCheck()}
+          />
         </Section>
 
         <p className="px-1 text-2xs text-ink-quaternary">{t('settings.about.privacyFootnote')}</p>

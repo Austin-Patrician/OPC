@@ -313,6 +313,7 @@
     "about": {
       "appTitle": "Buddy",
       "tagline": "你的个人 AI 助手 · 日常对话、后台办事、记住偏好与常用工具",
+      "openGuide": "查看使用说明",
       "replayGuide": "重新查看新手引导",
       "projectHome": "项目主页",
       "updatesTitle": "版本与更新",
@@ -327,10 +328,56 @@
       "copyPath": "复制路径",
       "copied": "已复制",
       "envCheck": "系统环境与运行检查",
-      "envCheckHint": "仅在遇到启动或兼容性异常时展开查看内核详情并自检。",
-      "envCheckCount": "共 {{count}} 项本机运行检查",
+      "envCheckHint": "一键确认本机存储、安全隔离与核心运行状态。",
+      "envCheckCount": "共 {{count}} 项核心检查",
       "envCheckRun": "重新检查",
       "envCheckRunning": "检查中…",
+      "envCheckSummaryOk": "运行环境正常",
+      "envCheckSummaryOkDesc": "{{count}} 项核心组件均已就绪",
+      "envCheckSummaryWarn": "部分隔离能力未开启",
+      "envCheckSummaryWarnDesc": "{{count}} 项受限或跳过，其余核心组件正常",
+      "envCheckSummaryFail": "发现 {{count}} 项环境异常",
+      "envCheckSummaryFailDesc": "请查看下方异常说明，或复制诊断信息反馈排查",
+      "envCheckCopy": "复制诊断",
+      "envCheckCopied": "已复制",
+      "envCheckPackaged": "正式版",
+      "envCheckDev": "开发版",
+      "envCheckStatusOk": "正常",
+      "envCheckStatusWarn": "受限",
+      "envCheckStatusFail": "异常",
+      "envCheckFailedPrefix": "异常：",
+      "probes": {
+        "sqlite": {
+          "title": "本地数据库",
+          "ok": "正常 · 数据读写与完整性通过"
+        },
+        "sqliteVec": {
+          "title": "语义检索引擎",
+          "ok": "正常 · 记忆向量检索已就绪"
+        },
+        "piDurable": {
+          "title": "会话持久化存档",
+          "ok": "正常 · 重启后状态与记录保留"
+        },
+        "sandbox": {
+          "title": "命令安全沙箱",
+          "ok": "正常 · 工作区隔离保护生效中",
+          "skipped": "未启用 · 受限执行环境"
+        },
+        "filesystem": {
+          "title": "数据目录权限",
+          "ok": "正常 · 用户目录可正常写入"
+        },
+        "isolation": {
+          "title": "窗口安全隔离",
+          "ok": "正常 · 网页与系统进程已隔离"
+        },
+        "packaging": {
+          "title": "运行形态",
+          "okRelease": "正式安装版",
+          "okDev": "开发调试模式"
+        }
+      },
       "privacyFootnote": "业务数据与模型凭据均加密存储在本机目录，不会上传至第三方。"
     },
     "aboutDesc": "面向日常事务的个人 AI 助手，只管交代任务，做完直接把结果交给你。",
@@ -353,7 +400,55 @@
       "assistantTools": "助手工具",
       "computerUse": "电脑操作",
       "selfcheck": "自检",
+      "guide": "使用说明",
       "about": "关于"
+    },
+    "guide": {
+      "title": "使用说明",
+      "description": "按模块切换的连续长文档，查阅功能说明、参数支持与直达配置位置。",
+      "moduleMenuLabel": "文档模块导航",
+      "searchPlaceholderShort": "搜索功能、按键或报错…",
+      "inlineSeparator": "：",
+      "tocLabel": "本页章节：",
+      "tabs": {
+        "faq": "排障 FAQ"
+      },
+      "categories": {
+        "quickstart": "快速上手",
+        "essentials": "模型与通用",
+        "workflow": "调度与记忆",
+        "integrations": "技能与渠道",
+        "operations": "工具与运维"
+      },
+      "moduleDesc": {
+        "quickstart": "核心工作流、5 步起步清单，以及对话交互、系统托盘、全局热键与定时计划说明。",
+        "essentials": "模型提供商中心（LLM / Wordless / 图像 / 视频 / 语音）、个人偏好、外观通知及计费明细。",
+        "workflow": "事件调度与双模型分层省流，以及 Markdown 长期记忆、铁律与自动记忆巩固机制。",
+        "integrations": "内置办公套件与对话装/自建技能、MCP 外部工具扩展，以及 5 大 IM 与 GitHub 联动渠道。",
+        "operations": "联网搜索、浏览器与桌面软件控制、网络代理、Python/Node/OCR 运行时、上下文压缩及 Watchdog 监督。"
+      },
+      "supportsColFeature": "配置项 / 能力",
+      "supportsColDetail": "说明",
+      "howToHeading": "配置与使用步骤",
+      "tipsHeading": "提示",
+      "quickStartTitle": "从零上手 5 步走",
+      "quickStartDesc": "完成前两步即可开始正常对话",
+      "faqDesc": "覆盖模型报错、关窗保活、macOS 系统权限、免公网接入及本地数据安全的完整排查路径。",
+      "faqCauseLabel": "原因：",
+      "searchSummary": "共匹配 {{docs}} 篇章节、{{faqs}} 条排障问答",
+      "clearSearch": "清除搜索",
+      "searchDocsHeading": "匹配章节（{{count}}）",
+      "searchFaqsHeading": "匹配问答（{{count}}）",
+      "emptyTitle": "没有找到匹配的文档内容",
+      "emptyHint": "试试换成更简短的关键词，或清空搜索返回模块文档。",
+      "resetFilter": "返回文档",
+      "prevModule": "上一模块",
+      "nextModule": "下一模块",
+      "badges": {
+        "core": "核心必配",
+        "builtin": "开箱即用",
+        "optional": "按需配置"
+      }
     },
     "page": {
       "appearance": "外观与语言",

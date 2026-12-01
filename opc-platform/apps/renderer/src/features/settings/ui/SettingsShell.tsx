@@ -28,50 +28,20 @@ import { CapabilitiesExtensionsPage } from './pages/CapabilitiesExtensionsPage';
 import { CapabilitiesSkillsPage } from './pages/CapabilitiesSkillsPage';
 import { UsagePage } from './pages/UsagePage';
 import { ShortcutsPage } from './pages/ShortcutsPage';
+import { GuidePage } from './pages/GuidePage';
 import { useTranslation } from 'react-i18next';
-import { Boxes, Brain, Cpu, Globe, Info, Monitor, Settings2, Share2 } from 'lucide-react';
+import { BookOpen, Boxes, Brain, Cpu, Globe, Info, Monitor, Settings2, Share2 } from 'lucide-react';
 import { ChannelBrandIcon } from '@/shared/icons/ChannelBrandIcon';
 import { cn } from '@/shared/lib/cn';
 import { hasPendingUpdateBadge, useAppUpdates } from '@/features/updates/model/useAppUpdates';
+import {
+  isSettingsPageId,
+  type SettingsPageId,
+} from '../model/settingsPages';
 
-const PAGE_IDS = [
-  'appearance',
-  'notifications',
-  'company',
-  'billing',
-  'usage',
-  'compaction',
-  'triage',
-  'watchdog',
-  'memory',
-  'workspaceRules',
-  'consolidation',
-  'runtime',
-  'capabilitiesSkills',
-  'capabilitiesExtensions',
-  'channelFeishu',
-  'channelDingtalk',
-  'channelSlack',
-  'channelWecom',
-  'channelTelegram',
-  'channelGitHub',
-  'llm',
-  'image',
-  'video',
-  'voice',
-  'decision',
-  'mcp',
-  'browser',
-  'desktop',
-  'network',
-  'assistantTools',
-  'shortcuts',
-  'about',
-] as const;
+type PageId = SettingsPageId;
 
-type PageId = (typeof PAGE_IDS)[number];
-
-const isPageId = (value: string | null): value is PageId => PAGE_IDS.some((id) => id === value);
+const isPageId = isSettingsPageId;
 
 interface Group {
   id: string;
@@ -249,6 +219,13 @@ export function SettingsShell() {
       ],
     },
     {
+      id: 'guide',
+      label: t('settings.group.guide'),
+      icon: BookOpen,
+      color: '#10B981',
+      pages: [{ id: 'guide', label: t('settings.group.guide') }],
+    },
+    {
       id: 'about',
       label: t('settings.group.about'),
       icon: Info,
@@ -367,6 +344,8 @@ export function SettingsShell() {
         return <AssistantToolsPage />;
       case 'shortcuts':
         return <ShortcutsPage />;
+      case 'guide':
+        return <GuidePage />;
       case 'about':
         return <AboutPage />;
     }

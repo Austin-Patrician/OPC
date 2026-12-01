@@ -313,6 +313,7 @@
     "about": {
       "appTitle": "Buddy",
       "tagline": "Your personal AI assistant · everyday chat, background tasks, memory & tools",
+      "openGuide": "User guide",
       "replayGuide": "Replay getting-started guide",
       "projectHome": "Project home",
       "updatesTitle": "Version & updates",
@@ -327,10 +328,56 @@
       "copyPath": "Copy path",
       "copied": "Copied",
       "envCheck": "System details & runtime check",
-      "envCheckHint": "Expand only when troubleshooting startup or local compatibility issues.",
-      "envCheckCount": "{{count}} local runtime checks",
+      "envCheckHint": "Verify local storage, sandbox protection, and core runtime health.",
+      "envCheckCount": "{{count}} core checks",
       "envCheckRun": "Re-run check",
       "envCheckRunning": "Checking…",
+      "envCheckSummaryOk": "Environment healthy",
+      "envCheckSummaryOkDesc": "All {{count}} core components are ready",
+      "envCheckSummaryWarn": "Limited isolation active",
+      "envCheckSummaryWarnDesc": "{{count}} optional check skipped; core runtime works",
+      "envCheckSummaryFail": "{{count}} check failed",
+      "envCheckSummaryFailDesc": "Review the flagged item below or copy diagnostic info",
+      "envCheckCopy": "Copy diagnostics",
+      "envCheckCopied": "Copied",
+      "envCheckPackaged": "Release",
+      "envCheckDev": "Dev build",
+      "envCheckStatusOk": "Healthy",
+      "envCheckStatusWarn": "Limited",
+      "envCheckStatusFail": "Issue",
+      "envCheckFailedPrefix": "Issue: ",
+      "probes": {
+        "sqlite": {
+          "title": "Local database",
+          "ok": "Ready · storage & integrity verified"
+        },
+        "sqliteVec": {
+          "title": "Semantic search",
+          "ok": "Ready · local vector search active"
+        },
+        "piDurable": {
+          "title": "Session persistence",
+          "ok": "Ready · state survives app restarts"
+        },
+        "sandbox": {
+          "title": "Command sandbox",
+          "ok": "Active · workspace isolation enabled",
+          "skipped": "Disabled · restricted execution mode"
+        },
+        "filesystem": {
+          "title": "Data folder access",
+          "ok": "Ready · app data directory writable"
+        },
+        "isolation": {
+          "title": "Window isolation",
+          "ok": "Protected · context isolation active"
+        },
+        "packaging": {
+          "title": "Package mode",
+          "okRelease": "Packaged release",
+          "okDev": "Development build"
+        }
+      },
       "privacyFootnote": "Workspace history and encrypted credentials stay strictly local to this machine."
     },
     "aboutDesc": "A personal AI assistant for everyday tasks — hand over what needs doing and get the finished result.",
@@ -353,7 +400,55 @@
       "assistantTools": "Assistant tools",
       "computerUse": "Computer Use",
       "selfcheck": "Self-check",
+      "guide": "User guide",
       "about": "About"
+    },
+    "guide": {
+      "title": "User guide",
+      "description": "Long-form module documentation covering built-in workflows, settings reference, and direct navigation.",
+      "moduleMenuLabel": "Documentation modules",
+      "searchPlaceholderShort": "Search features, keys, or errors…",
+      "inlineSeparator": ": ",
+      "tocLabel": "On this page:",
+      "tabs": {
+        "faq": "FAQ"
+      },
+      "categories": {
+        "quickstart": "Quick start",
+        "essentials": "Models & core",
+        "workflow": "Memory & routing",
+        "integrations": "Skills & channels",
+        "operations": "Tools & ops"
+      },
+      "moduleDesc": {
+        "quickstart": "Core mental model, 5-step onboarding checklist, chat composer, system tray, hotkeys, and schedules.",
+        "essentials": "Model gateways (LLM / Wordless / Image / Video / Voice), personal preferences, appearance, alerts, and billing.",
+        "workflow": "Inbound event triage with dual-model routing, plus Markdown long-term memory, rules, and consolidation.",
+        "integrations": "Built-in Office skills, conversational skill-installer/creator, MCP servers, local extensions, IM channels, and GitHub.",
+        "operations": "Web search, browser and desktop automation, network proxy, Python/Node/OCR runtimes, compaction, and Watchdog."
+      },
+      "supportsColFeature": "Feature / Setting",
+      "supportsColDetail": "Description",
+      "howToHeading": "Configuration & Usage",
+      "tipsHeading": "Tip",
+      "quickStartTitle": "5-step quick start",
+      "quickStartDesc": "Complete the first two steps to begin",
+      "faqDesc": "Troubleshooting steps for model errors, tray behavior, macOS permissions, messaging sockets, and local storage.",
+      "faqCauseLabel": "Cause: ",
+      "searchSummary": "Matched {{docs}} sections and {{faqs}} FAQs",
+      "clearSearch": "Clear search",
+      "searchDocsHeading": "Matching sections ({{count}})",
+      "searchFaqsHeading": "Matching FAQs ({{count}})",
+      "emptyTitle": "No matching documentation found",
+      "emptyHint": "Try a shorter keyword or clear search to return to the module view.",
+      "resetFilter": "Back to docs",
+      "prevModule": "Previous",
+      "nextModule": "Next",
+      "badges": {
+        "core": "Required",
+        "builtin": "Built-in",
+        "optional": "Optional"
+      }
     },
     "page": {
       "appearance": "Appearance & language",
