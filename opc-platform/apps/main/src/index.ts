@@ -2444,7 +2444,7 @@ if (!hasLock) {
         api: 'openai-completions',
         isCustom: true,
       });
-      modelConfig.setKey('mock-image', 'test-key');
+      modelConfig.setKey('mock-image', 'test-key', 'image');
       modelConfig.setModels('mock-image', [
         { id: 'mock/png-1', name: 'Mock PNG', capability: 'image', api: 'openai-images', imageEnabled: true },
       ]);

@@ -56,6 +56,7 @@ export function TriagePage() {
     models.providers,
     (model) => model.capability === 'classifier' && model.decisionEnabled === true,
     catalog,
+    'decision',
   );
 
   const effectiveRouterModel = models.defaults.router ?? models.defaults.llm;

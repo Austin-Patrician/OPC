@@ -1,5 +1,5 @@
 import type { CatalogModel, CatalogProvider, ModelOption, ProviderConfig } from '@opc/shared/domain';
-import { WORDLESS_PROVIDER_ID } from '@opc/shared/domain';
+import { WORDLESS_PROVIDER_ID, hasProviderKeyForScope } from '@opc/shared/domain';
 
 /** Wire protocols a decision model can speak (pi ships one adapter each). */
 export const DECISION_PROTOCOLS = [
@@ -83,7 +83,7 @@ export function buildDecisionProviders(
       baseUrl: config?.baseUrl || entry.baseUrl,
       api: pickProviderApi(entry, config),
       config,
-      hasKey: config?.hasKey ?? false,
+      hasKey: config ? hasProviderKeyForScope(config, 'decision') : false,
       catalogModels,
       models: [
         ...catalogModels.map((model) => ({
@@ -128,7 +128,7 @@ export function buildDecisionProviders(
       baseUrl: config.baseUrl,
       api: config.api,
       config,
-      hasKey: config.hasKey,
+      hasKey: hasProviderKeyForScope(config, 'decision'),
       catalogModels: [],
       models: storedModels.map((model) => ({
         id: model.id,

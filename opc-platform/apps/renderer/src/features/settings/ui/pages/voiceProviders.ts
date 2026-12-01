@@ -1,4 +1,10 @@
-import type { CatalogModel, CatalogProvider, ModelOption, ProviderConfig } from '@opc/shared/domain';
+import {
+  hasProviderKeyForScope,
+  type CatalogModel,
+  type CatalogProvider,
+  type ModelOption,
+  type ProviderConfig,
+} from '@opc/shared/domain';
 
 export type VoiceRole = 'asr' | 'tts';
 
@@ -70,7 +76,7 @@ export function buildVoiceProviders(
       baseUrl: config?.baseUrl || entry.baseUrl,
       api: pickProviderApi(entry, config),
       config,
-      hasKey: config?.hasKey ?? false,
+      hasKey: config ? hasProviderKeyForScope(config, 'voice') : false,
       catalogModels,
       models: [
         ...catalogModels.map((model) => ({
@@ -109,7 +115,7 @@ export function buildVoiceProviders(
       baseUrl: config.baseUrl,
       api: config.api,
       config,
-      hasKey: config.hasKey,
+      hasKey: hasProviderKeyForScope(config, 'voice'),
       catalogModels: [],
       models: storedModels.map((model) => ({
         id: model.id,

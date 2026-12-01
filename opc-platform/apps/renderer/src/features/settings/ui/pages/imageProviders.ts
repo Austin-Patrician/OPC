@@ -1,5 +1,5 @@
 import type { CatalogModel, CatalogProvider, ModelOption, ProviderConfig } from '@opc/shared/domain';
-import { WORDLESS_PROVIDER_ID } from '@opc/shared/domain';
+import { WORDLESS_PROVIDER_ID, hasProviderKeyForScope } from '@opc/shared/domain';
 
 /** One row in the image-model table: built-in, stored, or both. */
 export interface ImageModelView {
@@ -68,7 +68,7 @@ export function buildImageProviders(
       baseUrl: config?.baseUrl || entry.baseUrl,
       api: pickProviderApi(entry, config),
       config,
-      hasKey: config?.hasKey ?? false,
+      hasKey: config ? hasProviderKeyForScope(config, 'image') : false,
       catalogImages,
       images: [
         ...catalogImages.map((model) => ({
@@ -108,7 +108,7 @@ export function buildImageProviders(
       baseUrl: config.baseUrl,
       api: config.api,
       config,
-      hasKey: config.hasKey,
+      hasKey: hasProviderKeyForScope(config, 'image'),
       catalogImages: [],
       images: storedImages.map((model) => ({
         id: model.id,

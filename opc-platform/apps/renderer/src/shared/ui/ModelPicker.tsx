@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, ChevronDown, ChevronRight, Search, X } from 'lucide-react';
-import type { CatalogProvider, ModelOption, ProviderConfig } from '@opc/shared/domain';
+import {
+  hasProviderKeyForScope,
+  type CatalogProvider,
+  type ModelKeyScope,
+  type ModelOption,
+  type ProviderConfig,
+} from '@opc/shared/domain';
 import type { ThinkingLevel } from '@/shared/providers/catalog';
 import { THINKING_LEVELS } from '@/shared/providers/catalog';
 import { thinkingLevelsFor } from '@/shared/providers/thinking';
@@ -69,6 +75,7 @@ export function pickerGroups(
   providers: readonly ProviderConfig[],
   pick: (model: ModelOption) => boolean,
   catalog: readonly CatalogProvider[] = [],
+  keyScope: ModelKeyScope = 'llm',
 ): ModelPickerGroup[] {
   const levelsById = new Map<string, readonly string[]>();
   for (const provider of catalog) {
@@ -80,7 +87,7 @@ export function pickerGroups(
   }
 
   return providers
-    .filter((provider) => provider.hasKey)
+    .filter((provider) => hasProviderKeyForScope(provider, keyScope))
     .map((provider) => ({
       providerId: provider.id,
       providerName: provider.name,

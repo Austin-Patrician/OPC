@@ -1,5 +1,10 @@
 import crypto from 'node:crypto';
-import type { ModelRef, PricingMode, ProviderConfig } from '@opc/shared/domain';
+import {
+  hasProviderKeyForScope,
+  type ModelRef,
+  type PricingMode,
+  type ProviderConfig,
+} from '@opc/shared/domain';
 import type { UsageRepository } from '../data/usageRepository';
 import { defaultNetworkClient, type NetworkClient } from '../network/networkClient';
 import { resolveChargedCost } from '../work/usage';
@@ -184,7 +189,8 @@ export class VideoService {
     if (!providerId && defaults.video) {
       const defProvider = providers.find((provider) => provider.id === defaults.video!.providerId);
       if (
-        defProvider?.hasKey &&
+        defProvider &&
+        hasProviderKeyForScope(defProvider, 'video') &&
         defProvider.models.some(
           (model) =>
             model.id === defaults.video!.modelId &&
@@ -199,7 +205,9 @@ export class VideoService {
 
     if (!providerId) {
       const fallback =
-        providers.find((provider) => provider.hasKey && isEnabledVideo(provider)) ??
+        providers.find(
+          (provider) => hasProviderKeyForScope(provider, 'video') && isEnabledVideo(provider),
+        ) ??
         providers.find(isEnabledVideo);
       if (fallback) {
         providerId = fallback.id;
@@ -221,11 +229,11 @@ export class VideoService {
     if (!provider || !model) {
       return { error: `视频模型未启用：${modelId}` };
     }
-    if (!provider.hasKey) {
+    if (!hasProviderKeyForScope(provider, 'video')) {
       return { error: `请先在 Video 页配置 ${providerId} 的 API Key` };
     }
 
-    const apiKey = this.models.readKey(providerId);
+    const apiKey = this.models.readKey(providerId, 'video');
     if (!apiKey) {
       return { error: `${providerId} 没有可用的 API Key` };
     }

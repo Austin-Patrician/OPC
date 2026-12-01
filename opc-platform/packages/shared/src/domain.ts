@@ -948,6 +948,23 @@ export function resolveRouterCompactionThresholds(
  */
 export type ProviderScope = 'llm' | 'decision' | 'video';
 
+/**
+ * Settings capability scope that owns a saved API key for a provider.
+ *
+ * Keeping keys partitioned by capability ensures configuring an API key on one
+ * page (e.g. Wordless on LLM) never overwrites or leaks into Decision, Image,
+ * Video, or Voice.
+ */
+export type ModelKeyScope = 'llm' | 'decision' | 'image' | 'video' | 'voice';
+
+export const MODEL_KEY_SCOPES: readonly ModelKeyScope[] = [
+  'llm',
+  'decision',
+  'image',
+  'video',
+  'voice',
+];
+
 export interface ProviderConfig {
   id: string;
   name: string;
@@ -963,13 +980,28 @@ export interface ProviderConfig {
    * undefined falls back to initials.
    */
   icon?: string;
-  /** Never carries the secret: the renderer only learns whether a key exists. */
+  /** Never carries the secret: true when a key is saved for the `llm` scope. */
   hasKey: boolean;
+  /** Per-capability key availability (`llm`, `decision`, `image`, `video`, `voice`). */
+  keyScopes?: Partial<Record<ModelKeyScope, boolean>>;
   models: ModelOption[];
   updatedAt: number;
 }
 
-/** Default built-in AI aggregation gateway provider (immutable, shared across LLM/Image/Decision). */
+/**
+ * Checks whether `provider` has a saved API key for `scope`.
+ * Falls back to `provider.hasKey` only when `keyScopes` is omitted by legacy fixtures.
+ */
+export function hasProviderKeyForScope(
+  provider: Pick<ProviderConfig, 'hasKey' | 'keyScopes'> | undefined,
+  scope: ModelKeyScope = 'llm',
+): boolean {
+  if (!provider) return false;
+  if (provider.keyScopes) return provider.keyScopes[scope] === true;
+  return provider.hasKey;
+}
+
+/** Default built-in AI aggregation gateway provider (immutable; API keys are scoped per capability page). */
 export const WORDLESS_PROVIDER_ID = 'wordless';
 export const WORDLESS_PROVIDER_NAME = 'Wordless';
 export const WORDLESS_BASE_URL = 'https://newapi.20250230.xyz/v1';
@@ -1136,6 +1168,8 @@ export interface ProviderDraft {
   icon?: string;
   /** Optional plaintext key; encrypted in the main process and never echoed back. */
   apiKey?: string;
+  /** Target capability page owning `apiKey`; defaults to `scope` (`decision` / `video`) or `llm`. */
+  apiKeyScope?: ModelKeyScope;
 }
 
 export interface ProviderTestResult {

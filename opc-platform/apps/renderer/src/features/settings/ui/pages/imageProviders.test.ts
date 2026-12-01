@@ -42,6 +42,7 @@ const config = (over: Partial<ProviderConfig> & { id: string }): ProviderConfig 
   api: over.api ?? 'openai-completions',
   isCustom: over.isCustom ?? false,
   hasKey: over.hasKey ?? false,
+  ...(over.keyScopes ? { keyScopes: over.keyScopes } : {}),
   models: over.models ?? [],
   updatedAt: 0,
 });
@@ -216,6 +217,25 @@ describe('buildImageProviders', () => {
     );
 
     expect(entries.map((entry) => entry.id)).toEqual(['wordless', 'bailian']);
+  });
+
+  it('uses image keyScopes rather than LLM hasKey to decide readiness', () => {
+    const catalog = [
+      catalogProvider({ id: 'wordless', models: [imageModel('gpt-image-1')] }),
+    ];
+    const [entry] = buildImageProviders(
+      catalog,
+      [
+        config({
+          id: 'wordless',
+          hasKey: true,
+          keyScopes: { llm: true, image: false },
+          models: [option({ id: 'gpt-image-1', capability: 'image' })],
+        }),
+      ],
+      () => 'Wordless',
+    );
+    expect(entry?.hasKey).toBe(false);
   });
 });
 

@@ -31,6 +31,7 @@ import type {
   CompactionSettings,
   CreateTaskInput,
   ModelDefaults,
+  ModelKeyScope,
   ModelRef,
   ModelRole,
   ProviderConfig,
@@ -497,14 +498,15 @@ const bridge: OpcBridge = {
       ipcRenderer.invoke(IPC.models.saveProvider, draft),
     removeProvider: (providerId: string) =>
       ipcRenderer.invoke(IPC.models.removeProvider, providerId),
-    setKey: (providerId: string, apiKey: string) =>
-      ipcRenderer.invoke(IPC.models.setKey, providerId, apiKey),
-    getKey: (providerId: string) =>
-      ipcRenderer.invoke(IPC.models.getKey, providerId),
-    test: (providerId: string) =>
+    setKey: (providerId: string, apiKey: string, scope?: ModelKeyScope) =>
+      ipcRenderer.invoke(IPC.models.setKey, providerId, apiKey, scope),
+    getKey: (providerId: string, scope?: ModelKeyScope) =>
+      ipcRenderer.invoke(IPC.models.getKey, providerId, scope),
+    test: (providerId: string, scope?: ModelKeyScope) =>
       ipcRenderer.invoke(
         IPC.models.test,
         providerId,
+        scope,
       ) as Promise<ProviderTestResult>,
     refreshModels: (providerId: string, scope?: 'llm' | 'video') =>
       ipcRenderer.invoke(IPC.models.refreshModels, providerId, scope),

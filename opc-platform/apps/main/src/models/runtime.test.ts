@@ -241,4 +241,48 @@ describe('ModelRuntime.createModels', () => {
       'https://newapi.20250230.xyz/v1',
     );
   });
+
+  it('isolates chat and classifier registration by capability keyScopes', async () => {
+    const config: ProviderConfig = {
+      id: 'wordless',
+      name: 'Wordless',
+      baseUrl: 'https://newapi.20250230.xyz/v1',
+      api: 'openai-completions',
+      isCustom: false,
+      hasKey: true,
+      keyScopes: {
+        llm: true,
+        decision: false,
+        image: false,
+        video: false,
+        voice: false,
+      },
+      models: [
+        { id: 'gpt-4o', name: 'GPT-4o', capability: 'chat', api: 'openai-completions' },
+        {
+          id: 'gpt-6-luna',
+          name: 'GPT-6 Luna',
+          capability: 'classifier',
+          api: 'openai-decisions',
+          decisionEnabled: true,
+        },
+      ],
+      updatedAt: 0,
+    };
+    const repository = {
+      listProviders: () => [config],
+    } as unknown as ModelConfigRepository;
+    const runtime = new ModelRuntime(repository, (_providerId, scope = 'llm') =>
+      scope === 'llm' ? 'llm-key' : '',
+    );
+    const models = await runtime.createModels();
+
+    expect(models.getModel('wordless', 'gpt-4o')?.id).toBe('gpt-4o');
+    expect(models.getModelOfType('classifier', 'wordless', 'gpt-6-luna')).toBeUndefined();
+    await expect(
+      runtime.classify('wordless', 'gpt-6-luna', { state: { text: 'hi' }, questions: {} }),
+    ).rejects.toThrow(
+      /Decision 页配置 wordless 的凭证/,
+    );
+  });
 });

@@ -1,8 +1,9 @@
-import type {
-  DecisionAnswer,
-  DecisionClassifyInput,
-  DecisionClassifyResult,
-  ModelOption,
+import {
+  hasProviderKeyForScope,
+  type DecisionAnswer,
+  type DecisionClassifyInput,
+  type DecisionClassifyResult,
+  type ModelOption,
 } from "@opc/shared/domain";
 import type { ModelConfigService } from "./modelConfigService";
 import type { UsageRepository } from "../data/usageRepository";
@@ -124,7 +125,11 @@ export class DecisionService {
   isAvailable = (): boolean =>
     this.models
       .listProviders()
-      .some((provider) => provider.hasKey && provider.models.some(isEnabled));
+      .some(
+        (provider) =>
+          hasProviderKeyForScope(provider, "decision") &&
+          provider.models.some(isEnabled),
+      );
 
   private resolveTarget(
     requestedModelId?: string,
@@ -148,7 +153,9 @@ export class DecisionService {
       : undefined;
     const fallbackProvider =
       providers.find(
-        (provider) => provider.hasKey && provider.models.some(isEnabled),
+        (provider) =>
+          hasProviderKeyForScope(provider, "decision") &&
+          provider.models.some(isEnabled),
       ) ?? providers.find((provider) => provider.models.some(isEnabled));
 
     const providerId =
@@ -165,7 +172,7 @@ export class DecisionService {
     }
 
     const provider = providers.find((entry) => entry.id === providerId);
-    if (!provider?.hasKey)
+    if (!provider || !hasProviderKeyForScope(provider, "decision"))
       return { error: `请先在 Decision 页配置 ${providerId} 的凭证` };
 
     const model = provider.models.find((entry) => entry.id === modelId);

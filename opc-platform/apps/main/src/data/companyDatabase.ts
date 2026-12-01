@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
+import { WORDLESS_PROVIDER_ID, type ModelKeyScope } from '@opc/shared/domain';
 import { COMPANY_ID, DEFAULT_COMPANY_SETTINGS, MIGRATIONS, SCHEMA_VERSION } from './schema';
 
 /**
@@ -36,6 +37,7 @@ export function openCompanyDatabase(file: string): CompanyDatabase {
   // reshape below has to see whatever shape that left behind.
   repairJobCatalogue(db);
   repairOwnershipColumns(db);
+  ensureScopedProviderCredentialsTable(db);
   return db;
 }
 
@@ -750,4 +752,94 @@ export function repairOwnershipColumns(db: CompanyDatabase): void {
       db.exec(`ALTER TABLE ${table} RENAME COLUMN employee_id TO owner_id`);
     }
   }
+}
+
+function resolveLegacyCredentialScope(row: {
+  id: string;
+  scope: string | null;
+  models: string;
+}): ModelKeyScope {
+  if (row.scope === 'decision') return 'decision';
+  if (row.scope === 'video') return 'video';
+  if (row.id === WORDLESS_PROVIDER_ID) return 'llm';
+
+  try {
+    const parsed = JSON.parse(row.models) as Array<{ capability?: string }>;
+    if (!Array.isArray(parsed) || parsed.length === 0) return 'llm';
+    if (parsed.some((model) => model?.capability === 'chat')) return 'llm';
+
+    const scopes = new Set<ModelKeyScope>();
+    for (const model of parsed) {
+      switch (model?.capability) {
+        case 'classifier':
+          scopes.add('decision');
+          break;
+        case 'image':
+          scopes.add('image');
+          break;
+        case 'video':
+          scopes.add('video');
+          break;
+        case 'asr':
+        case 'tts':
+          scopes.add('voice');
+          break;
+        default:
+          scopes.add('llm');
+          break;
+      }
+    }
+    if (scopes.size === 1) {
+      return [...scopes][0]!;
+    }
+  } catch {
+    // Fall back to `llm` when models JSON is unreadable.
+  }
+  return 'llm';
+}
+
+/**
+ * Ensures `model_provider_credential` exists so API keys stay strictly isolated
+ * per capability (`llm`, `decision`, `image`, `video`, `voice`), and migrates any
+ * legacy `model_provider.credential` once (multi-capability gateways stay in `llm` only).
+ */
+export function ensureScopedProviderCredentialsTable(db: CompanyDatabase): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS model_provider_credential (
+      provider_id TEXT NOT NULL,
+      scope       TEXT NOT NULL CHECK (scope IN ('llm','decision','image','video','voice')),
+      credential  BLOB NOT NULL,
+      updated_at  INTEGER NOT NULL,
+      PRIMARY KEY (provider_id, scope),
+      FOREIGN KEY (provider_id) REFERENCES model_provider(id) ON DELETE CASCADE
+    );
+  `);
+
+  const legacyRows = db
+    .prepare(
+      'SELECT id, scope, models, credential, updated_at FROM model_provider WHERE credential IS NOT NULL',
+    )
+    .all() as Array<{
+    id: string;
+    scope: string | null;
+    models: string;
+    credential: Buffer;
+    updated_at: number;
+  }>;
+
+  if (legacyRows.length === 0) return;
+
+  const insertScoped = db.prepare(
+    `INSERT OR IGNORE INTO model_provider_credential (provider_id, scope, credential, updated_at)
+     VALUES (?, ?, ?, ?)`,
+  );
+  const clearLegacy = db.prepare('UPDATE model_provider SET credential = NULL WHERE id = ?');
+
+  db.transaction(() => {
+    for (const row of legacyRows) {
+      const targetScope = resolveLegacyCredentialScope(row);
+      insertScoped.run(row.id, targetScope, row.credential, row.updated_at);
+      clearLegacy.run(row.id);
+    }
+  })();
 }

@@ -24,6 +24,7 @@ import type {
   RouterScheduleOccurrence,
   RouterSchedulePatch,
   ModelDefaults,
+  ModelKeyScope,
   ModelOption,
   ModelRef,
   ModelRole,
@@ -604,11 +605,11 @@ export interface ModelsBridge {
   getCatalog(): Promise<CatalogProvider[]>;
   saveProvider(draft: ProviderDraft): Promise<ProviderConfig[]>;
   removeProvider(providerId: string): Promise<ProviderConfig[]>;
-  /** Replace (or clear with an empty string) the stored API key. */
-  setKey(providerId: string, apiKey: string): Promise<ProviderConfig[]>;
-  /** The decrypted key, only so the settings page can show it masked with a reveal toggle. */
-  getKey(providerId: string): Promise<string>;
-  test(providerId: string): Promise<ProviderTestResult>;
+  /** Replace (or clear with an empty string) the stored API key for a capability scope (defaults to `llm`). */
+  setKey(providerId: string, apiKey: string, scope?: ModelKeyScope): Promise<ProviderConfig[]>;
+  /** The decrypted key for a capability scope, only so the settings page can show it masked with a reveal toggle. */
+  getKey(providerId: string, scope?: ModelKeyScope): Promise<string>;
+  test(providerId: string, scope?: ModelKeyScope): Promise<ProviderTestResult>;
   refreshModels(
     providerId: string,
     scope?: "llm" | "video",

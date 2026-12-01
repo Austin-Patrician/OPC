@@ -168,12 +168,14 @@ describe('wordless ImageService gateway routing', () => {
   let server: http.Server;
   let gatewayUrl = '';
   let lastPath = '';
+  let lastHeaders: http.IncomingHttpHeaders = {};
   let dir = '';
   let db: CompanyDatabase;
 
   beforeAll(async () => {
     server = http.createServer((request, response) => {
       lastPath = request.url ?? '';
+      lastHeaders = request.headers;
       response.on('error', () => undefined);
       if (request.method === 'GET' && request.url === '/v1/models') {
         response.writeHead(200, { 'content-type': 'application/json' }).end(
@@ -236,7 +238,7 @@ describe('wordless ImageService gateway routing', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('routes openai-images to /v1 and google-images to /v1beta using the shared Wordless key', async () => {
+  it('routes openai-images to /v1 and google-images to /v1beta using the Wordless image key', async () => {
     const models = new ModelConfigService(db, undefined, createNetworkClient());
     models.saveProvider({
       id: WORDLESS_PROVIDER_ID,
@@ -245,7 +247,8 @@ describe('wordless ImageService gateway routing', () => {
       api: 'openai-completions',
       isCustom: false,
     });
-    models.setKey(WORDLESS_PROVIDER_ID, 'wl-secret');
+    models.setKey(WORDLESS_PROVIDER_ID, 'wl-llm-secret', 'llm');
+    models.setKey(WORDLESS_PROVIDER_ID, 'wl-image-secret', 'image');
     models.setModels(WORDLESS_PROVIDER_ID, [
       {
         id: 'gpt-image-2.6-flare',
@@ -270,6 +273,7 @@ describe('wordless ImageService gateway routing', () => {
     });
     expect(openaiResult.ok).toBe(true);
     expect(lastPath).toBe('/v1/images/generations');
+    expect(lastHeaders.authorization).toBe('Bearer wl-image-secret');
 
     const geminiResult = await imageService.generateBytes({
       prompt: 'a star',
@@ -277,9 +281,10 @@ describe('wordless ImageService gateway routing', () => {
     });
     expect(geminiResult.ok).toBe(true);
     expect(lastPath).toBe('/v1beta/models/gemini-3.1-flash-image:generateContent');
+    expect(lastHeaders['x-goog-api-key']).toBe('wl-image-secret');
   });
 
-  it('fetches LLM models via /v1/models and routes Decision openai-decisions / typesafe-system-one', async () => {
+  it('fetches LLM models via /v1/models and routes Decision with an independent API key', async () => {
     const models = new ModelConfigService(db, undefined, createNetworkClient());
     // Store root URL without /v1 to prove protocol adaptation appends /v1 cleanly.
     models.saveProvider({
@@ -289,11 +294,12 @@ describe('wordless ImageService gateway routing', () => {
       api: 'openai-completions',
       isCustom: false,
     });
-    models.setKey(WORDLESS_PROVIDER_ID, 'wl-secret');
+    models.setKey(WORDLESS_PROVIDER_ID, 'wl-llm-secret', 'llm');
 
     const refreshed = await models.refreshModels(WORDLESS_PROVIDER_ID);
     expect(refreshed.ok).toBe(true);
     expect(lastPath).toBe('/v1/models');
+    expect(lastHeaders.authorization).toBe('Bearer wl-llm-secret');
     const fetchedImageRow = refreshed.providers
       .find((entry) => entry.id === WORDLESS_PROVIDER_ID)
       ?.models.find((model) => model.id === 'gpt-image-2.6-flare');
@@ -317,6 +323,11 @@ describe('wordless ImageService gateway routing', () => {
     ]);
 
     const decisions = new DecisionService(models);
+    expect(decisions.isAvailable()).toBe(false);
+
+    models.setKey(WORDLESS_PROVIDER_ID, 'wl-decision-secret', 'decision');
+    expect(decisions.isAvailable()).toBe(true);
+
     const question = {
       urgent: {
         type: 'bool' as const,
@@ -336,6 +347,7 @@ describe('wordless ImageService gateway routing', () => {
       answers: { urgent: { type: 'bool', probability: 0.9 } },
     });
     expect(lastPath).toBe('/v1/decisions');
+    expect(lastHeaders.authorization).toBe('Bearer wl-decision-secret');
 
     const jevDecision = await decisions.classify({
       state: 'Production is down.',
@@ -348,5 +360,6 @@ describe('wordless ImageService gateway routing', () => {
       answers: { urgent: { type: 'bool', probability: 0.75 } },
     });
     expect(lastPath).toBe('/v1/systemone');
+    expect(lastHeaders.authorization).toBe('Bearer wl-decision-secret');
   });
 });

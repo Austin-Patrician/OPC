@@ -138,7 +138,7 @@ export function DecisionPage() {
     setSavedKey('');
     if (activeProviderId) {
       void window.opc?.models
-        .getKey(activeProviderId)
+        .getKey(activeProviderId, 'decision')
         .then((key) => {
           if (alive) {
             setKeyDraft(key);
@@ -305,7 +305,7 @@ export function DecisionPage() {
     try {
       await ensureProvider(selected);
       if (keyDirty) {
-        await bridge.setKey(selected.id, keyDraft);
+        await bridge.setKey(selected.id, keyDraft, 'decision');
         setSavedKey(keyDraft);
       }
       if (baseUrlDirty) {
@@ -1040,7 +1040,7 @@ export function DecisionPage() {
           onCreate={(draft) => {
             // `scope: 'decision'` keeps this relay out of the LLM page: its models
             // are classifiers, and a chat row for them could only fail.
-            void models.saveProvider({ ...draft, scope: 'decision' });
+            void models.saveProvider({ ...draft, scope: 'decision', apiKeyScope: 'decision' });
             setPendingProviderId(draft.id);
             setSelectedId(draft.id);
           }}

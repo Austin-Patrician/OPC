@@ -180,7 +180,7 @@ export function ImagePage() {
     setSavedKey('');
     if (activeProviderId) {
       void window.opc?.models
-        .getKey(activeProviderId)
+        .getKey(activeProviderId, 'image')
         .then((key) => {
           if (alive) {
             setKeyDraft(key);
@@ -393,7 +393,7 @@ export function ImagePage() {
     try {
       await ensureProvider(selected);
       if (keyDirty) {
-        await bridge.setKey(selected.id, keyDraft);
+        await bridge.setKey(selected.id, keyDraft, 'image');
         setSavedKey(keyDraft);
       }
       if (baseUrlDirty) {
@@ -973,7 +973,7 @@ export function ImagePage() {
           apiKinds={['openai-completions', 'anthropic-messages']}
           onClose={() => setAddOpen(false)}
           onCreate={(draft) => {
-            void models.saveProvider(draft);
+            void models.saveProvider({ ...draft, apiKeyScope: 'image' });
             setPendingProviderId(draft.id);
             setSelectedId(draft.id);
           }}

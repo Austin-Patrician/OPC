@@ -80,4 +80,23 @@ describe('模型选择器的分组', () => {
     expect(groups[0]?.models[0]?.thinkingLevels).toEqual(['low', 'medium', 'high']);
     expect(groups[0]?.models[1]?.thinkingLevels).toEqual([]);
   });
+
+  it('按能力域 keyScopes 过滤 Provider，LLM 密钥不会透传到 Decision 选择器', () => {
+    const groups = pickerGroups(
+      [
+        provider({
+          id: 'wordless',
+          hasKey: true,
+          keyScopes: { llm: true, decision: false },
+          models: [
+            { id: 'gpt-6-luna', name: 'GPT-6 Luna', capability: 'classifier', decisionEnabled: true },
+          ],
+        }),
+      ],
+      (model) => model.capability === 'classifier' && model.decisionEnabled === true,
+      [],
+      'decision',
+    );
+    expect(groups).toEqual([]);
+  });
 });

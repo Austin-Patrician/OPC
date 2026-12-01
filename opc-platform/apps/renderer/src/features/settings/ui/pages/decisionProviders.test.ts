@@ -216,6 +216,21 @@ describe('buildDecisionProviders', () => {
 
     expect(entries.map((entry) => entry.id)).toEqual(['wordless', 'typesafe']);
   });
+
+  it('uses decision keyScopes independently from LLM hasKey', () => {
+    const [entry] = buildDecisionProviders(
+      [catalogProvider({ id: 'wordless', models: [classifier({ id: 'gpt-6-luna', api: 'openai-decisions' })] })],
+      [
+        provider([stored({ id: 'gpt-6-luna', api: 'openai-decisions' })], {
+          id: 'wordless',
+          hasKey: true,
+          keyScopes: { llm: true, decision: false },
+        }),
+      ],
+      () => 'Wordless',
+    );
+    expect(entry?.hasKey).toBe(false);
+  });
 });
 
 describe('toDecisionModelOption', () => {

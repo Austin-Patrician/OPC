@@ -6,6 +6,7 @@ import {
   normalizeCompactionSettings,
   type CompactionSettings,
   type ModelDefaults,
+  type ModelKeyScope,
   type ModelOption,
   type ModelRef,
   type ModelRole,
@@ -108,7 +109,7 @@ export class ModelConfigService {
     this.network = network;
     this.runtime = new ModelRuntime(
       this.repository,
-      (providerId) => this.readKey(providerId),
+      (providerId, scope) => this.readKey(providerId, scope),
       credentials,
       network,
     );
@@ -193,7 +194,16 @@ export class ModelConfigService {
     this.repository.saveProvider(normalizedDraft);
     // The dialog can collect the key up-front, so creating a provider is one step.
     const apiKey = normalizedDraft.apiKey?.trim();
-    if (apiKey) this.repository.saveCredential(normalizedDraft.id, encryptSecret(apiKey));
+    if (apiKey) {
+      const keyScope: ModelKeyScope =
+        normalizedDraft.apiKeyScope ??
+        (normalizedDraft.scope === 'decision'
+          ? 'decision'
+          : normalizedDraft.scope === 'video'
+            ? 'video'
+            : 'llm');
+      this.repository.saveCredential(normalizedDraft.id, encryptSecret(apiKey), keyScope);
+    }
     this.invalidateLiveModels();
     return this.listProviders();
   };
@@ -226,21 +236,28 @@ export class ModelConfigService {
     return this.listProviders();
   };
 
-  setKey = (providerId: string, apiKey: string): ProviderConfig[] => {
+  setKey = (
+    providerId: string,
+    apiKey: string,
+    scope: ModelKeyScope = 'llm',
+  ): ProviderConfig[] => {
     if (!this.repository.getProvider(providerId)) throw new Error('未知 provider');
     if (apiKey.trim().length === 0) {
-      this.repository.clearCredential(providerId);
+      this.repository.clearCredential(providerId, scope);
     } else {
-      this.repository.saveCredential(providerId, encryptSecret(apiKey.trim()));
+      this.repository.saveCredential(providerId, encryptSecret(apiKey.trim()), scope);
     }
     this.invalidateLiveModels();
     return this.listProviders();
   };
 
-  test = async (providerId: string): Promise<ProviderTestResult> => {
+  test = async (
+    providerId: string,
+    scope: ModelKeyScope = 'llm',
+  ): Promise<ProviderTestResult> => {
     const config = this.repository.getProvider(providerId);
     if (!config) return { ok: false, message: '未知 provider' };
-    return this.runtime.testProvider(config);
+    return this.runtime.testProvider(config, scope);
   };
 
   /**
@@ -322,7 +339,7 @@ export class ModelConfigService {
     }
 
     const before = new Set(config.models.map((model) => model.id));
-    const result = await this.runtime.testProvider(config);
+    const result = await this.runtime.testProvider(config, 'llm');
     const listed = result.models ?? [];
 
     if (!result.ok) {
@@ -423,7 +440,7 @@ export class ModelConfigService {
     );
     const discovery = await discoverVideoModels(
       config,
-      this.readKey(config.id),
+      this.readKey(config.id, 'video'),
       this.network,
     );
     if (!discovery.ok) {
@@ -952,8 +969,8 @@ export class ModelConfigService {
     return pending;
   }
 
-  readKey = (providerId: string): string | undefined => {
-    const ciphertext = this.repository.readCredential(providerId);
+  readKey = (providerId: string, scope: ModelKeyScope = 'llm'): string | undefined => {
+    const ciphertext = this.repository.readCredential(providerId, scope);
     if (!ciphertext) return undefined;
     try {
       return decryptSecret(ciphertext);

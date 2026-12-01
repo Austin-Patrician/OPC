@@ -1,10 +1,11 @@
-import type {
-  ModelOption,
-  ProviderConfig,
-  SpeechSynthesizeInput,
-  SpeechSynthesizeResult,
-  SpeechTranscribeInput,
-  SpeechTranscribeResult,
+import {
+  hasProviderKeyForScope,
+  type ModelOption,
+  type ProviderConfig,
+  type SpeechSynthesizeInput,
+  type SpeechSynthesizeResult,
+  type SpeechTranscribeInput,
+  type SpeechTranscribeResult,
 } from "@opc/shared/domain";
 import type { ModelConfigService } from "./modelConfigService";
 import { synthesizeSpeech, transcribeAudio } from "./speech";
@@ -183,7 +184,7 @@ export class SpeechService {
       .listProviders()
       .some(
         (provider) =>
-          provider.hasKey &&
+          hasProviderKeyForScope(provider, "voice") &&
           provider.models.some((model) => isEnabled(model, role)),
       );
   }
@@ -207,8 +208,9 @@ export class SpeechService {
     // Prefer a provider that can actually authenticate: the catalog may list a
     // voice provider before its key has been entered.
     const fallbackProvider =
-      providers.find((provider) => provider.hasKey && owns(provider)) ??
-      providers.find(owns);
+      providers.find(
+        (provider) => hasProviderKeyForScope(provider, "voice") && owns(provider),
+      ) ?? providers.find(owns);
 
     const providerId =
       explicit?.id ?? defaults?.providerId ?? fallbackProvider?.id;
@@ -225,7 +227,7 @@ export class SpeechService {
     }
 
     const provider = providers.find((entry) => entry.id === providerId);
-    if (!provider?.hasKey)
+    if (!provider || !hasProviderKeyForScope(provider, "voice"))
       return { error: `请先在 Voice 页配置 ${providerId} 的凭证` };
 
     const model = provider.models.find((entry) => entry.id === modelId);
@@ -233,7 +235,7 @@ export class SpeechService {
       return { error: `所选语音模型 ${modelId} 未启用（设置 → 模型 → Voice）` };
     }
 
-    const apiKey = this.models.readKey(providerId);
+    const apiKey = this.models.readKey(providerId, "voice");
     if (!apiKey)
       return {
         error: `${providerId} 没有可用的 API Key（OAuth 凭证不支持语音接口）`,

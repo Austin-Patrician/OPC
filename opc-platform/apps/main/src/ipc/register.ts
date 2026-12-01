@@ -27,6 +27,7 @@ import type {
   TelegramChannelSettingsPatch,
   WeComChannelSettingsPatch,
   GitHubChannelSettingsPatch,
+  ModelKeyScope,
   ModelOption,
   ModelRef,
   ProviderDraft,
@@ -730,25 +731,28 @@ export function registerIpc({
   });
   ipcMain.handle(
     IPC.models.setKey,
-    async (_event, providerId: unknown, apiKey: unknown) => {
+    async (_event, providerId: unknown, apiKey: unknown, rawScope: unknown) => {
       if (typeof providerId !== "string" || typeof apiKey !== "string") {
         throw new Error("models:setKey 参数非法");
       }
-      const saved = models.setKey(providerId, apiKey);
+      const keyScope = parseOptionalKeyScope(rawScope, "models:setKey");
+      const saved = models.setKey(providerId, apiKey, keyScope);
       // 钥匙换了但子进程还拿着旧的：不发这一下，判断会一直用旧钥匙直到重启。
       watchdog.onModelChanged?.();
       await work.invalidateAllHarnesses();
       return saved;
     },
   );
-  ipcMain.handle(IPC.models.getKey, (_event, providerId: unknown) => {
+  ipcMain.handle(IPC.models.getKey, (_event, providerId: unknown, rawScope: unknown) => {
     if (typeof providerId !== "string")
       throw new Error("models:getKey 参数非法");
-    return models.readKey(providerId) ?? "";
+    const keyScope = parseOptionalKeyScope(rawScope, "models:getKey");
+    return models.readKey(providerId, keyScope) ?? "";
   });
-  ipcMain.handle(IPC.models.test, (_event, providerId: unknown) => {
+  ipcMain.handle(IPC.models.test, (_event, providerId: unknown, rawScope: unknown) => {
     if (typeof providerId !== "string") throw new Error("models:test 参数非法");
-    return models.test(providerId);
+    const keyScope = parseOptionalKeyScope(rawScope, "models:test");
+    return models.test(providerId, keyScope);
   });
   ipcMain.handle(
     IPC.models.addModel,
@@ -2198,6 +2202,24 @@ function isCompaction(value: unknown): value is CompactionSettings {
   );
 }
 
+function isModelKeyScope(value: unknown): value is ModelKeyScope {
+  return (
+    value === "llm" ||
+    value === "decision" ||
+    value === "image" ||
+    value === "video" ||
+    value === "voice"
+  );
+}
+
+function parseOptionalKeyScope(rawScope: unknown, channel: string): ModelKeyScope | undefined {
+  if (rawScope === undefined) return undefined;
+  if (!isModelKeyScope(rawScope)) {
+    throw new Error(`${channel} scope 参数非法`);
+  }
+  return rawScope;
+}
+
 function isProviderDraft(value: unknown): value is ProviderDraft {
   if (typeof value !== "object" || value === null) return false;
   const candidate = value as Record<string, unknown>;
@@ -2212,7 +2234,8 @@ function isProviderDraft(value: unknown): value is ProviderDraft {
       candidate.scope === "decision" ||
       candidate.scope === "video") &&
     (candidate.icon === undefined || typeof candidate.icon === "string") &&
-    (candidate.apiKey === undefined || typeof candidate.apiKey === "string")
+    (candidate.apiKey === undefined || typeof candidate.apiKey === "string") &&
+    (candidate.apiKeyScope === undefined || isModelKeyScope(candidate.apiKeyScope))
   );
 }
 

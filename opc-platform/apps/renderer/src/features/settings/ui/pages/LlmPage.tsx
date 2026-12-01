@@ -294,7 +294,7 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
     setSavedKey('');
     if (activeProviderId) {
       void window.opc?.models
-        .getKey(activeProviderId)
+        .getKey(activeProviderId, 'llm')
         .then((key) => {
           if (alive) {
             setKeyDraft(key);
@@ -386,7 +386,7 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
     try {
       await ensureProvider(selected);
       if (keyDirty) {
-        await bridge.setKey(selected.id, keyDraft);
+        await bridge.setKey(selected.id, keyDraft, 'llm');
         setSavedKey(keyDraft);
       }
       if (baseUrlDirty || iconDirty) {
@@ -1137,7 +1137,7 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
             .sort()}
           onClose={() => setAddOpen(false)}
           onCreate={(draft: ProviderDraft) => {
-            void models.saveProvider(draft);
+            void models.saveProvider({ ...draft, apiKeyScope: 'llm' });
             setSelectedId(draft.id);
           }}
         />

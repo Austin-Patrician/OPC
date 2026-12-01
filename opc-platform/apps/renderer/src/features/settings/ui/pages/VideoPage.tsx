@@ -98,7 +98,7 @@ export function VideoPage() {
     setSavedKey('');
     if (activeProviderId) {
       void window.opc?.models
-        .getKey(activeProviderId)
+        .getKey(activeProviderId, 'video')
         .then((key) => {
           if (alive) {
             setKeyDraft(key);
@@ -260,7 +260,7 @@ export function VideoPage() {
     try {
       await ensureProvider(entry);
       if (keyDraft !== savedKey) {
-        await bridge.setKey(entry.id, keyDraft);
+        await bridge.setKey(entry.id, keyDraft, 'video');
         setSavedKey(keyDraft);
       }
       if (baseUrlDraft.trim() !== (entry.baseUrl ?? '').trim()) {
@@ -326,7 +326,7 @@ export function VideoPage() {
     try {
       await ensureProvider(selected);
       if (keyDirty) {
-        await bridge.setKey(selected.id, keyDraft);
+        await bridge.setKey(selected.id, keyDraft, 'video');
         setSavedKey(keyDraft);
       }
       if (baseUrlDirty) {
@@ -860,7 +860,7 @@ export function VideoPage() {
           apiKinds={[...VIDEO_PROTOCOLS]}
           onClose={() => setAddOpen(false)}
           onCreate={(draft) => {
-            void models.saveProvider({ ...draft, scope: 'video' });
+            void models.saveProvider({ ...draft, scope: 'video', apiKeyScope: 'video' });
             setPendingProviderId(draft.id);
             setSelectedId(draft.id);
           }}

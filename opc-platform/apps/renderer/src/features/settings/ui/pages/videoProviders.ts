@@ -1,4 +1,10 @@
-import type { CatalogModel, CatalogProvider, ModelOption, ProviderConfig } from '@opc/shared/domain';
+import {
+  hasProviderKeyForScope,
+  type CatalogModel,
+  type CatalogProvider,
+  type ModelOption,
+  type ProviderConfig,
+} from '@opc/shared/domain';
 
 /** Wire protocols a video model can speak. Mirrors `ModelOption.api`. */
 export const VIDEO_PROTOCOLS = [
@@ -176,7 +182,7 @@ export function buildVideoProviders(
           ? config.api
           : defaultApi,
       config,
-      hasKey: config?.hasKey ?? false,
+      hasKey: config ? hasProviderKeyForScope(config, 'video') : false,
       catalogVideos,
       videos: [
         ...catalogVideos.map((model) => {

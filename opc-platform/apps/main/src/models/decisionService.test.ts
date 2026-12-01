@@ -280,5 +280,18 @@ describe('DecisionService resolution', () => {
         classifierResult(),
       ).decisions.isAvailable(),
     ).toBe(false);
+    expect(
+      service(
+        [
+          provider([decisionModel()], {
+            id: 'wordless',
+            hasKey: true,
+            keyScopes: { llm: true, decision: false },
+          }),
+        ],
+        defaults({ decision: { providerId: 'wordless', modelId: 'jev-latest' } }),
+        classifierResult(),
+      ).decisions.isAvailable(),
+    ).toBe(false);
   });
 });

@@ -3,6 +3,7 @@ import {
   DEFAULT_COMPACTION_SETTINGS,
   type CompactionSettings,
   type ModelDefaults,
+  type ModelKeyScope,
   type ModelOption,
   type ModelRef,
   type ModelRole,
@@ -84,8 +85,10 @@ export function useModels() {
   const actions = {
     saveProvider: (draft: ProviderDraft) => run(() => bridge?.saveProvider(draft)),
     removeProvider: (providerId: string) => run(() => bridge?.removeProvider(providerId)),
-    setKey: (providerId: string, apiKey: string) => run(() => bridge?.setKey(providerId, apiKey)),
-    getKey: (providerId: string) => bridge?.getKey(providerId) ?? Promise.resolve(''),
+    setKey: (providerId: string, apiKey: string, scope?: ModelKeyScope) =>
+      run(() => bridge?.setKey(providerId, apiKey, scope)),
+    getKey: (providerId: string, scope?: ModelKeyScope) =>
+      bridge?.getKey(providerId, scope) ?? Promise.resolve(''),
     // Returns the outcome (ok/message/added) instead of void, so the page can report it.
     // The imported list is applied straight from the result: without that the table kept
     // showing the pre-refresh models until the page was remounted.
@@ -158,9 +161,9 @@ export function useModels() {
   };
 
   const test = useCallback(
-    async (providerId: string): Promise<ProviderTestResult> => {
+    async (providerId: string, scope?: ModelKeyScope): Promise<ProviderTestResult> => {
       if (!bridge) return { ok: false, message: '未连接主进程' };
-      const result = await bridge.test(providerId);
+      const result = await bridge.test(providerId, scope);
       await load();
       return result;
     },

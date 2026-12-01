@@ -1,5 +1,6 @@
 import {
   WORDLESS_BASE_URL,
+  hasProviderKeyForScope,
   type ImageModelCapabilities,
   type ProviderConfig,
 } from "@opc/shared/domain";
@@ -139,7 +140,10 @@ export class ImageService {
     // built-ins (OpenRouter + OpenAI + Gemini), the first one in the list may
     // still be keyless.
     const fallbackProvider =
-      providers.find((provider) => provider.hasKey && ownsImage(provider)) ??
+      providers.find(
+        (provider) =>
+          hasProviderKeyForScope(provider, "image") && ownsImage(provider),
+      ) ??
       providers.find(ownsImage);
     const providerId =
       input.modelId && explicit
@@ -171,10 +175,10 @@ export class ImageService {
     ) {
       return { error: `图片模型未启用：${modelId}` };
     }
-    if (!provider?.hasKey)
-      return { error: `请先在 LLM 页配置 ${providerId} 的凭证` };
+    if (!provider || !hasProviderKeyForScope(provider, "image"))
+      return { error: `请先在 Image 页配置 ${providerId} 的凭证` };
 
-    const apiKey = this.models.readKey(providerId);
+    const apiKey = this.models.readKey(providerId, "image");
     // OAuth-backed providers keep tokens in pi's credential store; the HTTP image
     // endpoint needs a plain bearer key, so say so instead of failing obscurely.
     if (!apiKey)

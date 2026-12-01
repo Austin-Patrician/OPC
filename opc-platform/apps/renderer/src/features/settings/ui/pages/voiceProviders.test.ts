@@ -166,6 +166,22 @@ describe('buildVoiceProviders', () => {
 
     expect(providers[0]?.models.map((model) => model.id)).toEqual(['mimo-v2.5-asr']);
   });
+
+  it('checks voice keyScopes independently from LLM hasKey', () => {
+    const providers = buildVoiceProviders(
+      [catalogProvider([voiceModel('mimo-v2.5-asr', 'asr')])],
+      [
+        {
+          ...config([{ id: 'mimo-v2.5-asr', name: 'ASR', capability: 'asr', api: 'xiaomi-audio' }]),
+          hasKey: true,
+          keyScopes: { llm: true, voice: false },
+        },
+      ],
+      'asr',
+      () => 'Xiaomi MiMo',
+    );
+    expect(providers[0]?.hasKey).toBe(false);
+  });
 });
 
 describe('voice model helpers', () => {

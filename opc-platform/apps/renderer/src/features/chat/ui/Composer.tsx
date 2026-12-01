@@ -4,6 +4,7 @@ import {
   MAX_CHAT_ATTACHMENT_BYTES,
   MAX_CHAT_ATTACHMENTS_PER_MESSAGE,
   MAX_CHAT_ATTACHMENT_TOTAL_BYTES,
+  hasProviderKeyForScope,
   type ChatAttachmentRef,
 } from '@opc/shared/domain';
 import { useTranslation } from 'react-i18next';
@@ -86,7 +87,9 @@ export function Composer({ onSend, history, busy = false, onStop }: ComposerProp
   const asrRef = models.defaults.asr;
   const asrConfigured = Boolean(
     asrRef && models.providers.some((provider) =>
-      provider.id === asrRef.providerId && provider.hasKey && provider.models.some(
+      provider.id === asrRef.providerId &&
+      hasProviderKeyForScope(provider, 'voice') &&
+      provider.models.some(
         (model) => model.id === asrRef.modelId && model.capability === 'asr' && model.voiceEnabled,
       ),
     ),

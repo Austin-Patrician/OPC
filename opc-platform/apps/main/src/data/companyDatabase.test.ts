@@ -143,4 +143,40 @@ describe('retireOrgOwnership', () => {
     expect(sql).not.toContain('REFERENCES employee');
     db.close();
   });
+
+  it('migrates legacy model_provider credentials cleanly into per-capability scoped storage', () => {
+    const file = `/tmp/opc-legacy-creds-${Date.now()}.db`;
+    const seeded = openCompanyDatabase(file);
+    seeded.exec(`
+      INSERT INTO model_provider (id, name, base_url, api, is_custom, scope, models, credential, created_at, updated_at)
+      VALUES
+        ('wordless', 'Wordless', 'https://newapi.20250230.xyz/v1', 'openai-completions', 0, 'llm',
+         '[{"id":"gpt-6-luna","capability":"chat"},{"id":"jev-latest","capability":"classifier"}]',
+         X'AABBCC', 10, 20),
+        ('typesafe', 'TypeSafe', 'https://api.typesafe.dev/v1', 'typesafe-system-one', 0, 'llm',
+         '[{"id":"jev-latest","capability":"classifier"}]',
+         X'DDEEFF', 10, 30),
+        ('custom-dec', 'Dec Relay', 'https://dec.test/v1', 'typesafe-system-one', 1, 'decision',
+         '[{"id":"jev-1","capability":"classifier"}]',
+         X'112233', 10, 40);
+    `);
+    seeded.close();
+
+    const upgraded = openCompanyDatabase(file);
+    const rows = upgraded
+      .prepare('SELECT provider_id, scope FROM model_provider_credential ORDER BY provider_id, scope')
+      .all() as Array<{ provider_id: string; scope: string }>;
+
+    expect(rows).toEqual([
+      { provider_id: 'custom-dec', scope: 'decision' },
+      { provider_id: 'typesafe', scope: 'decision' },
+      { provider_id: 'wordless', scope: 'llm' },
+    ]);
+
+    const legacyLeft = upgraded
+      .prepare('SELECT id FROM model_provider WHERE credential IS NOT NULL')
+      .all();
+    expect(legacyLeft).toHaveLength(0);
+    upgraded.close();
+  });
 });

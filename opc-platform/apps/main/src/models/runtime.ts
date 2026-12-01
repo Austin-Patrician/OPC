@@ -1,4 +1,9 @@
-import type { ModelOption, ProviderConfig, ProviderTestResult } from '@opc/shared/domain';
+import type {
+  ModelKeyScope,
+  ModelOption,
+  ProviderConfig,
+  ProviderTestResult,
+} from '@opc/shared/domain';
 import {
   WORDLESS_BASE_URL,
   WORDLESS_PROVIDER_ID,
@@ -108,7 +113,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
 export class ModelRuntime {
   constructor(
     private readonly repository: ModelConfigRepository,
-    private readonly readKey: (providerId: string) => string | undefined,
+    private readonly readKey: (providerId: string, scope?: ModelKeyScope) => string | undefined,
     private readonly credentials?: FileCredentialStore,
     private readonly network: NetworkClient = defaultNetworkClient,
   ) {}
@@ -144,19 +149,26 @@ export class ModelRuntime {
     modelId: string,
     context: { state: Record<string, unknown>; questions: Record<string, unknown> },
   ): Promise<Awaited<ReturnType<Models['classify']>>> {
+    const decisionApiKey = this.readKey(providerId, 'decision');
+    if (!decisionApiKey) {
+      throw new Error(`请先在 Decision 页配置 ${providerId} 的凭证`);
+    }
     const models = await this.createModels();
     const model = models.getModelOfType('classifier', providerId, modelId);
     if (!model) throw new Error(`决策模型未启用：${providerId}/${modelId}`);
-    return models.classify(model, context as never);
+    return models.classify(model, context as never, { apiKey: decisionApiKey });
   }
 
   /**
    * Connection test. For OpenAI-compatible endpoints we ask `/models` (cheap,
    * read-only) and import the ids; for other APIs we only confirm the key exists.
    */
-  async testProvider(config: ProviderConfig): Promise<ProviderTestResult> {
+  async testProvider(
+    config: ProviderConfig,
+    scope: ModelKeyScope = 'llm',
+  ): Promise<ProviderTestResult> {
     const startedAt = performance.now();
-    const apiKey = this.readKey(config.id);
+    const apiKey = this.readKey(config.id, scope);
     if (!apiKey) {
       return { ok: false, message: '未配置 API Key' };
     }
@@ -225,18 +237,141 @@ export class ModelRuntime {
     config: ProviderConfig,
     helpers: { createProvider: typeof createProvider },
   ) {
-    // Two sources by design: our encrypted SQLite column, and pi's credential file
-    // (written by OAuth/API-key login). Either one satisfies the provider.
-    const apiKey =
-      this.readKey(config.id) ?? (await this.readCredentialKey(config.id));
-    if (!apiKey) {
-      // OAuth-only providers have no key; pi resolves their tokens through the store.
-      const hasOAuth = Boolean((await findBuiltinProvider(config.id))?.auth.oauth);
-      if (!hasOAuth) return undefined;
-    }
+    // Two sources by design: our encrypted SQLite table, and pi's credential file
+    // (written by OAuth/API-key login). LLM chat models read only the `llm` key,
+    // while Decision models require an explicit `decision` key so credentials never leak across pages.
+    const chatApiKey =
+      this.readKey(config.id, 'llm') ?? (await this.readCredentialKey(config.id));
+    const decisionApiKey = this.readKey(config.id, 'decision');
+    // OAuth-only providers have no key; pi resolves their tokens through the store.
+    const builtin = await findBuiltinProvider(config.id);
+    const hasOAuth = Boolean(builtin?.auth.oauth);
+    const canChat = Boolean(chatApiKey || hasOAuth);
+    const canClassify = Boolean(decisionApiKey);
+    if (!canChat && !canClassify) return undefined;
 
-    // Mix all API kinds the provider's models use; pi resolves per model.
-    const kinds = Array.from(new Set(config.models.map((model) => model.api ?? config.api)));
+    const baseUrl = resolveProviderBaseUrl(config.id, config.baseUrl, config.api);
+    // Built-in definitions carry `input`/`reasoning` even for models the user
+    // configured before those flags existed. Use them as a read-time fallback so
+    // vision works without forcing a re-import.
+    const builtinModels = await builtinModelsFor(config.id);
+    // Custom relays (OpenRouter, a company gateway) are not built-in providers,
+    // but their model ids often are; a global index keeps those rows correct.
+    const globalCapabilities = builtinModels.length === 0 ? await globalBuiltinCapabilities() : null;
+    const chatModels = canChat
+      ? config.models
+          // A model switched off on the LLM page is not registered at all, so the
+          // runtime cannot resolve it and the provider's list stays curated.
+          .filter((model) => model.capability === 'chat' && isChatModelEnabled(model))
+          .map((model) => {
+            const modelApi = model.api ?? config.api;
+            const modelBaseUrl = resolveProviderBaseUrl(config.id, config.baseUrl, modelApi);
+            const builtin = findBuiltinLike(builtinModels, model.id);
+            const known = globalCapabilities?.get(normalizeModelId(model.id));
+            const vision = model.vision ?? builtin?.input?.includes('image') ?? known?.vision ?? false;
+            const reasoning = model.reasoning ?? builtin?.reasoning ?? known?.reasoning ?? false;
+            const hasConfiguredPrice =
+              (model.inputUsdPerM ?? 0) > 0 ||
+              (model.outputUsdPerM ?? 0) > 0 ||
+              (model.cacheReadUsdPerM ?? 0) > 0 ||
+              (model.cacheWriteUsdPerM ?? 0) > 0;
+            const fallbackCost = hasPositiveBuiltinCost(builtin?.cost)
+              ? builtin?.cost
+              : hasPositiveBuiltinCost(known?.cost)
+                ? known?.cost
+                : undefined;
+            const resolvedCost = hasConfiguredPrice
+              ? {
+                  input: model.inputUsdPerM ?? 0,
+                  output: model.outputUsdPerM ?? 0,
+                  cacheRead: model.cacheReadUsdPerM ?? model.inputUsdPerM ?? 0,
+                  cacheWrite: model.cacheWriteUsdPerM ?? model.inputUsdPerM ?? 0,
+                  ...(model.tiers && model.tiers.length > 0
+                    ? {
+                        tiers: model.tiers.map((tier) => ({
+                          inputTokensAbove: tier.inputTokensAbove,
+                          input: tier.inputUsdPerM,
+                          output: tier.outputUsdPerM,
+                          cacheRead: tier.cacheReadUsdPerM,
+                          cacheWrite: tier.cacheWriteUsdPerM,
+                        })),
+                      }
+                    : {}),
+                }
+              : fallbackCost
+                ? {
+                    input: fallbackCost.input ?? 0,
+                    output: fallbackCost.output ?? 0,
+                    cacheRead: fallbackCost.cacheRead ?? fallbackCost.input ?? 0,
+                    cacheWrite: fallbackCost.cacheWrite ?? fallbackCost.input ?? 0,
+                    ...(fallbackCost.tiers && fallbackCost.tiers.length > 0
+                      ? { tiers: fallbackCost.tiers }
+                      : {}),
+                  }
+                : {
+                    input: 0,
+                    output: 0,
+                    cacheRead: 0,
+                    cacheWrite: 0,
+                  };
+            return {
+              id: model.id,
+              name: model.name,
+              api: modelApi,
+              provider: config.id,
+              baseUrl: modelBaseUrl,
+              input: (vision ? ['text', 'image'] : ['text']) as ('text' | 'image')[],
+              // pi's ModelCost: USD per 1M tokens, cache rates included, plus optional
+              // context-bucket tiers (`inputTokensAbove`).
+              cost: resolvedCost,
+              reasoning,
+              contextWindow: effectiveContextWindow(model.contextWindow),
+              maxTokens: resolveModelMaxTokens({
+                contextWindow: model.contextWindow,
+                reasoning,
+                builtinMaxTokens: builtin?.maxTokens ?? known?.maxTokens,
+              }),
+            };
+          })
+      : [];
+
+    /**
+     * Decision models are a separate operation, not a chat variant: they take a
+     * structured `state` plus typed questions and return answers with
+     * probabilities. Only the explicit `decisionEnabled` flag registers one, so a
+     * provider's leftover catalog row cannot be called by accident.
+     */
+    const decisionModels = canClassify
+      ? config.models
+          .filter((model) => model.capability === 'classifier' && model.decisionEnabled === true)
+          .map((model) => {
+            const modelApi = model.api ?? config.api;
+            const rate = {
+              input: model.inputUsdPerM ?? 0,
+              output: model.outputUsdPerM ?? 0,
+              cacheRead: model.cacheReadUsdPerM ?? model.inputUsdPerM ?? 0,
+              cacheWrite: model.cacheWriteUsdPerM ?? model.inputUsdPerM ?? 0,
+            };
+            return {
+              type: 'classifier' as const,
+              id: model.id,
+              name: model.name,
+              api: modelApi,
+              provider: config.id,
+              baseUrl: resolveProviderBaseUrl(config.id, config.baseUrl, modelApi),
+              input: (model.vision ? ['text', 'image'] : ['text']) as ('text' | 'image')[],
+              cost: rate,
+              contextWindow: model.contextWindow ?? 64_000,
+            };
+          })
+      : [];
+
+    if (chatModels.length === 0 && decisionModels.length === 0) return undefined;
+
+    // Mix only API kinds used by the active models registered on this provider.
+    const kinds = Array.from(
+      new Set([...chatModels, ...decisionModels].map((model) => model.api ?? config.api)),
+    );
     const api: Record<string, ProviderStreams> = {};
     const classifiers: Record<string, unknown> = {};
     for (const kind of kinds) {
@@ -247,124 +382,6 @@ export class ModelRuntime {
     }
     if (Object.keys(api).length === 0 && Object.keys(classifiers).length === 0) return undefined;
 
-    const baseUrl = resolveProviderBaseUrl(config.id, config.baseUrl, config.api);
-    // Built-in definitions carry `input`/`reasoning` even for models the user
-    // configured before those flags existed. Use them as a read-time fallback so
-    // vision works without forcing a re-import.
-    const builtinModels = await builtinModelsFor(config.id);
-    // Custom relays (OpenRouter, a company gateway) are not built-in providers,
-    // but their model ids often are; a global index keeps those rows correct.
-    const globalCapabilities = builtinModels.length === 0 ? await globalBuiltinCapabilities() : null;
-    const chatModels = config.models
-      // A model switched off on the LLM page is not registered at all, so the
-      // runtime cannot resolve it and the provider's list stays curated.
-      .filter((model) => model.capability === 'chat' && isChatModelEnabled(model))
-      .map((model) => {
-        const modelApi = model.api ?? config.api;
-        const modelBaseUrl = resolveProviderBaseUrl(config.id, config.baseUrl, modelApi);
-        const builtin = findBuiltinLike(builtinModels, model.id);
-        const known = globalCapabilities?.get(normalizeModelId(model.id));
-        const vision = model.vision ?? builtin?.input?.includes('image') ?? known?.vision ?? false;
-        const reasoning = model.reasoning ?? builtin?.reasoning ?? known?.reasoning ?? false;
-        const hasConfiguredPrice =
-          (model.inputUsdPerM ?? 0) > 0 ||
-          (model.outputUsdPerM ?? 0) > 0 ||
-          (model.cacheReadUsdPerM ?? 0) > 0 ||
-          (model.cacheWriteUsdPerM ?? 0) > 0;
-        const fallbackCost = hasPositiveBuiltinCost(builtin?.cost)
-          ? builtin?.cost
-          : hasPositiveBuiltinCost(known?.cost)
-            ? known?.cost
-            : undefined;
-        const resolvedCost = hasConfiguredPrice
-          ? {
-              input: model.inputUsdPerM ?? 0,
-              output: model.outputUsdPerM ?? 0,
-              cacheRead: model.cacheReadUsdPerM ?? model.inputUsdPerM ?? 0,
-              cacheWrite: model.cacheWriteUsdPerM ?? model.inputUsdPerM ?? 0,
-              ...(model.tiers && model.tiers.length > 0
-                ? {
-                    tiers: model.tiers.map((tier) => ({
-                      inputTokensAbove: tier.inputTokensAbove,
-                      input: tier.inputUsdPerM,
-                      output: tier.outputUsdPerM,
-                      cacheRead: tier.cacheReadUsdPerM,
-                      cacheWrite: tier.cacheWriteUsdPerM,
-                    })),
-                  }
-                : {}),
-            }
-          : fallbackCost
-            ? {
-                input: fallbackCost.input ?? 0,
-                output: fallbackCost.output ?? 0,
-                cacheRead: fallbackCost.cacheRead ?? fallbackCost.input ?? 0,
-                cacheWrite: fallbackCost.cacheWrite ?? fallbackCost.input ?? 0,
-                ...(fallbackCost.tiers && fallbackCost.tiers.length > 0
-                  ? { tiers: fallbackCost.tiers }
-                  : {}),
-              }
-            : {
-                input: 0,
-                output: 0,
-                cacheRead: 0,
-                cacheWrite: 0,
-              };
-        return {
-          id: model.id,
-          name: model.name,
-          api: modelApi,
-          provider: config.id,
-          baseUrl: modelBaseUrl,
-          input: (vision ? ['text', 'image'] : ['text']) as ('text' | 'image')[],
-          // pi's ModelCost: USD per 1M tokens, cache rates included, plus optional
-          // context-bucket tiers (`inputTokensAbove`).
-          cost: resolvedCost,
-          reasoning,
-          contextWindow: effectiveContextWindow(model.contextWindow),
-          maxTokens: resolveModelMaxTokens({
-            contextWindow: model.contextWindow,
-            reasoning,
-            builtinMaxTokens: builtin?.maxTokens ?? known?.maxTokens,
-          }),
-        };
-      });
-
-    /**
-     * Decision models are a separate operation, not a chat variant: they take a
-     * structured `state` plus typed questions and return answers with
-     * probabilities. Only the explicit `decisionEnabled` flag registers one, so a
-     * provider's leftover catalog row cannot be called by accident.
-     */
-    const decisionModels = config.models
-      .filter((model) => model.capability === 'classifier' && model.decisionEnabled === true)
-      .map((model) => {
-        const modelApi = model.api ?? config.api;
-        const rate = {
-          input: model.inputUsdPerM ?? 0,
-          output: model.outputUsdPerM ?? 0,
-          cacheRead: model.cacheReadUsdPerM ?? model.inputUsdPerM ?? 0,
-          cacheWrite: model.cacheWriteUsdPerM ?? model.inputUsdPerM ?? 0,
-        };
-        return {
-          type: 'classifier' as const,
-          id: model.id,
-          name: model.name,
-          api: modelApi,
-          provider: config.id,
-          baseUrl: resolveProviderBaseUrl(config.id, config.baseUrl, modelApi),
-          input: (model.vision ? ['text', 'image'] : ['text']) as ('text' | 'image')[],
-          cost: rate,
-          contextWindow: model.contextWindow ?? 64_000,
-        };
-      });
-
-    if (chatModels.length === 0 && decisionModels.length === 0) return undefined;
-
-    // Built-in providers bring their own OAuth implementation; attaching it is what
-    // makes `models.login(id, 'oauth')` work for Claude/Copilot/etc.
-    const builtin = await findBuiltinProvider(config.id);
-
     return helpers.createProvider({
       id: config.id,
       name: config.name,
@@ -372,8 +389,13 @@ export class ModelRuntime {
       auth: {
         apiKey: {
           name: `${config.name} API key`,
-          resolve: async () =>
-            apiKey ? { auth: { apiKey }, source: 'app-settings' } : undefined,
+          resolve: async ({ credential }) => {
+            const resolvedKey =
+              (credential?.type === 'api_key' ? credential.key : undefined) ?? chatApiKey;
+            return resolvedKey
+              ? { auth: { apiKey: resolvedKey }, source: 'app-settings' }
+              : undefined;
+          },
         },
         ...(builtin?.auth.oauth ? { oauth: builtin.auth.oauth } : {}),
       },

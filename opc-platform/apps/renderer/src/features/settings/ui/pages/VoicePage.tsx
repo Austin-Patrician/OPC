@@ -116,7 +116,7 @@ export function VoicePage() {
     setSavedKey('');
     if (activeProviderId) {
       void window.opc?.models
-        .getKey(activeProviderId)
+        .getKey(activeProviderId, 'voice')
         .then((key) => {
           if (alive) {
             setKeyDraft(key);
@@ -278,7 +278,7 @@ export function VoicePage() {
     try {
       await ensureProvider(selected);
       if (keyDirty) {
-        await bridge.setKey(selected.id, keyDraft);
+        await bridge.setKey(selected.id, keyDraft, 'voice');
         setSavedKey(keyDraft);
       }
       if (baseUrlDirty) {
@@ -766,7 +766,7 @@ export function VoicePage() {
           apiKinds={['openai-completions', 'anthropic-messages']}
           onClose={() => setAddOpen(false)}
           onCreate={(draft) => {
-            void models.saveProvider(draft);
+            void models.saveProvider({ ...draft, apiKeyScope: 'voice' });
             // No voice model yet, so the list would skip it; pin it until one exists.
             setPendingProviderId(draft.id);
             setSelectedId(draft.id);
