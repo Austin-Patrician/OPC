@@ -1099,6 +1099,8 @@ export interface DecisionClassifyInput {
   /** Free text sent as the request's `state`, wrapped as `{ text }`. */
   state: string;
   questions: Record<string, DecisionQuestion>;
+  /** Explicit provider; disambiguates when multiple providers enable the same `modelId`. */
+  providerId?: string;
   /** Explicit model; omitted means the configured default decision model. */
   modelId?: string;
 }

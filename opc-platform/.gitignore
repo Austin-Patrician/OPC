@@ -23,6 +23,7 @@ release/
 archive/
 artifacts/
 logs/
+promo-video/
 
 # OCR assets are downloaded by scripts/fetch-ocr-assets.mjs (~45 MB).
 /resources/ocr/models/

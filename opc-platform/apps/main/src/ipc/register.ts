@@ -985,6 +985,9 @@ export function registerIpc({
     ) {
       throw new Error("decisions:classify 需要 questions");
     }
+    if (raw.providerId !== undefined && typeof raw.providerId !== "string") {
+      throw new Error("decisions:classify providerId 非法");
+    }
     if (raw.modelId !== undefined && typeof raw.modelId !== "string") {
       throw new Error("decisions:classify modelId 非法");
     }
@@ -992,6 +995,7 @@ export function registerIpc({
     return decisions.classify({
       state: raw.state,
       questions: raw.questions as DecisionClassifyInput["questions"],
+      providerId: raw.providerId as string | undefined,
       modelId: raw.modelId as string | undefined,
     });
   });

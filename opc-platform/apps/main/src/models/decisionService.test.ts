@@ -195,6 +195,44 @@ describe('DecisionService resolution', () => {
     expect(classify).toHaveBeenCalledWith('openrouter', 'jev-1.14', expect.anything());
   });
 
+  it('disambiguates identical modelIds across providers when providerId is specified', async () => {
+    const { decisions, classify } = service(
+      [
+        provider([decisionModel({ id: 'jev-latest' })], { id: 'wordless', name: 'Wordless' }),
+        provider([decisionModel({ id: 'jev-latest' })], { id: 'typesafe', name: 'TypeSafe' }),
+      ],
+      defaults({ decision: { providerId: 'wordless', modelId: 'jev-latest' } }),
+      classifierResult(),
+    );
+
+    await decisions.classify({ ...input, providerId: 'typesafe', modelId: 'jev-latest' });
+
+    expect(classify).toHaveBeenCalledWith('typesafe', 'jev-latest', expect.anything());
+  });
+
+  it('does not fall back to another provider when an explicit providerId has no key or model is disabled', async () => {
+    const { decisions, classify } = service(
+      [
+        provider([decisionModel({ id: 'jev-latest' })], { id: 'wordless', hasKey: true }),
+        provider([decisionModel({ id: 'jev-latest', decisionEnabled: false })], {
+          id: 'typesafe',
+          hasKey: true,
+        }),
+      ],
+      defaults({ decision: { providerId: 'wordless', modelId: 'jev-latest' } }),
+      classifierResult(),
+    );
+
+    const disabled = await decisions.classify({
+      ...input,
+      providerId: 'typesafe',
+      modelId: 'jev-latest',
+    });
+    expect(disabled.ok).toBe(false);
+    expect(disabled.error).toContain('typesafe/jev-latest');
+    expect(classify).not.toHaveBeenCalled();
+  });
+
   it('falls back to any enabled model that has a key', async () => {
     const { decisions, classify } = service(
       [

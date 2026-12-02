@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { KeyRound, Link2, Loader2, Play, Plus, Search, Trash2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { WORDLESS_PROVIDER_ID, type DecisionAnswer, type DecisionQuestion } from '@opc/shared/domain';
+import {
+  WORDLESS_PROVIDER_ID,
+  type DecisionAnswer,
+  type DecisionQuestion,
+  type ModelRef,
+} from '@opc/shared/domain';
 import { useModels } from '@/features/models/model/useModels';
 import { useCatalog } from '@/features/models/model/useCatalog';
 import { useModelToggle } from '@/features/settings/model/useModelToggle';
@@ -80,6 +85,7 @@ export function DecisionPage() {
   const rowToggles = useModelToggle();
 
   // Decision console: kept local so a failed run does not touch stored config.
+  const [tryModelRef, setTryModelRef] = useState<ModelRef | null>(null);
   const [tryState, setTryState] = useState('');
   const [kind, setKind] = useState<QuestionKind>('bool');
   const [instructions, setInstructions] = useState('');
@@ -88,6 +94,7 @@ export function DecisionPage() {
   const [trying, setTrying] = useState(false);
   const [tryError, setTryError] = useState<string | null>(null);
   const [tryResult, setTryResult] = useState<{
+    providerId?: string;
     model?: string;
     answers: Record<string, DecisionAnswer>;
     usage?: { inputTokens: number; outputTokens: number };
@@ -120,6 +127,44 @@ export function DecisionPage() {
         .filter((entry) => entry.models.length > 0),
     [providers],
   );
+
+  const selectableModelGroups = useMemo(
+    () =>
+      selectableProviders.map((entry) => ({
+        providerId: entry.id,
+        providerName: entry.name,
+        models: entry.models.map((model) => ({
+          modelId: model.id,
+          modelName: model.name,
+          thinkingLevels: [],
+        })),
+      })),
+    [selectableProviders],
+  );
+
+  const isSelectableModel = (ref: ModelRef | null | undefined): ref is ModelRef =>
+    Boolean(
+      ref &&
+        selectableProviders.some(
+          (entry) =>
+            entry.id === ref.providerId &&
+            entry.models.some((model) => model.id === ref.modelId),
+        ),
+    );
+
+  const firstSelectableRef = useMemo<ModelRef | null>(() => {
+    const firstProvider = selectableProviders[0];
+    const firstModel = firstProvider?.models[0];
+    return firstProvider && firstModel
+      ? { providerId: firstProvider.id, modelId: firstModel.id }
+      : null;
+  }, [selectableProviders]);
+
+  const effectiveTryRef: ModelRef | null = isSelectableModel(tryModelRef)
+    ? tryModelRef
+    : isSelectableModel(defaultRef)
+      ? defaultRef
+      : firstSelectableRef;
 
   const needle = query.trim().toLowerCase();
   const visibleProviders = providers.filter(
@@ -398,6 +443,10 @@ export function DecisionPage() {
   };
 
   const runDecision = async () => {
+    if (!effectiveTryRef) {
+      setTryError(t('settings.decision.needModel'));
+      return;
+    }
     if (!tryState.trim()) {
       setTryError(t('settings.decision.needState'));
       return;
@@ -420,14 +469,16 @@ export function DecisionPage() {
       const result = await bridge.classify({
         state: tryState,
         questions: { answer: question },
-        modelId: defaultRef?.modelId,
+        providerId: effectiveTryRef.providerId,
+        modelId: effectiveTryRef.modelId,
       });
       if (!result.ok) {
         setTryError(result.error ?? t('settings.decision.runFailed'));
         return;
       }
       setTryResult({
-        model: result.model,
+        providerId: effectiveTryRef.providerId,
+        model: result.model ?? effectiveTryRef.modelId,
         answers: result.answers ?? {},
         usage: result.usage,
         question,
@@ -467,15 +518,7 @@ export function DecisionPage() {
           <ModelPicker
             ariaLabel={t('settings.decision.defaultTitle')}
             title={t('settings.decision.defaultTitle')}
-            groups={selectableProviders.map((entry) => ({
-              providerId: entry.id,
-              providerName: entry.name,
-              models: entry.models.map((model) => ({
-                modelId: model.id,
-                modelName: model.name,
-                thinkingLevels: [],
-              })),
-            }))}
+            groups={selectableModelGroups}
             value={defaultRef}
             allowThinking={false}
             clearLabel={t('settings.decision.noDefault')}
@@ -849,6 +892,42 @@ export function DecisionPage() {
       <div className="mt-4">
         <Section title={t('settings.decision.tryTitle')} description={t('settings.decision.tryDesc')}>
           <div className="space-y-3 px-4 py-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-surface-muted/50 px-3 py-2.5">
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-ink-secondary">
+                  {t('settings.decision.tryModel')}
+                </div>
+                <div className="mt-0.5 text-2xs text-ink-tertiary">
+                  {effectiveTryRef ? (
+                    <span className="font-mono select-text">
+                      {effectiveTryRef.providerId}/{effectiveTryRef.modelId}
+                    </span>
+                  ) : (
+                    t('settings.decision.noneEnabled')
+                  )}
+                </div>
+              </div>
+              <div className="w-[22rem] max-w-full shrink-0">
+                <ModelPicker
+                  ariaLabel={t('settings.decision.tryModel')}
+                  title={t('settings.decision.tryModel')}
+                  testId="decision-try-model-picker"
+                  groups={selectableModelGroups}
+                  value={effectiveTryRef}
+                  allowThinking={false}
+                  emptyLabel={t('settings.decision.noneEnabled')}
+                  disabled={selectableProviders.length === 0}
+                  onSelect={(selection) => {
+                    setTryModelRef({
+                      providerId: selection.providerId,
+                      modelId: selection.modelId,
+                    });
+                    setTryError(null);
+                  }}
+                />
+              </div>
+            </div>
+
             <label className="block">
               <span className="mb-1 block text-sm font-medium text-ink-secondary">
                 {t('settings.decision.state')}
@@ -927,7 +1006,7 @@ export function DecisionPage() {
               <button
                 type="button"
                 data-testid="run-decision"
-                disabled={trying}
+                disabled={trying || !effectiveTryRef}
                 onClick={() => void runDecision()}
                 className={buttonClass.primary}
               >
@@ -944,7 +1023,11 @@ export function DecisionPage() {
             {tryResult ? (
               <div data-testid="decision-result" className="rounded-lg border border-line bg-surface-muted px-3 py-2.5">
                 <div className="mb-2 flex flex-wrap items-center gap-x-3 text-2xs text-ink-tertiary">
-                  <span className="font-mono">{tryResult.model ?? '—'}</span>
+                  <span className="font-mono">
+                    {tryResult.providerId && tryResult.model
+                      ? `${tryResult.providerId}/${tryResult.model}`
+                      : (tryResult.model ?? '—')}
+                  </span>
                   {tryResult.usage ? (
                     <span>
                       {t('settings.decision.usage', {

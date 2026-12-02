@@ -32,7 +32,7 @@ export class DecisionService {
   classify = async (
     input: DecisionClassifyInput,
   ): Promise<DecisionClassifyResult> => {
-    const resolved = this.resolveTarget(input.modelId);
+    const resolved = this.resolveTarget(input.modelId, input.providerId);
     if ("error" in resolved) return { ok: false, error: resolved.error };
 
     const state = input.state.trim();
@@ -133,9 +133,32 @@ export class DecisionService {
 
   private resolveTarget(
     requestedModelId?: string,
+    requestedProviderId?: string,
   ): { providerId: string; modelId: string } | { error: string } {
     const providers = this.models.listProviders();
     const defaults = this.models.getDefaults().decision;
+
+    if (requestedProviderId) {
+      const provider = providers.find((entry) => entry.id === requestedProviderId);
+      if (!provider || !hasProviderKeyForScope(provider, "decision")) {
+        return { error: `请先在 Decision 页配置 ${requestedProviderId} 的凭证` };
+      }
+      const modelId =
+        requestedModelId ??
+        provider.models.find(isEnabled)?.id;
+      if (!modelId) {
+        return {
+          error: `请先在 Decision 页启用 ${requestedProviderId} 下的决策模型`,
+        };
+      }
+      const model = provider.models.find((entry) => entry.id === modelId);
+      if (!model || !isEnabled(model)) {
+        return {
+          error: `所选决策模型 ${requestedProviderId}/${modelId} 未启用（设置 → 模型 → Decision）`,
+        };
+      }
+      return { providerId: requestedProviderId, modelId };
+    }
 
     const explicit = requestedModelId
       ? providers.find((provider) =>
