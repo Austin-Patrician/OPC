@@ -26,6 +26,7 @@ When the user asks what skills are available, wants recommendations from curated
 
 1. Call `list_installable_skills`:
    - Omit `source` (or pass `source: "curated"`) to browse Buddy's default curated catalogs (`openai/skills` and `anthropics/skills`).
+   - Pass `source: "netease"` when the user asks for NetEase Cloud Music (`网易云音乐`) official skills (`NetEase/skills`). Note upfront that those skills require Node.js 18+, `@music163/ncm-cli`, and a personal API Key (`appId` + `privateKey`) from NetEase Cloud Music Open Platform.
    - Or pass a specific repository/URL in `source` (e.g. `anthropics/skills`, `https://github.com/owner/repo`, `https://skills.sh/owner/repo`) and an optional `query` keyword.
 2. Summarize the discovered skills clearly (name, description, and whether already installed in Buddy) and ask which one(s) the user wants installed if they did not specify.
 

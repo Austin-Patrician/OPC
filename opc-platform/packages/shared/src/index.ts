@@ -1,8 +1,20 @@
 export type * from './domain';
 export type * from './ipc';
+export type * from './mcpCatalog';
 export type * from './ocr';
 export type * from './shortcuts';
 export { ASSISTANT_SEARCH_PROVIDERS, IPC, isAssistantSearchProvider } from './ipc';
+export {
+  MCP_CONNECTOR_CATALOG,
+  MCP_CONNECTOR_CATEGORIES,
+  findMcpConnectorById,
+  findMcpConnectorByServerName,
+  findMcpConnectorByUrl,
+  getPresetTarget,
+  getPresetTransport,
+  isCommunityPreset,
+  matchesConnectorApprovalGuard,
+} from './mcpCatalog';
 export { MODEL_KEY_SCOPES, hasProviderKeyForScope, isChatModelEnabled } from './domain';
 export {
   DEFAULT_GLOBAL_SUMMON_ACCELERATOR,

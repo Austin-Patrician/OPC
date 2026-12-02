@@ -23,7 +23,16 @@ const MAX_FILES = 200;
 const MAX_DEPTH = 4;
 
 export type SkillScope = 'bundled' | 'managed' | 'custom' | 'global' | 'project';
-export type SkillCategory = 'office' | 'creative';
+export type SkillCategory = 'office' | 'work' | 'lifestyle' | 'creative';
+
+const SKILL_CATEGORIES: readonly SkillCategory[] = ['office', 'work', 'lifestyle', 'creative'];
+
+function parseSkillCategory(raw: string | undefined, scope: SkillScope): SkillCategory {
+  if (raw && (SKILL_CATEGORIES as readonly string[]).includes(raw)) {
+    return raw as SkillCategory;
+  }
+  return scope === 'managed' ? 'office' : 'creative';
+}
 
 export interface ScannedSkill {
   /** Absolute path of the SKILL.md, POSIX-normalized: stable across scans. */
@@ -148,12 +157,7 @@ function describe(
   const title = frontmatter.title?.trim() || undefined;
   const summary = frontmatter.summary?.trim() || undefined;
   const rawCategory = frontmatter.category?.trim();
-  const category: SkillCategory =
-    rawCategory === 'office' || rawCategory === 'creative'
-      ? rawCategory
-      : scope === 'managed'
-        ? 'office'
-        : 'creative';
+  const category = parseSkillCategory(rawCategory, scope);
   const description = (frontmatter.description ?? firstParagraph(body)).trim();
 
   return {

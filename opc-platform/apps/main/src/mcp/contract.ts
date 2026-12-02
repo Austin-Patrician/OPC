@@ -1,20 +1,36 @@
-import type { ToolAnnotations } from '@earendil-works/pi-mcp';
+import type { Tool, ToolAnnotations } from '@earendil-works/pi-mcp';
+import {
+  findMcpConnectorById,
+  findMcpConnectorByUrl,
+  matchesConnectorApprovalGuard,
+} from '@opc/shared/mcpCatalog';
 
 /**
  * MCP 的服务器配置与命名规则。
  *
- * 形状照抄 pi 的 `mcp.json`（那是这套生态里公认的写法），所以**已有的配置能直接拿来用**：
- * 用过 pi / Cursor / Claude Code 的人不用重填一遍。我们只多三个字段（`enabled` /
- * `exposure` / `timeoutSeconds`），它们决定工具怎么到模型面前。
+ * 形状兼容 pi / Cursor / Claude Code 的 `mcp.json`（含标准 `oauth` / `headers` / `env` 段），
+ * 并在此基础上扩展 `enabled` / `exposure` / `timeoutSeconds` / `connectorId` / `authMode`。
  */
 
 export type McpExposure = 'deferred' | 'direct' | 'hidden';
+export type McpAuthMode = 'oauth' | 'secret' | 'none';
+
+export interface McpOAuthConfig {
+  clientId?: string;
+  clientSecret?: string;
+  callbackPort?: number;
+  callbackUrl?: string;
+  scope?: string;
+  clientName?: string;
+  clientRegistration?: 'auto' | 'dcr' | 'cimd';
+  authServerMetadataUrl?: string;
+}
 
 interface Common {
   /** 服务器名。工具名是 `mcp__<server>__<tool>`，所以它只能用字母、数字、`_`、`-`。 */
   name: string;
   enabled?: boolean;
-  /** 跳过 destructive/open-world 工具的逐次审批。默认 false，保持安全。 */
+  /** 跳过高影响工具的逐次审批。默认 false，保持安全。 */
   autoApprove?: boolean;
   /**
    * 工具怎么到模型面前：
@@ -26,6 +42,8 @@ interface Common {
   timeoutSeconds?: number;
   /** 一句话说明它提供什么。`tool_search` 和提示词都用它。 */
   description?: string;
+  /** 关联官方连接器目录 ID（便于图标、文档与交易安全护栏匹配）。 */
+  connectorId?: string;
 }
 
 export interface McpStdioServer extends Common {
@@ -38,6 +56,8 @@ export interface McpStdioServer extends Common {
 export interface McpHttpServer extends Common {
   url: string;
   headers?: Record<string, string>;
+  oauth?: McpOAuthConfig;
+  authMode?: McpAuthMode;
 }
 
 export type McpServerConfig = McpStdioServer | McpHttpServer;
@@ -45,12 +65,104 @@ export type McpServerConfig = McpStdioServer | McpHttpServer;
 export const isStdioServer = (server: McpServerConfig): server is McpStdioServer =>
   typeof (server as McpStdioServer).command === 'string';
 
+export const isHttpServer = (server: McpServerConfig): server is McpHttpServer =>
+  typeof (server as McpHttpServer).url === 'string';
+
 export const isEnabled = (server: McpServerConfig): boolean => server.enabled !== false;
 
 export const exposureOf = (server: McpServerConfig): McpExposure => server.exposure ?? 'deferred';
 
 /** 工具名前缀。命名法照抄 pi：`mcp__<server>__<tool>`。 */
 export const MCP_PREFIX = 'mcp__';
+
+/** 占位符格式：`${SECRET_KEY}`，仅允许大写/小写字母、数字和下划线。 */
+export const MCP_SECRET_PLACEHOLDER_RE = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+
+const SENSITIVE_QUERY_KEYS = new Set([
+  'key',
+  'ak',
+  'token',
+  'api_key',
+  'apikey',
+  'access_token',
+  'secret',
+  'auth',
+  'authorization',
+]);
+
+/** 提取配置中引用的全部 `${SECRET_KEY}` 名称（去重）。 */
+export function extractSecretPlaceholders(config: McpServerConfig): string[] {
+  const keys = new Set<string>();
+  const collect = (value: string | undefined) => {
+    if (!value) return;
+    for (const match of value.matchAll(MCP_SECRET_PLACEHOLDER_RE)) {
+      if (match[1]) keys.add(match[1]);
+    }
+  };
+  if (isHttpServer(config)) {
+    collect(config.url);
+    for (const value of Object.values(config.headers ?? {})) collect(value);
+    collect(config.oauth?.clientSecret);
+  } else {
+    for (const value of Object.values(config.env ?? {})) collect(value);
+  }
+  return [...keys];
+}
+
+/**
+ * 推导 HTTP 服务器的实际认证模式：
+ * 1. 显式 `authMode` 优先；
+ * 2. 匹配官方目录预设时沿用其认证类型；
+ * 3. 含 `Authorization` / `X-API-Key` 请求头、`${SECRET}` 占位符或敏感查询参数时视为 `secret`；
+ * 4. 其余 HTTP 服务器默认走标准 MCP OAuth（若服务端免鉴权，首次握手不会返回 401，也能直接连）。
+ */
+export function resolveHttpAuthMode(config: McpHttpServer): McpAuthMode {
+  if (config.authMode) return config.authMode;
+  const preset = findMcpConnectorById(config.connectorId) ?? findMcpConnectorByUrl(config.url);
+  if (preset) return preset.auth.kind;
+  const headerKeys = Object.keys(config.headers ?? {}).map((key) => key.toLowerCase());
+  if (
+    headerKeys.includes('authorization') ||
+    headerKeys.includes('x-api-key') ||
+    headerKeys.includes('api-key')
+  ) {
+    return 'secret';
+  }
+  if (extractSecretPlaceholders(config).length > 0) return 'secret';
+  try {
+    const parsed = new URL(config.url);
+    for (const [param] of parsed.searchParams) {
+      if (SENSITIVE_QUERY_KEYS.has(param.toLowerCase())) return 'secret';
+    }
+  } catch {
+    // Keep default oauth when URL cannot be parsed
+  }
+  return 'oauth';
+}
+
+/** 面向界面的脱敏目标地址：遮罩查询参数中的密钥值与占位符，不暴露任何明文凭据。 */
+export function redactServerTarget(config: McpServerConfig): string {
+  if (isStdioServer(config)) {
+    return [config.command, ...(config.args ?? [])].join(' ');
+  }
+  const url = config.url;
+  try {
+    const normalized = url.replace(MCP_SECRET_PLACEHOLDER_RE, '__SECRET__');
+    const parsed = new URL(normalized);
+    let mutated = false;
+    for (const key of [...parsed.searchParams.keys()]) {
+      const value = parsed.searchParams.get(key) ?? '';
+      if (SENSITIVE_QUERY_KEYS.has(key.toLowerCase()) || value.includes('__SECRET__')) {
+        parsed.searchParams.set(key, '***');
+        mutated = true;
+      }
+    }
+    if (mutated) return parsed.toString().replace(/%2A%2A%2A/g, '***');
+    return url.replace(MCP_SECRET_PLACEHOLDER_RE, '***');
+  } catch {
+    return url.replace(MCP_SECRET_PLACEHOLDER_RE, '***');
+  }
+}
 
 /**
  * 一个 MCP 工具在我们这里的名字。
@@ -127,13 +239,34 @@ export function truncateMiddle(
 }
 
 /**
- * 这个工具要不要先问一句。
- *
- * MCP 服务器会声明 `destructiveHint` / `openWorldHint`——**这是服务器自己说的话**，
- * 不是我们猜的。真正的许可票在 `mcp/approval.ts`（M3），这里只把判断单独拿出来，
- * 好让"为什么拦它"能被测。
+ * 这个工具要不要先问一句（只看服务端自带注解）。
+ * 遵循 MCP ToolAnnotations 规范：明确标记 `readOnlyHint: true` 且非破坏性的查询工具不需要弹窗打断。
  */
 export function needsApproval(annotations: ToolAnnotations | undefined): boolean {
   if (!annotations) return false;
+  if (annotations.readOnlyHint === true && annotations.destructiveHint !== true) return false;
   return annotations.destructiveHint === true || annotations.openWorldHint === true;
+}
+
+/**
+ * 综合风险判定：服务端声明注解 OR 官方交易型连接器的兜底审批护栏。
+ */
+export function toolRiskFlags(
+  tool: Pick<Tool, 'name' | 'annotations'>,
+  connectorIdOrName?: string,
+): ('destructive' | 'openWorld' | 'guard')[] {
+  const risk: ('destructive' | 'openWorld' | 'guard')[] = [];
+  if (tool.annotations?.destructiveHint === true) risk.push('destructive');
+  if (tool.annotations?.openWorldHint === true) risk.push('openWorld');
+  if (risk.length === 0 && matchesConnectorApprovalGuard(connectorIdOrName, tool.name)) {
+    risk.push('guard');
+  }
+  return risk;
+}
+
+export function needsToolApproval(
+  tool: Pick<Tool, 'name' | 'annotations'>,
+  connectorIdOrName?: string,
+): boolean {
+  return toolRiskFlags(tool, connectorIdOrName).length > 0;
 }

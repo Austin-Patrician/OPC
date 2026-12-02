@@ -89,15 +89,61 @@ export interface Deliverable {
 
 export type MessageKind = 'text' | 'deliverable' | 'system' | 'task';
 
+export interface McpApprovalArgItem {
+  key: string;
+  value: string;
+}
+
+export interface McpApprovalMetadata {
+  /** Configured server name in `mcp.json` (e.g. `luckin`, `notion`, `github`). */
+  serverName: string;
+  /** Matched built-in connector id when available (e.g. `luckin`, `mcdonalds`, `notion`). */
+  connectorId?: string;
+  /** Human-readable service name (e.g. `瑞幸咖啡`, `Notion`, or custom server name). */
+  serviceTitle: string;
+  /** Raw MCP tool name without `mcp__<server>__` prefix. */
+  toolName: string;
+  /** Optional MCP server-provided human title for the tool. */
+  toolTitle?: string;
+  /** Concise description of what this tool does. */
+  toolDescription?: string;
+  /** Risk classification flags driving the approval gate. */
+  risk: ('destructive' | 'openWorld' | 'guard')[];
+  /** Sanitized key-value summary of arguments about to be sent. */
+  args?: McpApprovalArgItem[];
+  /** Compact redacted JSON arguments for collapsible technical inspection. */
+  rawArgsJson?: string;
+  /** Clean task title without internal task UUID. */
+  taskTitle?: string;
+}
+
+export interface QrCodeChatBlock {
+  type: 'qrcode';
+  /** Exact raw payload encoded into the QR code (e.g. `weixin://wxpay/...` or `https://...`). */
+  url: string;
+  /** Optional browser-openable fallback URL (e.g. official H5 payment page). */
+  openUrl?: string;
+  /** Optional display title (e.g. `瑞幸咖啡 · 待支付订单`). */
+  title?: string;
+  /** Optional formatted amount (e.g. `¥16.60`). */
+  amount?: string;
+  /** Optional order number or trade reference. */
+  orderNo?: string;
+  /** Optional scan hint or expiry notice. */
+  note?: string;
+}
+
 /** Ordered, renderer-safe content in an assistant reply. */
 export type ChatContentBlock =
   | { type: 'markdown'; text: string }
+  | QrCodeChatBlock
   | {
       type: 'approval';
       reportId: string;
       threadId: string;
       taskId: string;
       tool: string;
+      mcp?: McpApprovalMetadata;
       browser?: {
         action: string;
         kind?: 'login' | 'captcha' | 'registration' | 'payment' | 'other';
@@ -150,6 +196,8 @@ export interface WorkResult {
   status: 'accepted' | 'rejected' | 'failed' | 'waiting';
   conclusion: string;
   artifacts: TaskArtifact[];
+  /** Optional typed UI content blocks produced by tools (e.g. payment QR cards), delivered directly without LLM transcription. */
+  blocks?: ChatContentBlock[];
   acceptance: TaskAcceptance | null;
   evidence: Array<{
     kind: 'source' | 'record';

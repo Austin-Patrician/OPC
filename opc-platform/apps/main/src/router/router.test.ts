@@ -296,6 +296,58 @@ describe('调度循环', () => {
     expect(text).toContain('效果未确认');
   });
 
+  it('执行体汇报附带的强类型 result.blocks 原样经 deliver context.resultBlocks 透传（不经文本转义）', async () => {
+    const thread = threads.createThread({ title: '瑞幸点单', goal: '点一杯咖啡' });
+    threads.addReport({
+      threadId: thread.id,
+      level: 'decide',
+      title: '瑞幸点单',
+      body: '苹果 C 美式已下单，实付 ¥16.60。',
+      taskId: 'task-luckin-1',
+      result: {
+        taskId: 'task-luckin-1',
+        status: 'accepted',
+        conclusion: '苹果 C 美式已下单，实付 ¥16.60。',
+        artifacts: [],
+        acceptance: null,
+        evidence: [],
+        blocks: [
+          {
+            type: 'qrcode',
+            url: 'weixin://wxpay/bizpayurl?pr=5QQN9xQZoyCK9tzj',
+            openUrl: 'https://open.lkcoffee.com/transfer/qrcode?token=abc',
+            title: '瑞幸咖啡 · 待支付订单',
+            amount: '¥16.60',
+            orderNo: '7714622582804381705',
+          },
+        ],
+      },
+    });
+
+    let deliveredContext: { resultBlocks?: readonly unknown[] } | undefined;
+    let deliveredText = '';
+    const router = new Router({
+      threads,
+      deliver: (text, _targets, context) => {
+        deliveredText = text;
+        deliveredContext = context;
+      },
+    });
+
+    await router.tick();
+    expect(deliveredText).not.toContain('```qrcode');
+    expect(deliveredContext?.resultBlocks).toEqual([
+      {
+        type: 'qrcode',
+        url: 'weixin://wxpay/bizpayurl?pr=5QQN9xQZoyCK9tzj',
+        openUrl: 'https://open.lkcoffee.com/transfer/qrcode?token=abc',
+        title: '瑞幸咖啡 · 待支付订单',
+        amount: '¥16.60',
+        orderNo: '7714622582804381705',
+      },
+    ]);
+  });
+
   it('交不进去就回滚：宁可重复一遍，不可丢一次', async () => {
     threads.enqueueEvent({ source: 'im', kind: 'user_message', payload: { text: '在吗' } });
     const thread = threads.createThread({ title: '线', goal: '线' });

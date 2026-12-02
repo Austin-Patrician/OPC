@@ -352,6 +352,7 @@ export function SecretField({
   placeholder,
   ariaLabel,
   className = '',
+  autoFocus = false,
   onKeyDown,
 }: {
   value: string;
@@ -359,6 +360,7 @@ export function SecretField({
   placeholder: string;
   ariaLabel: string;
   className?: string;
+  autoFocus?: boolean;
   onKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void;
 }) {
   const { t } = useTranslation();
@@ -372,6 +374,7 @@ export function SecretField({
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={onKeyDown}
         placeholder={placeholder}
+        autoFocus={autoFocus}
         spellCheck={false}
         className={cn(
           'h-[30px] w-full rounded-md border border-line bg-surface px-2.5 pr-9 font-mono text-sm text-ink outline-none placeholder:text-ink-quaternary focus:border-accent',

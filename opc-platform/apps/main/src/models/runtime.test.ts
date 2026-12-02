@@ -1,7 +1,11 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { ProviderConfig } from '@opc/shared/domain';
 import type { ModelConfigRepository } from '../data/modelConfigRepository';
 import { createNetworkClient } from '../network/networkClient';
+import { FileCredentialStore } from './credentialStore';
 import { ModelRuntime } from './runtime';
 
 /** Capability metadata: read it from `/models` when declared, else from pi. */
@@ -284,5 +288,56 @@ describe('ModelRuntime.createModels', () => {
     ).rejects.toThrow(
       /Decision 页配置 wordless 的凭证/,
     );
+  });
+
+  it('routes OpenAI OAuth models onto openai-responses and resolves OAuth auth in createModels and testProvider', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'opc-runtime-oauth-'));
+    try {
+      const credentials = new FileCredentialStore(path.join(dir, 'credentials.json'));
+      await credentials.modify('openai', async () => ({
+        type: 'oauth',
+        access: 'chatgpt-oauth-access-token',
+        refresh: 'chatgpt-oauth-refresh-token',
+        expires: Date.now() + 3_600_000,
+        clientId: 'client-xyz',
+      }));
+
+      const config: ProviderConfig = {
+        id: 'openai',
+        name: 'OpenAI',
+        baseUrl: 'https://api.openai.com/v1',
+        api: 'openai-completions',
+        isCustom: false,
+        hasKey: true,
+        models: [{ id: 'gpt-4o', name: 'GPT-4o', capability: 'chat', api: 'openai-completions' }],
+        updatedAt: 0,
+      };
+      const repository = { listProviders: () => [config] } as unknown as ModelConfigRepository;
+      let seenAuthHeader = '';
+      const network = createNetworkClient({
+        fetch: (async (_input, init) => {
+          const headers = new Headers(init?.headers);
+          seenAuthHeader = headers.get('authorization') ?? '';
+          return new Response(JSON.stringify({ data: [{ id: 'gpt-4o' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }) as typeof fetch,
+      });
+
+      const runtime = new ModelRuntime(repository, () => undefined, credentials, network);
+      const models = await runtime.createModels();
+      const resolvedModel = models.getModel('openai', 'gpt-4o');
+      expect(resolvedModel?.api).toBe('openai-responses');
+
+      const auth = await models.getAuth('openai');
+      expect(auth?.auth.apiKey).toBe('chatgpt-oauth-access-token');
+
+      const testResult = await runtime.testProvider(config, 'llm');
+      expect(testResult.ok).toBe(true);
+      expect(seenAuthHeader).toBe('Bearer chatgpt-oauth-access-token');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

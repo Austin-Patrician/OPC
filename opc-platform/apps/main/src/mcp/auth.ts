@@ -1,40 +1,48 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  adaptOAuthProvider,
-  authorizeMcp,
+  completeMcpSignIn,
+  createMcpAuthProvider,
+  listenForLoopbackSignIn,
   McpOAuthAuthorizationRequiredError,
   McpOAuthProvider,
-  OAuthCallbackServer,
+  McpSignInCancelledError,
+  OAuthRegistrationError,
+  startMcpSignIn,
+  waitForLoopbackSignIn,
+  type McpAuthProvider,
+  type McpOAuthServerStore,
+  type McpOAuthSettings,
   type McpOAuthState,
-  type McpOAuthStateStore,
+  type McpSignInRedirect,
+  type McpSignInStart,
+  type OAuthCallback,
+  type OAuthCallbackPage,
+  type OAuthChallenge,
   type OAuthClientMetadata,
 } from '@earendil-works/pi-mcp/oauth';
-import type { AuthProvider } from '@earendil-works/pi-mcp';
 import { decryptSecret, encryptSecret } from '../models/keyCipher';
-import type { McpHttpServer, McpServerConfig } from './contract';
+import type { McpHttpServer, McpOAuthConfig, McpServerConfig } from './contract';
+import { resolveHttpAuthMode } from './contract';
 
 /**
- * MCP 的 OAuth（M2b）。
+ * MCP 的 OAuth 2.1 引擎（纯桌面本地优先：RFC 8252 回环 + PKCE + DCR）。
  *
- * 这是 MCP 里唯一**有状态**的部分：一次登录要在后面每一轮请求里生效，还要在 token 过期
- * 之后自己续上。三件事必须做对：
- *
- * 1. **token 落盘且加密。** 它等价于一个能读你数据的密码，明文放 JSON 里是疏忽。
- * 2. **绑 URL。** 同一个名字换了地址就是另一台服务器，旧 token 不能跟着过去。
- * 3. **401 之后要么续、要么明说"要重新登录"**，不能静默变成一堆工具调用失败。
+ * 相比旧版实现，这里完整接入 `@earendil-works/pi-mcp/oauth` 的现代原语：
+ * 1. **密文落盘 + 刷新锁**：`McpAuthStore` 实现 `McpOAuthServerStore.withRefreshLock`，
+ *    避免并发 401 刷新撞毁轮换型 Refresh Token；
+ * 2. **支持标准 `oauth` 客户端参数**：DCR 自动注册、`clientId/clientSecret`、固定回环端口、
+ *    自定义 `scope` 与 `authServerMetadataUrl`；
+ * 3. **运行时挑战记忆 + 增量升权**：捕获 401/403 `WWW-Authenticate` 挑战并标记 `needs-reauth`，
+ *    重新授权时自动带入缺失 scope（SEP-2350）；
+ * 4. **可取消 + 粘贴回调兜底 + Buddy 品牌回调页**：解决桌面环境关闭浏览器干等或回环被拦截的痛点。
  */
+
+export const CLIENT_APP_NAME = 'Buddy';
 
 /** 状态文件。和模型的凭据分开放：两件事的生命周期不一样。 */
 export const authFile = (userDataDir: string): string => path.join(userDataDir, 'mcp-auth.json');
 
-/**
- * 一个服务器的 OAuth 状态。**按名字各存一份，密文。**
- *
- * 每次 load/save 都整份读改写：这个文件只有几个条目，而"读-改-写"能保证两个人的
- * 登录不会互相覆盖——原子替换（tmp + rename）保证崩在中间不会留下半个文件。
- */
-/** 加解密。默认是系统密钥环（`safeStorage`）；用例里换成能算的那种。 */
 export interface McpCipher {
   encrypt(plain: string): Buffer;
   decrypt(ciphertext: Buffer): string;
@@ -42,7 +50,35 @@ export interface McpCipher {
 
 const systemCipher: McpCipher = { encrypt: encryptSecret, decrypt: decryptSecret };
 
-export class McpAuthStore implements McpOAuthStateStore {
+/** 进程内刷新互斥锁（按 `file:name` 维度序列化），保证同一服务器并发 401 只刷新一次。 */
+const refreshLocks = new Map<string, Promise<void>>();
+
+/** 运行时认证状态缓存：记录 401/403 挑战与需要重新授权的服务器，便于 UI 展示与增量升权。 */
+const runtimeAuthChallenges = new Map<string, { challenge?: OAuthChallenge; reason?: string }>();
+
+export function markMcpNeedsReauth(
+  name: string,
+  options: { challenge?: OAuthChallenge; reason?: string } = {},
+): void {
+  const previous = runtimeAuthChallenges.get(name);
+  runtimeAuthChallenges.set(name, {
+    challenge: options.challenge ?? previous?.challenge,
+    reason: options.reason ?? previous?.reason,
+  });
+}
+
+export function clearMcpNeedsReauth(name: string): void {
+  runtimeAuthChallenges.delete(name);
+}
+
+export function getMcpReauthState(
+  name: string,
+): { needsReauth: boolean; challenge?: OAuthChallenge; reason?: string } {
+  const entry = runtimeAuthChallenges.get(name);
+  return entry ? { needsReauth: true, ...entry } : { needsReauth: false };
+}
+
+export class McpAuthStore implements McpOAuthServerStore {
   constructor(
     private readonly file: string,
     private readonly name: string,
@@ -67,16 +103,47 @@ export class McpAuthStore implements McpOAuthStateStore {
     this.writeAll(all);
   }
 
-  /** 登出：连 client 注册信息一起丢掉。 */
+  /** 登出：连 client 注册信息与运行时挑战一起清掉。 */
   clear(): void {
+    clearMcpNeedsReauth(this.name);
     const all = this.readAll();
     if (!(this.name in all)) return;
     delete all[this.name];
     this.writeAll(all);
   }
 
-  hasTokens(): boolean {
-    return this.load()?.tokens !== undefined;
+  hasTokens(serverUrl?: string): boolean {
+    const state = this.load();
+    if (!state?.tokens) return false;
+    if (serverUrl && state.serverUrl && state.serverUrl !== serverUrl) return false;
+    return true;
+  }
+
+  tokensExpireAt(serverUrl?: string): number | undefined {
+    const state = this.load();
+    if (!state?.tokens) return undefined;
+    if (serverUrl && state.serverUrl && state.serverUrl !== serverUrl) return undefined;
+    return state.tokensExpireAt;
+  }
+
+  async withRefreshLock<T>(fn: () => Promise<T>): Promise<T> {
+    const lockKey = `${path.resolve(this.file)}::${this.name}`;
+    const prev = refreshLocks.get(lockKey) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prev.then(() => gate);
+    refreshLocks.set(lockKey, tail);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (refreshLocks.get(lockKey) === tail) {
+        refreshLocks.delete(lockKey);
+      }
+    }
   }
 
   private readAll(): Record<string, string> {
@@ -94,6 +161,10 @@ export class McpAuthStore implements McpOAuthStateStore {
   }
 
   private writeAll(all: Record<string, string>): void {
+    if (Object.keys(all).length === 0) {
+      fs.rmSync(this.file, { force: true });
+      return;
+    }
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const target = `${this.file}.tmp`;
     fs.writeFileSync(target, `${JSON.stringify(all, null, 2)}\n`, { mode: 0o600 });
@@ -104,126 +175,307 @@ export class McpAuthStore implements McpOAuthStateStore {
 export const isHttp = (config: McpServerConfig): config is McpHttpServer =>
   typeof (config as McpHttpServer).url === 'string';
 
-/** 有 `Authorization` 头就说明它用的是自带凭据，OAuth 不该插手。 */
-const hasOwnAuth = (config: McpHttpServer): boolean =>
-  Object.keys(config.headers ?? {}).some((key) => key.toLowerCase() === 'authorization');
+export function toPiOAuthSettings(oauth?: McpOAuthConfig): McpOAuthSettings {
+  if (!oauth) return {};
+  return {
+    ...(oauth.clientId ? { clientId: oauth.clientId } : {}),
+    ...(oauth.clientSecret ? { clientSecret: oauth.clientSecret } : {}),
+    ...(oauth.callbackPort !== undefined ? { callbackPort: oauth.callbackPort } : {}),
+    ...(oauth.callbackUrl ? { callbackUrl: oauth.callbackUrl } : {}),
+    ...(oauth.scope ? { scope: oauth.scope } : {}),
+    ...(oauth.clientName ? { clientName: oauth.clientName } : {}),
+    ...(oauth.clientRegistration ? { clientRegistration: oauth.clientRegistration } : {}),
+    ...(oauth.authServerMetadataUrl
+      ? { authServerMetadataUrl: new URL(oauth.authServerMetadataUrl) }
+      : {}),
+  };
+}
 
 const clientMetadata: Omit<OAuthClientMetadata, 'redirect_uris'> & { redirect_uris?: string[] } = {
-  client_name: 'OPC 工作台',
+  client_name: CLIENT_APP_NAME,
 };
 
-/**
- * 一个服务的 OAuth 提供方。
- *
- * 每次现造而不是缓存实例：状态在文件里，实例本身没有状态。缓存它只会让"登出之后
- * 还在用旧 token"变成一个可能。
- */
 export function oauthProviderFor(
   config: McpHttpServer,
-  deps: { store: McpOAuthStateStore; redirectUrl: string | URL; onRedirect: (url: URL) => void },
+  deps: { store: McpOAuthServerStore; redirectUrl: string | URL; onRedirect: (url: URL) => void },
 ): McpOAuthProvider {
   return new McpOAuthProvider({
     serverUrl: config.url,
     redirectUrl: deps.redirectUrl,
     clientMetadata,
+    ...(config.oauth?.clientId ? { clientId: config.oauth.clientId } : {}),
+    ...(config.oauth?.clientSecret ? { clientSecret: config.oauth.clientSecret } : {}),
     store: deps.store,
     onRedirect: deps.onRedirect,
   });
 }
 
 /**
- * 运行时的 AuthProvider：交给 transport，401 时自动续，续不上就抛。
- *
- * `redirectUrl` 在运行时用不到（没人会在这里开浏览器），但 `McpOAuthProvider` 要求它。
- * 给一个必然不会被监听的地址，是为了让"运行时想发起登录"变成一件做不到的事——
- * 需要人点头的事不该在一次工具调用里发生。
+ * 运行时的 AuthProvider：交给 `StreamableHttpTransport`。
+ * - 对非 OAuth（`authMode: 'none' | 'secret'` 或自带 Authorization/API Key）返回 undefined；
+ * - 遇到 401/403 自动持锁刷新，刷不上时记录 challenge 并抛 `McpOAuthAuthorizationRequiredError`。
  */
 export function runtimeAuthProvider(
   config: McpHttpServer,
-  store: McpOAuthStateStore,
-): AuthProvider | undefined {
-  if (hasOwnAuth(config)) return undefined;
-  return adaptOAuthProvider(
-    oauthProviderFor(config, {
-      store,
-      redirectUrl: 'http://127.0.0.1:0/callback',
-      onRedirect: () => undefined,
-    }),
-  );
+  store: McpOAuthServerStore,
+): McpAuthProvider | undefined {
+  if (resolveHttpAuthMode(config) !== 'oauth') return undefined;
+  return createMcpAuthProvider({
+    serverUrl: config.url,
+    store,
+    clientName: config.oauth?.clientName ?? CLIENT_APP_NAME,
+    settings: () => toPiOAuthSettings(config.oauth),
+    onChallenge: (challenge) => {
+      markMcpNeedsReauth(config.name, { challenge });
+    },
+  });
+}
+
+/** 渲染浏览器 OAuth 回调落地页（HTML，品牌化提示用户返回 Buddy）。 */
+export function renderOAuthCallbackHtml(page: OAuthCallbackPage): string {
+  const escape = (text: string) =>
+    text
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  const ok = page.ok;
+  const title = ok ? 'Buddy · 授权成功' : 'Buddy · 授权未完成';
+  const heading = ok ? '账号授权成功' : '授权未能完成';
+  const body = ok
+    ? '你已安全完成官方账号授权，凭据已加密保存至本机。现在可以关闭此页面返回 Buddy。'
+    : escape(page.details ? `${page.message}（${page.details}）` : page.message);
+  const accent = ok ? '#168352' : '#dc2626';
+  const badge = ok ? '✓' : '!';
+
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${title}</title>
+  <style>
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f4f5f7; color: #141519; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; }
+    .card { width: min(420px, calc(100vw - 32px)); background: #ffffff; border: 1px solid #e5e7eb; border-radius: 18px; padding: 32px 28px; box-shadow: 0 20px 50px rgba(15, 23, 42, 0.08); text-align: center; }
+    .badge { width: 52px; height: 52px; margin: 0 auto 16px; border-radius: 16px; background: ${accent}; color: #fff; font-size: 26px; font-weight: 700; display: grid; place-items: center; }
+    h1 { margin: 0 0 10px; font-size: 20px; font-weight: 700; }
+    p { margin: 0; font-size: 14px; line-height: 1.65; color: #52525b; word-break: break-word; }
+    .foot { margin-top: 20px; font-size: 12px; color: #9ca3af; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="badge">${badge}</div>
+    <h1>${heading}</h1>
+    <p>${body}</p>
+    <div class="foot">Buddy · Personal AI Agent</div>
+  </main>
+</body>
+</html>`;
+}
+
+interface PendingManualRedirect {
+  resolve: (url: string | undefined) => void;
+}
+
+interface ActiveLoginSession {
+  controller: AbortController;
+  manual?: PendingManualRedirect;
+}
+
+const activeLogins = new Map<string, ActiveLoginSession>();
+
+export function cancelMcpLogin(name: string): boolean {
+  const active = activeLogins.get(name);
+  if (!active) return false;
+  active.controller.abort();
+  active.manual?.resolve(undefined);
+  activeLogins.delete(name);
+  return true;
+}
+
+export function submitMcpLoginRedirectUrl(name: string, redirectUrl: string): boolean {
+  const active = activeLogins.get(name);
+  if (!active?.manual) return false;
+  const trimmed = redirectUrl.trim();
+  if (!trimmed) return false;
+  active.manual.resolve(trimmed);
+  active.manual = undefined;
+  return true;
 }
 
 export interface LoginDeps {
-  store: McpOAuthStateStore;
+  store: McpOAuthServerStore;
   /** 打开浏览器。宿主注入，因为只有它知道这是个桌面应用。 */
   openBrowser: (url: string) => Promise<void> | void;
   /** 等人点头的上限。默认 5 分钟。 */
   timeoutMs?: number;
-  /** 用例注入：把"发现授权服务器 / 换 token"那一段换掉——它会发网络请求。 */
-  flow?: typeof authorizeMcp;
-  /** 用例注入：一个假的回调服务。 */
-  callback?: (options: { timeoutMs: number }) => Promise<{
+  /** 可选覆盖待带入的 401/403 挑战。 */
+  challenge?: OAuthChallenge;
+  /** 用例注入：替代真实的 start/complete 流程。 */
+  startSignIn?: typeof startMcpSignIn;
+  completeSignIn?: typeof completeMcpSignIn;
+  listenLoopback?: (options: {
+    serverUrl: string;
+    store: McpOAuthServerStore;
+    settings: McpOAuthSettings;
+  }) => Promise<{
     redirectUrl: string;
-    waitForCallback: (state: string) => Promise<{ code: string; iss?: string }>;
+    waitForResponse: (
+      authorization: McpSignInRedirect,
+      promptForRedirectUrl: (signal: AbortSignal) => Promise<string | undefined>,
+      signal: AbortSignal,
+    ) => Promise<OAuthCallback>;
     close: () => Promise<void>;
   }>;
 }
 
+export type LoginMcpResult =
+  | { ok: true }
+  | { ok: false; cancelled?: boolean; error: string };
+
+/** 将底层 OAuth 异常翻译为清晰、可操作的用户提示。 */
+export function formatOAuthError(error: unknown): { cancelled?: boolean; error: string } {
+  if (error instanceof McpSignInCancelledError) {
+    return { cancelled: true, error: '已取消账号授权' };
+  }
+  if (error instanceof OAuthRegistrationError) {
+    const raw = error.message;
+    if (error.status === 403 || raw.includes('403') || /forbidden/i.test(raw)) {
+      return {
+        error:
+          '该服务端拒绝了动态客户端注册（403，通常需要厂商白名单 App）。如需接入，可在自定义配置中填写厂商提供的 Client ID 或改用官方 Token。',
+      };
+    }
+    return { error: `动态客户端注册失败：${raw}` };
+  }
+  if (error instanceof McpOAuthAuthorizationRequiredError) {
+    return { error: '服务端要求重新完成浏览器授权' };
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  if (/does not support dynamic client registration|no registration endpoint/i.test(message)) {
+    return {
+      error:
+        '该服务端未开放动态客户端注册（DCR），无法零配置直连。请在自定义配置的高级 OAuth 选项中填写预注册 Client ID，或改用官方 Token。',
+    };
+  }
+  if (/aborted|timeout/i.test(message)) {
+    return { error: '等待浏览器授权超时或已中止，请重试' };
+  }
+  return { error: message };
+}
+
 /**
- * 走一遍登录。返回 `{ ok }` 而不是抛：设置页要能把原因显示成一行红字。
- *
- * 流程就是官方 README 的那一段：先**不带凭据连一次**，撞到 401 才知道要登录、也才知道
- * 授权服务器是谁；然后开浏览器，等回调，拿 code 换 token。
+ * 走一遍标准 OAuth 2.1 + PKCE + DCR 登录流程：
+ * 1. 先尝试持锁刷新已存 Token，能续上就不开浏览器；
+ * 2. 需要用户授权时启动 RFC 8252 本地回环监听（同步支持取消与手动粘贴回调地址）；
+ * 3. 打开系统浏览器完成官方授权并换取 Token 加密落盘，清除 `needs-reauth`。
  */
 export async function loginMcp(
   config: McpHttpServer,
   deps: LoginDeps,
-): Promise<{ ok: true } | { ok: false; error: string }> {
-  const timeoutMs = deps.timeoutMs ?? 5 * 60_000;
-  const flow = deps.flow ?? authorizeMcp;
-  const listen = deps.callback ?? ((options: { timeoutMs: number }) => OAuthCallbackServer.listen(options));
-  const callback = await listen({ timeoutMs });
+): Promise<LoginMcpResult> {
+  // 同一服务器重复点击登录时先结束旧会话，防止端口与 state 竞争。
+  cancelMcpLogin(config.name);
 
-  // 用一个对象装着而不是一个 `let`：`onRedirect` 是在 await 里被调的，
-  // 局部变量的窄化会让编译器以为它永远是 undefined。
-  const redirect: { url?: URL } = {};
-  const provider = oauthProviderFor(config, {
-    store: deps.store,
-    redirectUrl: callback.redirectUrl,
-    onRedirect: (url) => {
-      redirect.url = url;
-    },
-  });
+  const timeoutMs = deps.timeoutMs ?? 5 * 60_000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const session: ActiveLoginSession = { controller };
+  activeLogins.set(config.name, session);
+
+  const settings = toPiOAuthSettings(config.oauth);
+  const clientName = config.oauth?.clientName ?? CLIENT_APP_NAME;
+  const challenge = deps.challenge ?? getMcpReauthState(config.name).challenge;
+
+  const startFn = deps.startSignIn ?? startMcpSignIn;
+  const completeFn = deps.completeSignIn ?? completeMcpSignIn;
+
+  const loopback = deps.listenLoopback
+    ? await deps.listenLoopback({ serverUrl: config.url, store: deps.store, settings })
+    : await listenForLoopbackSignIn({
+        serverUrl: config.url,
+        store: deps.store,
+        settings,
+        renderPage: renderOAuthCallbackHtml,
+      }).then((bound) => ({
+        redirectUrl: bound.redirectUrl,
+        waitForResponse: (
+          authorization: McpSignInRedirect,
+          promptForRedirectUrl: (signal: AbortSignal) => Promise<string | undefined>,
+          signal: AbortSignal,
+        ) =>
+          waitForLoopbackSignIn({
+            callback: bound.callback,
+            authorization,
+            promptForRedirectUrl,
+            signal,
+          }),
+        close: () => bound.callback.close(),
+      }));
 
   try {
-    // ① 先试一次：已经登录过就直接续上，不必再问人。
-    try {
-      const outcome = await flow(provider, { serverUrl: config.url });
-      if (outcome === 'AUTHORIZED') return { ok: true };
-    } catch (error) {
-      // 需要人点头的那一类在这里是正常的；别的错误照实说。
-      if (!(error instanceof McpOAuthAuthorizationRequiredError) && !redirect.url) throw error;
-    }
-
-    // ② 要人点头：先把"等人回来"挂上，再开浏览器——顺序反了会漏掉极快的回调。
-    const state = await provider.state();
-    const pending = callback.waitForCallback(state);
-    if (!redirect.url) {
-      // 上面那一步没给出地址（例如服务器只肯在发现阶段告知），再走一次拿到它。
-      await flow(provider, { serverUrl: config.url, skipRefresh: true });
-    }
-    if (!redirect.url) throw new Error('授权服务器没有给出登录地址');
-    await deps.openBrowser(redirect.url.toString());
-
-    const { code, iss } = await pending;
-    await flow(provider, {
+    const signInOptions = {
       serverUrl: config.url,
-      authorizationCode: code,
-      ...(iss ? { iss } : {}),
+      store: deps.store,
+      settings,
+      clientName,
+      redirectUrl: loopback.redirectUrl,
+      ...(challenge ? { challenge } : {}),
+      signal: controller.signal,
+    };
+
+    const startResult: McpSignInStart = await startFn(signInOptions);
+    if (startResult.kind === 'authorized') {
+      clearMcpNeedsReauth(config.name);
+      return { ok: true };
+    }
+
+    const promptForRedirectUrl = (signal: AbortSignal): Promise<string | undefined> =>
+      new Promise((resolve) => {
+        if (signal.aborted) {
+          resolve(undefined);
+          return;
+        }
+        const onAbort = () => {
+          session.manual = undefined;
+          resolve(undefined);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        session.manual = {
+          resolve: (value) => {
+            signal.removeEventListener('abort', onAbort);
+            resolve(value);
+          },
+        };
+      });
+
+    // 先挂等待，再开浏览器，避免极快回调丢包。
+    const responsePromise = loopback.waitForResponse(
+      startResult,
+      promptForRedirectUrl,
+      controller.signal,
+    );
+    await deps.openBrowser(startResult.authorizationUrl);
+
+    const response = await responsePromise;
+    await completeFn({
+      ...signInOptions,
+      authorization: startResult,
+      response,
     });
+
+    clearMcpNeedsReauth(config.name);
     return { ok: true };
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    const formatted = formatOAuthError(error);
+    return { ok: false, ...formatted };
   } finally {
-    await callback.close().catch(() => undefined);
+    clearTimeout(timer);
+    if (activeLogins.get(config.name) === session) {
+      activeLogins.delete(config.name);
+    }
+    await loopback.close().catch(() => undefined);
   }
 }

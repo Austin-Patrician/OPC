@@ -196,6 +196,7 @@ export const IPC = {
   mcp: {
     list: "mcp:list",
     save: "mcp:save",
+    setEnabled: "mcp:setEnabled",
     setAutoApprove: "mcp:setAutoApprove",
     listTools: "mcp:listTools",
     setToolAutoApprove: "mcp:setToolAutoApprove",
@@ -203,7 +204,11 @@ export const IPC = {
     remove: "mcp:remove",
     test: "mcp:test",
     login: "mcp:login",
+    cancelLogin: "mcp:cancelLogin",
+    completeLoginWithUrl: "mcp:completeLoginWithUrl",
     logout: "mcp:logout",
+    connectPreset: "mcp:connectPreset",
+    importJson: "mcp:importJson",
   },
   browser: {
     status: "browser:status",
@@ -265,10 +270,12 @@ export const IPC = {
   chatMedia: { register: "chatMedia:register" },
   auth: {
     login: "auth:login",
+    cancel: "auth:cancel",
     logout: "auth:logout",
     status: "auth:status",
     answer: "auth:answer",
     promptEvent: "auth:prompt",
+    promptDismissEvent: "auth:promptDismiss",
     notifyEvent: "auth:notify",
   },
   work: {
@@ -698,6 +705,7 @@ export interface ModelsBridge {
 
 export interface AuthPromptRequest {
   id: string;
+  providerId: string;
   kind: "text" | "secret" | "select" | "manual_code";
   message: string;
   placeholder?: string;
@@ -713,14 +721,16 @@ export interface AuthBridge {
   login(
     providerId: string,
     type: "oauth" | "apiKey",
-  ): Promise<{ ok: boolean; message: string }>;
+  ): Promise<{ ok: boolean; message: string; cancelled?: boolean }>;
+  cancel(providerId: string): Promise<void>;
   logout(providerId: string): Promise<{ ok: boolean; message: string }>;
   status(): Promise<AuthMenuItem[]>;
   /** Answer a pending prompt; `null` cancels the flow. */
   answer(promptId: string, value: string | null): Promise<void>;
   onPrompt(listener: (request: AuthPromptRequest) => void): () => void;
+  onPromptDismiss(listener: (promptId: string) => void): () => void;
   onNotify(
-    listener: (event: { text: string; url?: string }) => void,
+    listener: (event: { providerId?: string; text: string; url?: string }) => void,
   ): () => void;
 }
 
@@ -844,6 +854,9 @@ export interface ExtensionsBridge {
 /** Where a skill folder was discovered: bundled with app, app-managed, user's home, or project. */
 export type PiSkillScope = "bundled" | "managed" | "custom" | "global" | "project";
 
+/** Top-level category displayed on the Skills page. */
+export type PiSkillCategory = "office" | "work" | "lifestyle" | "creative";
+
 /** One `SKILL.md` folder found on disk. */
 export interface PiSkillView {
   /** Stable ID across scans and updates. */
@@ -851,7 +864,7 @@ export interface PiSkillView {
   name: string;
   title?: string;
   summary?: string;
-  category?: "office" | "creative";
+  category?: PiSkillCategory;
   description: string;
   scope: PiSkillScope;
   /** Folder holding the skill; its scripts and references live here. */
@@ -1755,6 +1768,25 @@ export interface UsageBridge {
  * 形状和主进程的 `McpServerView` 一致，但**故意分开声明**：IPC 是两台机器之间的合同，
  * 让它跟内部类型自动同步，等于让内部改名变成一次静默的协议变更。
  */
+export type McpAuthStatus =
+  | "signed-in"
+  | "signed-out"
+  | "needs-reauth"
+  | "secret-configured"
+  | "secret-missing"
+  | "none";
+
+export interface McpOAuthDraft {
+  clientId?: string;
+  clientSecret?: string;
+  callbackPort?: number;
+  callbackUrl?: string;
+  scope?: string;
+  clientName?: string;
+  clientRegistration?: "auto" | "dcr" | "cimd";
+  authServerMetadataUrl?: string;
+}
+
 export interface McpServerView {
   name: string;
   transport: "stdio" | "http";
@@ -1763,14 +1795,27 @@ export interface McpServerView {
   autoApprove: boolean;
   exposure: "deferred" | "direct" | "hidden";
   description?: string;
+  connectorId?: string;
   tools?: number;
   resources?: number;
   error?: string;
-  /** HTTP 服务器才有：登录了没有。 */
+  /** Legacy OAuth badge (`signed-in` | `signed-out`), kept for compatibility. */
   auth?: "signed-in" | "signed-out";
+  /** Rich authentication state across OAuth, encrypted secrets, and public servers. */
+  authStatus: McpAuthStatus;
+  /** Epoch ms when the stored OAuth access token expires, if reported by the server. */
+  authExpiresAt?: number;
+  /** Names of encrypted secrets stored in `mcp-secrets.json` (never values). */
+  secretKeys?: string[];
+  /** Custom HTTP header names configured on this server (never values). */
+  headerKeys?: string[];
+  /** Custom stdio environment variable names configured on this server (never values). */
+  envKeys?: string[];
+  /** Whether explicit OAuth client overrides (`oauth` block) are configured. */
+  oauthConfigured?: boolean;
 }
 
-/** 一份可写回的服务器配置（界面里能编辑的那几个字段）。 */
+/** 一份可写回的服务器配置（界面里能编辑的字段）。 */
 export interface McpServerDraft {
   name: string;
   transport: "stdio" | "http";
@@ -1781,6 +1826,36 @@ export interface McpServerDraft {
   autoApprove?: boolean;
   exposure?: "deferred" | "direct" | "hidden";
   description?: string;
+  connectorId?: string;
+  authMode?: "oauth" | "secret" | "none";
+  headers?: Record<string, string>;
+  env?: Record<string, string>;
+  cwd?: string;
+  /** Optional encrypted secrets to store in `mcp-secrets.json` alongside this server. */
+  secrets?: Record<string, string>;
+  oauth?: McpOAuthDraft;
+}
+
+export interface McpConnectPresetInput {
+  presetId: string;
+  /** Required when the preset uses `auth.kind === 'secret'`. */
+  secretValue?: string;
+}
+
+export interface McpConnectPresetResult {
+  ok: boolean;
+  cancelled?: boolean;
+  error?: string;
+  server?: McpServerView;
+  servers: McpServerView[];
+  sources: string[];
+}
+
+export interface McpImportJsonResult {
+  imported: string[];
+  skipped: Array<{ name: string; reason: string }>;
+  servers: McpServerView[];
+  sources: string[];
 }
 
 export interface McpToolView {
@@ -1788,7 +1863,7 @@ export interface McpToolView {
   title?: string;
   description?: string;
   highImpact: boolean;
-  risk: ("destructive" | "openWorld")[];
+  risk: ("destructive" | "openWorld" | "guard")[];
   autoApprove: boolean;
   overridden: boolean;
 }
@@ -1805,6 +1880,11 @@ export interface McpBridge {
   /** 写入或改一台。返回写入后的清单。 */
   save(
     draft: McpServerDraft,
+  ): Promise<{ servers: McpServerView[]; sources: string[] }>;
+  /** Toggle one server enabled/disabled without losing OAuth grants or secrets. */
+  setEnabled(
+    name: string,
+    enabled: boolean,
   ): Promise<{ servers: McpServerView[]; sources: string[] }>;
   /** Change only one server's approval policy without re-entering its command or URL. */
   setAutoApprove(
@@ -1833,9 +1913,17 @@ export interface McpBridge {
    * 所以下一次干活就带上了——不用重启。
    */
   login(name: string): Promise<{ servers: McpServerView[]; sources: string[] }>;
+  /** Abort an in-flight OAuth sign-in waiting for browser callback. */
+  cancelLogin(name: string): Promise<{ ok: boolean }>;
+  /** Manually complete an in-flight OAuth sign-in by pasting the browser redirect URL. */
+  completeLoginWithUrl(name: string, redirectUrl: string): Promise<{ ok: boolean }>;
   logout(
     name: string,
   ): Promise<{ servers: McpServerView[]; sources: string[] }>;
+  /** One-click install + authorize (or encrypted secret save) + probe for an official catalog preset. */
+  connectPreset(input: McpConnectPresetInput): Promise<McpConnectPresetResult>;
+  /** Import standard `{ "mcpServers": { ... } }` JSON into `<userData>/mcp.json`. */
+  importJson(rawJson: string): Promise<McpImportJsonResult>;
 }
 
 export type BrowserInstallState =

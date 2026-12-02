@@ -15,6 +15,7 @@ import {
   type ProviderTestResult,
 } from '@opc/shared/domain';
 import type { Models } from '@earendil-works/pi-ai/models';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -65,6 +66,8 @@ const THINKING_KEY = 'default.thinking';
 /** Router 的思考档位单独一档；没配就跟随全局。 */
 const ROUTER_THINKING_KEY = 'default.router.thinking';
 const WORDLESS_STARTER_REVISION_KEY = 'wordless.starterRevision';
+const AUTH_DEVICE_ID_KEY = 'auth.deviceId';
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** pi 认的思考档位，`set*` 只接受这几个值。 */
 const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -92,6 +95,7 @@ const DEFAULT_KEY_CAPABILITY: Record<(typeof DEFAULT_KEYS)[number], ModelOption[
 
 export class ModelConfigService {
   private readonly repository: ModelConfigRepository;
+  private readonly credentials?: FileCredentialStore;
   private readonly network: NetworkClient;
   readonly runtime: ModelRuntime;
   private liveModels: Models | null = null;
@@ -106,6 +110,7 @@ export class ModelConfigService {
     network: NetworkClient = defaultNetworkClient,
   ) {
     this.repository = new ModelConfigRepository(db);
+    this.credentials = credentials;
     this.network = network;
     this.runtime = new ModelRuntime(
       this.repository,
@@ -172,12 +177,88 @@ export class ModelConfigService {
     }
   }
 
-  listProviders = (): ProviderConfig[] =>
-    this.repository.listProviders().sort((a, b) => {
-      if (a.id === WORDLESS_PROVIDER_ID && b.id !== WORDLESS_PROVIDER_ID) return -1;
-      if (b.id === WORDLESS_PROVIDER_ID && a.id !== WORDLESS_PROVIDER_ID) return 1;
-      return 0;
-    });
+  listProviders = (): ProviderConfig[] => {
+    const credentialProviders = this.credentials?.listProviderIdsSync();
+    return this.repository
+      .listProviders()
+      .map((provider) => {
+        if (!credentialProviders?.has(provider.id)) return provider;
+        return {
+          ...provider,
+          hasKey: true,
+          keyScopes: { ...provider.keyScopes, llm: true },
+        };
+      })
+      .sort((a, b) => {
+        if (a.id === WORDLESS_PROVIDER_ID && b.id !== WORDLESS_PROVIDER_ID) return -1;
+        if (b.id === WORDLESS_PROVIDER_ID && a.id !== WORDLESS_PROVIDER_ID) return 1;
+        return 0;
+      });
+  };
+
+  /**
+   * Stable per-installation UUID persisted in `app_setting`. Required by OAuth
+   * flows such as OpenAI Sign in with ChatGPT (`ext_agent_host_id`).
+   */
+  getOrCreateDeviceId = (): string => {
+    const existing = this.repository.getSetting(AUTH_DEVICE_ID_KEY)?.trim();
+    if (existing && UUID_PATTERN.test(existing)) return existing;
+    const created = randomUUID();
+    this.repository.setSetting(AUTH_DEVICE_ID_KEY, created);
+    return created;
+  };
+
+  /**
+   * Materializes a built-in catalog provider and its chat models in SQLite if
+   * missing or empty (e.g. right after OAuth login on `openai` or `openai-codex`),
+   * then invalidates live models so inference and the settings UI pick it up immediately.
+   */
+  ensureCatalogProvider = async (providerId: string): Promise<ProviderConfig[]> => {
+    const { getCatalog } = await import('./catalog');
+    const catalogEntry = (await getCatalog()).find((entry) => entry.id === providerId);
+    if (catalogEntry) {
+      const existing = this.repository.getProvider(providerId);
+      if (!existing) {
+        const { builtinProviders } = await import('@earendil-works/pi-ai/providers/all');
+        const builtin = builtinProviders().find((entry) => entry.id === providerId);
+        this.repository.saveProvider({
+          id: providerId,
+          name: builtin?.name ?? providerId,
+          baseUrl: catalogEntry.baseUrl,
+          api: catalogEntry.apis[0] ?? 'openai-completions',
+          isCustom: false,
+          scope: 'llm',
+        });
+      }
+      if (!existing || existing.models.length === 0) {
+        const models: ModelOption[] = catalogEntry.models
+          .filter(
+            (model) =>
+              model.type !== 'asr' &&
+              model.type !== 'tts' &&
+              model.type !== 'classifier',
+          )
+          .map((model) => ({
+            id: model.id,
+            name: model.name,
+            capability: model.type,
+            api: model.api,
+            contextWindow: model.contextWindow,
+            vision: model.vision,
+            reasoning: model.reasoning,
+            inputUsdPerM: model.price?.input,
+            outputUsdPerM: model.price?.output,
+            cacheReadUsdPerM: model.price?.cacheRead,
+            cacheWriteUsdPerM: model.price?.cacheWrite,
+          }));
+        if (models.length > 0) {
+          this.repository.saveModels(providerId, models);
+        }
+      }
+    }
+    this.invalidateLiveModels();
+    return this.listProviders();
+  };
 
   saveProvider = (draft: ProviderDraft): ProviderConfig[] => {
     const normalizedDraft: ProviderDraft =
@@ -942,7 +1023,7 @@ export class ModelConfigService {
     return this.liveModels;
   };
 
-  private invalidateLiveModels(): void {
+  invalidateLiveModels(): void {
     this.liveModelsVersion += 1;
     if (this.liveModelsActive) {
       void this.rebuildLiveModels().catch(() => undefined);

@@ -119,7 +119,7 @@ export function createSkillInstallerExtension(
           source: Type.Optional(
             Type.String({
               description:
-                '可选：curated（默认）、openai、anthropic，或 GitHub 仓库（owner/repo、GitHub URL、skills.sh URL）。',
+                '可选：curated（默认）、openai、anthropic、netease（网易云音乐官方技能），或 GitHub 仓库（owner/repo、GitHub URL、skills.sh URL）。',
             }),
           ),
           path: Type.Optional(Type.String({ description: '可选：仓库内子目录路径。' })),

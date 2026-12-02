@@ -1,15 +1,27 @@
+import path from 'node:path';
 import {
   McpClient,
   StdioTransport,
   StreamableHttpTransport,
+  McpAuthRequiredError,
   type CallToolResult,
   type ReadResourceResult,
   type Resource,
   type ResourceTemplate,
   type Tool,
 } from '@earendil-works/pi-mcp';
-import { isStdioServer, type McpServerConfig } from './contract';
-import { McpAuthStore, authFile, runtimeAuthProvider } from './auth';
+import { McpOAuthAuthorizationRequiredError } from '@earendil-works/pi-mcp/oauth';
+import { runtimeSearchDirs } from '../runtime/detect';
+import { isStdioServer, type McpServerConfig, type McpStdioServer } from './contract';
+import {
+  McpAuthStore,
+  authFile,
+  clearMcpNeedsReauth,
+  markMcpNeedsReauth,
+  runtimeAuthProvider,
+  type McpCipher,
+} from './auth';
+import { defaultMcpSecretStore, resolveConfigSecrets, type McpSecretStore } from './secrets';
 
 /**
  * 一个 MCP 服务器的连接。
@@ -19,15 +31,13 @@ import { McpAuthStore, authFile, runtimeAuthProvider } from './auth';
  * 1. **连接是懒的吗？不，是"一次性、可复用"的。** 每个服务器一份进程级连接（`shared`），
  *    而不是每件活一份：一百个执行体各连一次同一个服务器，等于一百个子进程。
  * 2. **工具有缓存。** `tools/list` 只是拿来注册工具，不必每次调用重发。
- * 3. **关得不含糊。** `close()` 拒绝新调用、中断在途的、关掉 transport——stdio 服务器
- *    是子进程，漏一个就是漏一个进程。
+ * 3. **关得不含糊。** `close()` 拒绝新调用、中断在途的、等待 token 刷新落盘、关掉 transport。
  */
 
 export interface McpConnection {
   readonly config: McpServerConfig;
   /** 服务器自报的身份，用来在界面上说"连上了谁"。 */
   readonly serverInfo: { name: string; version: string } | undefined;
-  /** 连接时读到的工具目录。 */
   /** 当前目录。服务器宣布变了之后，这里跟着变（见 `refreshTools`）。 */
   readonly tools: readonly Tool[];
   readonly resources: readonly Resource[];
@@ -43,104 +53,199 @@ export interface McpConnection {
   close(): Promise<void>;
 }
 
-const CLIENT_INFO = { name: 'opc', version: '0.1.0' } as const;
+const CLIENT_INFO = { name: 'Buddy', version: '0.1.0' } as const;
+/** 远程 HTTP 首次连接握手的上限（秒）：避免单台故障服务器把 Worker 启动拖死。 */
+const DEFAULT_CONNECT_TIMEOUT_SEC = 15;
+/** 本地 stdio（含首次 `npx -y` 拉包）连接握手上限（秒）。 */
+const DEFAULT_STDIO_CONNECT_TIMEOUT_SEC = 90;
 
-/**
- * OAuth 的状态文件。没有配置就没有 OAuth——匿名能连的服务器照连。
- *
- * 用模块级而不是构造参数：`connectMcp` 是被四条路径共用的（建注册表、测试、探针、
- * 登录后重连），把 userData 一路传下去只会让每个调用方都多知道一件与它无关的事。
- */
-let authStore: string | null = null;
+function buildStdioEnv(customEnv?: Record<string, string>): Record<string, string> {
+  const merged: Record<string, string> = {};
+  const augmentedPath = runtimeSearchDirs(process.env).join(path.delimiter);
+  if (augmentedPath) {
+    if (process.platform === 'win32') {
+      merged.Path = augmentedPath;
+    }
+    merged.PATH = augmentedPath;
+  }
+  if (customEnv) {
+    Object.assign(merged, customEnv);
+  }
+  return merged;
+}
+
+function formatStdioSpawnError(config: McpStdioServer, error: unknown): Error | null {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  if (code !== 'ENOENT') return null;
+  const cmdBase = path.basename(config.command).toLowerCase().replace(/\.(cmd|exe|bat)$/i, '');
+  if (cmdBase === 'npx' || cmdBase === 'npm' || cmdBase === 'node') {
+    return new Error(
+      `「${config.name}」需要在本机运行 ${config.command}（Node.js / npm），当前未在系统 PATH 中检测到。请安装 Node.js 18+（https://nodejs.org）后重试。`,
+      { cause: error },
+    );
+  }
+  return new Error(
+    `「${config.name}」启动失败：未在本机找到可执行命令「${config.command}」。`,
+    { cause: error },
+  );
+}
+
+let authStorePath: string | null = null;
 
 export function configureMcpAuth(userDataDir: string): void {
-  authStore = authFile(userDataDir);
+  authStorePath = authFile(userDataDir);
+}
+
+export interface ConnectMcpOptions {
+  signal?: AbortSignal;
+  userDataDir?: string;
+  secretStore?: McpSecretStore | null;
+  authCipher?: McpCipher;
+}
+
+export function isMcpAuthFailure(error: unknown): boolean {
+  return (
+    error instanceof McpOAuthAuthorizationRequiredError ||
+    error instanceof McpAuthRequiredError
+  );
 }
 
 /** 连上并读完工具与资源目录。失败就抛：调用方决定"这一个坏了"还是"整个都别用"。 */
 export async function connectMcp(
   config: McpServerConfig,
-  options: { signal?: AbortSignal } = {},
+  options: ConnectMcpOptions = {},
 ): Promise<McpConnection> {
+  const secretStore =
+    options.secretStore !== undefined ? options.secretStore : defaultMcpSecretStore();
+  const resolved = resolveConfigSecrets(config, secretStore);
+
+  const callTimeoutMs = Math.max(1, resolved.timeoutSeconds ?? 60) * 1000;
+  const maxConnectTimeoutSec = isStdioServer(resolved)
+    ? DEFAULT_STDIO_CONNECT_TIMEOUT_SEC
+    : DEFAULT_CONNECT_TIMEOUT_SEC;
+  const connectTimeoutMs = Math.min(callTimeoutMs, maxConnectTimeoutSec * 1000);
   const client = new McpClient({
     ...CLIENT_INFO,
-    requestTimeoutMs: Math.max(1, config.timeoutSeconds ?? 60) * 1000,
+    requestTimeoutMs: callTimeoutMs,
   });
 
-  const transport = isStdioServer(config)
+  const resolvedAuthPath = options.userDataDir ? authFile(options.userDataDir) : authStorePath;
+  const authProvider =
+    !isStdioServer(resolved) && resolvedAuthPath
+      ? runtimeAuthProvider(
+          resolved,
+          new McpAuthStore(resolvedAuthPath, resolved.name, options.authCipher),
+        )
+      : undefined;
+
+  const transport = isStdioServer(resolved)
     ? new StdioTransport({
-        command: config.command,
-        ...(config.args ? { args: config.args } : {}),
-        ...(config.env ? { env: config.env } : {}),
-        ...(config.cwd ? { cwd: config.cwd } : {}),
-        // stderr 收着而不是直接吐到我们的终端：服务器崩掉时，最后几十行 stderr 是
-        // 唯一能说清"它为什么崩"的东西，而它常常不是我们的输出。
+        command: resolved.command,
+        ...(resolved.args ? { args: resolved.args } : {}),
+        env: buildStdioEnv(resolved.env),
+        ...(resolved.cwd ? { cwd: resolved.cwd } : {}),
         stderr: 'pipe',
       })
     : new StreamableHttpTransport({
-        url: config.url,
-        ...(config.headers ? { headers: config.headers } : {}),
-        // 有 `Authorization` 头就说明它自带凭据，OAuth 不该插手（那会把 401 变成登录流程）。
-        ...(() => {
-          const provider = authStore
-            ? runtimeAuthProvider(config, new McpAuthStore(authStore, config.name))
-            : undefined;
-          return provider ? { authProvider: provider } : {};
-        })(),
+        url: resolved.url,
+        ...(resolved.headers ? { headers: resolved.headers } : {}),
+        ...(authProvider ? { authProvider } : {}),
       });
+
+  const connectSignal = options.signal
+    ? AbortSignal.any([options.signal, AbortSignal.timeout(connectTimeoutMs)])
+    : AbortSignal.timeout(connectTimeoutMs);
 
   try {
     await client.connect(transport);
+    const request = { signal: connectSignal };
+    const tools = await client.listTools(request);
+    const supportsResources = client.serverCapabilities?.resources !== undefined;
+    const resources = supportsResources ? await client.listResources(request) : [];
+
+    clearMcpNeedsReauth(resolved.name);
+
+    client.onError((error) => {
+      if (isMcpAuthFailure(error)) {
+        markMcpNeedsReauth(resolved.name, { reason: '授权已失效，需要重新登录' });
+      }
+      console.warn(
+        `[mcp] ${resolved.name} 传输异常:`,
+        error instanceof Error ? error.message : String(error),
+      );
+    });
+
+    const info = client.serverInfo;
+    let current: readonly Tool[] = tools;
+    const callRequest = { ...(options.signal ? { signal: options.signal } : {}) };
+
+    return {
+      // 对外只保留脱敏/带占位符的原始配置，绝不把展开后的真实密钥暴露给调用方或日志。
+      config,
+      serverInfo: info ? { name: info.name, version: info.version } : undefined,
+      get tools() {
+        return current;
+      },
+      resources,
+      refreshTools: async () => {
+        current = await client.listTools(callRequest);
+        return current;
+      },
+      onToolsChanged: (listener) =>
+        client.onNotification('notifications/tools/list_changed', () => listener()),
+      onClose: (listener) => client.onClose(listener),
+      callTool: async (name, args) => {
+        try {
+          return await client.callTool(name, args, callRequest);
+        } catch (error) {
+          if (isMcpAuthFailure(error)) {
+            markMcpNeedsReauth(resolved.name, { reason: '授权已过期或权限不足，需要重新授权' });
+            throw new Error(
+              `「${resolved.name}」的账号授权已过期或需要补充权限，请前往 设置 → 能力 → 外部服务 重新授权后再试。`,
+              { cause: error },
+            );
+          }
+          throw error;
+        }
+      },
+      readResource: (uri) => client.readResource(uri, callRequest),
+      listResourceTemplates: () => client.listResourceTemplates(callRequest),
+      close: async () => {
+        await authProvider?.settled().catch(() => undefined);
+        await client.close();
+      },
+    };
   } catch (error) {
+    await authProvider?.settled().catch(() => undefined);
     await transport.close().catch(() => undefined);
+    if (isMcpAuthFailure(error)) {
+      markMcpNeedsReauth(resolved.name, { reason: '需要完成账号 OAuth 授权' });
+      throw new Error(
+        `「${resolved.name}」需要完成账号授权，请前往 设置 → 能力 → 外部服务 点击「授权」。`,
+        { cause: error },
+      );
+    }
+    if (isStdioServer(resolved)) {
+      const friendly = formatStdioSpawnError(resolved, error);
+      if (friendly) throw friendly;
+    }
     throw error;
   }
-
-  client.onError((error) => {
-    console.warn(`[mcp] ${config.name} 传输异常:`, error instanceof Error ? error.message : String(error));
-  });
-
-  const request = { ...(options.signal ? { signal: options.signal } : {}) };
-  const tools = await client.listTools(request);
-  // 资源是可选的：服务器没声明这项能力就不去问（问了也是一颗空炮）。
-  const supportsResources = client.serverCapabilities?.resources !== undefined;
-  const resources = supportsResources ? await client.listResources(request) : [];
-
-  const info = client.serverInfo;
-  let current: readonly Tool[] = tools;
-
-  return {
-    config,
-    serverInfo: info ? { name: info.name, version: info.version } : undefined,
-    get tools() {
-      return current;
-    },
-    resources,
-    refreshTools: async () => {
-      current = await client.listTools(request);
-      return current;
-    },
-    onToolsChanged: (listener) =>
-      client.onNotification('notifications/tools/list_changed', () => listener()),
-    onClose: (listener) => client.onClose(listener),
-    callTool: (name, args) => client.callTool(name, args, request),
-    readResource: (uri) => client.readResource(uri, request),
-    listResourceTemplates: () => client.listResourceTemplates(request),
-    close: async () => {
-      await client.close();
-    },
-  };
 }
 
 /**
  * 服务器配置 → 连接。同一份配置在一个进程里只连一次。
  *
- * 键取名字 + 配置本身：改了命令或 URL 就是另一个服务器，旧连接留着只会让人困惑。
+ * 键取名字 + 模板配置本身：改了命令、URL 或认证配置就是另一个服务器。
  */
 const shared = new Map<string, Promise<McpConnection>>();
 
 const keyOf = (config: McpServerConfig): string =>
-  `${config.name}:${isStdioServer(config) ? `${config.command} ${(config.args ?? []).join(' ')}` : config.url}`;
+  `${config.name}:${
+    isStdioServer(config)
+      ? `${config.command} ${(config.args ?? []).join(' ')}`
+      : `${config.url}|${config.authMode ?? ''}|${config.oauth?.clientId ?? ''}|${Object.keys(config.headers ?? {}).sort().join(',')}`
+  }`;
 
 export function sharedMcpConnection(config: McpServerConfig): Promise<McpConnection> {
   const key = keyOf(config);
@@ -149,14 +254,16 @@ export function sharedMcpConnection(config: McpServerConfig): Promise<McpConnect
 
   const opened = connectMcp(config);
   shared.set(key, opened);
-  // 连接关闭或连不上就从缓存移除，确保后续任务可以重建连接。
-  opened.then((connection) => {
-    connection.onClose?.(() => {
+  opened.then(
+    (connection) => {
+      connection.onClose?.(() => {
+        if (shared.get(key) === opened) shared.delete(key);
+      });
+    },
+    () => {
       if (shared.get(key) === opened) shared.delete(key);
-    });
-  }, () => {
-    if (shared.get(key) === opened) shared.delete(key);
-  });
+    },
+  );
   return opened;
 }
 
@@ -174,7 +281,7 @@ export async function closeAllMcpConnections(): Promise<void> {
   }
 }
 
-/** 只为用例：注入一个连接工厂，并在每次用完清空缓存。 */
+/** 只为用例：清空共享连接缓存。 */
 export function resetMcpConnectionsForTests(): void {
   shared.clear();
 }

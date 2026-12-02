@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="htc-bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FB923C"/>
+      <stop offset="55%" stop-color="#EA580C"/>
+      <stop offset="100%" stop-color="#C2410C"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#htc-bg)"/>
+  <path d="M23 15.5c0-1.6 1.2-2.6 1.2-4.2M32 14.5c0-1.6 1.2-2.6 1.2-4.2M41 15.5c0-1.6 1.2-2.6 1.2-4.2" stroke="#FFF7ED" stroke-width="2.6" stroke-linecap="round" opacity="0.88"/>
+  <path d="M16.5 27.5h31v13.5c0 6.6-5.4 12-12 12h-7c-6.6 0-12-5.4-12-12V27.5Z" fill="#FFF7ED"/>
+  <path d="M13 27.5h38" stroke="#FFF7ED" stroke-width="4" stroke-linecap="round"/>
+  <path d="M11.5 32.5h5M47.5 32.5h5" stroke="#FFF7ED" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M23.5 22.5c0-2.5 2-4.5 4.5-4.5h8c2.5 0 4.5 2 4.5 4.5v1.5h-17v-1.5Z" fill="#FFF7ED" opacity="0.92"/>
+  <path d="M25.5 38.5c2 2.4 4.3 3.6 6.5 3.6s4.5-1.2 6.5-3.6" stroke="#EA580C" stroke-width="2.6" stroke-linecap="round"/>
+</svg>

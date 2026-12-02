@@ -81,6 +81,18 @@ function renderBlockAsMrkdwn(block: ChatContentBlock): string {
       ]
         .filter(Boolean)
         .join('\n\n');
+    case 'qrcode': {
+      const head = [block.title ?? '扫码支付', block.amount].filter(Boolean).join(' · ');
+      const href = block.openUrl ?? block.url;
+      return [
+        `💳 *${head}*`,
+        block.orderNo ? `订单号：\`${block.orderNo}\`` : '',
+        /^https?:\/\//i.test(href) ? `<${href}|打开支付页面>` : `\`${href}\``,
+        block.note ?? '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+    }
     case 'image':
     case 'video':
     case 'audio':

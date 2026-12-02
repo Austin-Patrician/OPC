@@ -2,6 +2,8 @@ import type {
   ApprovalPermitScope,
   AttentionLevel,
   ChatAttachmentRef,
+  ChatContentBlock,
+  McpApprovalMetadata,
   TaskStatus,
   ToolPolicy,
   LinkType,
@@ -44,9 +46,13 @@ import { TaskRepository, taskWorkspaceRelPath, type CreateTaskDraft } from '../d
 import { ThreadRepository } from '../data/threadRepository';
 import type { AppPaths } from '../env';
 import type { McpServerConfig } from '../mcp/contract';
+import { exposureOf, isEnabled as isMcpServerEnabled, mcpToolName } from '../mcp/contract';
 import { mountMcp, type McpMount } from '../mcp/extension';
 import { sharedMcpConnection } from '../mcp/connection';
+import { toView as toMcpServerView } from '../mcp/settings';
+import { findMcpConnectorById } from '@opc/shared/mcpCatalog';
 import type { DecisionService } from '../models/decisionService';
+import { toolCallStopReasonCompatHook } from '../models/toolCallCompat';
 import type { ImageService } from '../models/imageService';
 import type { VideoService } from '../models/videoService';
 import type { SpeechService } from '../models/speechService';
@@ -121,7 +127,11 @@ import type { BrowserBroker } from '../browser/broker';
 import { createBrowserToolExtension } from './browserTool';
 import type { DesktopBroker } from '../desktop/broker';
 import { createDesktopToolExtension, type DesktopApprovalMetadata } from './desktopTool';
-import { summarizeWorkerTools, type RouterWorkerCapability } from '../router/routerCapabilities';
+import {
+  summarizeWorkerTools,
+  type RouterMcpServerCapability,
+  type RouterWorkerCapability,
+} from '../router/routerCapabilities';
 import { createAssistantToolsExtension } from '../assistant/assistantTools';
 import type { AssistantToolsService } from '../assistant/assistantTools';
 import { createGitHubToolsExtension } from '../channels/github/githubTools';
@@ -225,6 +235,7 @@ export interface WorkServiceDeps {
     };
     desktop?: DesktopApprovalMetadata;
     shell?: { command: string; cwd?: string };
+    mcp?: McpApprovalMetadata;
   }) => void;
   onApprovalResolved?: (reportId: string, state: 'allowed' | 'denied') => void;
   shellExecution?: ShellExecutionSettingsStore;
@@ -317,6 +328,8 @@ export class WorkService {
    * 而连接本身是进程级共享的——真正要省的是"每次重新读一遍目录"。
    */
   private readonly mcpMounts = new Map<string, Promise<McpMount>>();
+  /** Structured UI blocks emitted by tools during a task (e.g. payment QR cards), keyed by taskId. */
+  private readonly taskResultBlocks = new Map<string, ChatContentBlock[]>();
   /** One-shot approval permits (`scope: 'once'`), keyed by `${taskId}:${tool}`. */
   private readonly oneShotPermits = new Map<string, number>();
   /** Blocking human-in-the-loop browser takeover requests awaiting user completion, keyed by reportId. */
@@ -1292,10 +1305,15 @@ export class WorkService {
     };
     desktop?: DesktopApprovalMetadata;
     shell?: { command: string; cwd?: string };
+    mcp?: McpApprovalMetadata;
   }): void => {
     const task = this.repository.getTask(input.taskId);
     if (!task?.threadId) return;
-    this.repository.addStep(task.id, `要你点头：${input.title}`);
+    const enrichedMcp = input.mcp ? { ...input.mcp, taskTitle: task.title } : undefined;
+    const displayTitle = enrichedMcp
+      ? `${enrichedMcp.serviceTitle} · ${enrichedMcp.toolTitle || enrichedMcp.toolName}`
+      : input.title;
+    this.repository.addStep(task.id, `等待确认：${displayTitle}`);
 
     // 同一件活、同一个工具只问一次：问第二遍是噪音（和 escalate 那条规则同一个理由）。
     // 按 `subject` 判，不按标题：标题是写给人看的那句话。
@@ -1309,18 +1327,25 @@ export class WorkService {
           `（${task.title} · ${task.id}）`,
           'Windows 暂不支持系统级容器沙箱；允许后将在工作区内本机执行（也可在「设置 → 运行时」调整策略）。',
         ]
-      : [
-          `它要调 ${input.tool}，这类工具会改动东西或者伸到外面去。`,
-          `（${task.title} · ${task.id}）`,
-          '允许之后，这件活里这个工具不再问你；换一件活会重新问。',
-        ];
+      : enrichedMcp
+        ? [
+            enrichedMcp.toolDescription || `请求调用「${enrichedMcp.serviceTitle}」的外部操作工具，确认后将执行。`,
+            ...(enrichedMcp.args && enrichedMcp.args.length > 0
+              ? [`参数：${enrichedMcp.args.slice(0, 3).map((item) => `${item.key}=${item.value}`).join(' · ')}`]
+              : []),
+            `来自任务：${task.title}`,
+          ]
+        : [
+            `请求执行「${displayTitle}」操作，确认后仅对当前任务生效。`,
+            `来自任务：${task.title}`,
+          ];
 
     const report = this.threads.addReport({
       threadId: task.threadId,
       // The report is retained for audit and card recovery, but approvals are
       // delivered through the Router chat instead of the attention queue.
       level: 'silent',
-      title: `要你点头：${input.title}`,
+      title: enrichedMcp ? displayTitle : `要你点头：${input.title}`,
       body: bodyLines.join('\n'),
       taskId: task.id,
       // 放行要落回到**这个工具**上，所以它必须是一列，不是标题里的一段话。
@@ -1336,6 +1361,7 @@ export class WorkService {
         ...(input.browser ? { browser: input.browser } : {}),
         ...(input.desktop ? { desktop: input.desktop } : {}),
         ...(input.shell ? { shell: input.shell } : {}),
+        ...(enrichedMcp ? { mcp: enrichedMcp } : {}),
       });
     } catch (error) {
       // A renderer/chat delivery problem must not turn a valid approval pause
@@ -2237,7 +2263,11 @@ export class WorkService {
   routerCapabilities = async (): Promise<RouterWorkerCapability[]> => {
     const templates = this.threads.listTemplateWorkers();
     const targetWorkers = templates.length > 0 ? templates : this.threads.listAllWorkers();
+    const workerById = new Map(targetWorkers.map((worker) => [worker.id, worker]));
     const catalog = await this.capabilities(targetWorkers);
+    const configuredMcp = [...(this.deps.mcp?.() ?? [])].filter(
+      (config) => isMcpServerEnabled(config) && exposureOf(config) !== 'hidden',
+    );
     const packSkills =
       this.deps.skillPacks?.enabledSummaries().map((pack) => ({
         name: pack.title,
@@ -2268,12 +2298,61 @@ export class WorkService {
               ),
             ]
           : [];
+        const worker = workerById.get(agent.workerId);
+        const workerPolicy = (worker ? subjectOfWorker(worker).policy : undefined) ?? EMPTY_TOOL_POLICY;
+        const allowMcp = isExtensionEnabled(workerPolicy, 'opc.mcp');
+        const liveStatuses = this.mcpServers.get(agent.workerId) ?? [];
+        const mcpServers: RouterMcpServerCapability[] = allowMcp
+          ? configuredMcp.flatMap((config): RouterMcpServerCapability[] => {
+              const view = toMcpServerView(config, this.deps.paths.userData);
+              const preset = findMcpConnectorById(view.connectorId);
+              const live = liveStatuses.find((status) => status.name === config.name);
+              const toolPrefix = mcpToolName(config.name, '');
+              const visibleToolCount = agent.tools.filter((tool) =>
+                tool.name.startsWith(toolPrefix),
+              ).length;
+              // If the server connected with tools, but worker policy denied all of them, omit it for this worker.
+              if (live && !live.error && live.tools > 0 && visibleToolCount === 0) {
+                return [];
+              }
+
+              let status: RouterMcpServerCapability['status'] = 'ready';
+              let error: string | undefined;
+              if (live && !live.error) {
+                status = 'ready';
+              } else if (view.authStatus === 'needs-reauth' || view.authStatus === 'signed-out') {
+                status = 'needs-auth';
+              } else if (view.authStatus === 'secret-missing') {
+                status = 'needs-secret';
+              } else if (live?.error) {
+                status = 'error';
+                error = live.error;
+              }
+
+              const summary =
+                config.description?.trim() || preset?.agentDescription || preset?.summaryZh;
+              const toolCount =
+                live && !live.error ? (visibleToolCount > 0 ? visibleToolCount : live.tools) : undefined;
+              return [
+                {
+                  name: config.name,
+                  title: preset?.nameZh ?? config.name,
+                  ...(summary ? { summary } : {}),
+                  ...(toolCount !== undefined ? { tools: toolCount } : {}),
+                  status,
+                  ...(error ? { error } : {}),
+                },
+              ];
+            })
+          : [];
+
         return {
           name: agent.name,
           template: agent.template,
           ...summarizeWorkerTools(agent.tools.map((tool) => tool.name)),
           ...(hasDesktop ? { desktop: true } : {}),
           ...(activeSkills && activeSkills.length > 0 ? { skills: activeSkills } : {}),
+          ...(mcpServers.length > 0 ? { mcpServers } : {}),
         };
       });
   };
@@ -2288,7 +2367,7 @@ export class WorkService {
    * explain the same missing provider without the main process translating.
    */
   /** 这个执行体的 MCP 挂载；没有配置就是 null。 */
-  private async mcpMountFor(workerId: string): Promise<McpMount | null> {
+  private async mcpMountFor(workerId: string, fallbackOwnerId?: string): Promise<McpMount | null> {
     const servers = [...(this.deps.mcp?.() ?? [])];
     if (servers.length === 0) return null;
 
@@ -2300,6 +2379,17 @@ export class WorkService {
       userDataDir: this.deps.paths.userData,
       scopeKey: workerId,
       connectServer: (config) => sharedMcpConnection(config),
+      onResultBlock: (block) => {
+        const taskId = currentTaskIdFor(workerId, fallbackOwnerId);
+        if (!taskId) return;
+        const list = this.taskResultBlocks.get(taskId) ?? [];
+        // Replace an earlier QR block on the same task (e.g. re-created order) so only the active one is delivered.
+        const next =
+          block.type === 'qrcode'
+            ? [...list.filter((entry) => entry.type !== 'qrcode'), block]
+            : [...list, block];
+        this.taskResultBlocks.set(taskId, next);
+      },
     });
     this.mcpMounts.set(workerId, opening);
     try {
@@ -2634,7 +2724,7 @@ export class WorkService {
 
     // 外部能力（MCP）：和别的扩展**一样是一个槽**，所以它能被按执行体关掉，
     // 也能用 `mcp__github__*` 这样一条规则关掉一个服务器的全部工具。
-    const mcp = await this.mcpMountFor(subject.id);
+    const mcp = await this.mcpMountFor(subject.id, subject.ownerId);
     slots.push(
       mcp?.extension
         ? { name: 'opc.mcp', essential: false, available: true, extension: mcp.extension }
@@ -2725,7 +2815,13 @@ export class WorkService {
     // The registry carries our durable task definition: without it a resumed
     // task is "blocked: missing_task".
     const registry = createRegistry();
-    registry.install(defineExtension({ name: 'opc.work', tasks: [WorkTaskDefinition] }));
+    registry.install(
+      defineExtension({
+        name: 'opc.work',
+        tasks: [WorkTaskDefinition],
+        hooks: [toolCallStopReasonCompatHook()],
+      }),
+    );
     // 动作流（W6）：工具调用 → `task_trace`。装在这里而不是每个工具里，
     // 因为它是"所有调用的旁听者"，不该由哪个工具自己负责。
     registry.install(createTraceExtension({ scopeKey: subject.id }));
@@ -2738,7 +2834,7 @@ export class WorkService {
      * 这里只做一件额外的事：把"服务器换了工具"的热更新指向**这一个**注册表——
      * 注册表会重建（换栈、改配置），而挂载是复用的。
      */
-    const mcp = await this.mcpMountFor(subject.id);
+    const mcp = await this.mcpMountFor(subject.id, subject.ownerId);
     if (mcp) {
       mcp.refreshTarget = (extension) => registry.install(filterExtensionTools(extension, policy));
     }
@@ -3363,6 +3459,9 @@ export class WorkService {
     if (!isChild) this.threads.setState(threadId, outcome.state);
 
     if (outcome.report) {
+      const resultBlocks = this.taskResultBlocks.get(task.id);
+      this.taskResultBlocks.delete(task.id);
+
       this.threads.addReport({
         threadId,
         ...outcome.report,
@@ -3378,6 +3477,7 @@ export class WorkService {
                 : 'waiting',
           conclusion: outcome.report.body,
           artifacts: task.artifacts,
+          ...(resultBlocks && resultBlocks.length > 0 ? { blocks: resultBlocks } : {}),
           acceptance: task.acceptance ?? null,
           evidence: (task.records ?? []).map((record) => ({
             kind: record.kind === 'event' ? ('source' as const) : ('record' as const),

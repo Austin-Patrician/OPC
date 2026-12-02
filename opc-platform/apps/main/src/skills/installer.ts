@@ -36,6 +36,20 @@ export const CURATED_SKILL_SOURCES = [
   },
 ] as const;
 
+/**
+ * Optional first-party external skill repository aliases.
+ * Not bundled into Buddy's installer and not fetched by default `curated` listing,
+ * keeping default prompt tokens and binary size minimal while enabling on-demand install.
+ */
+export const OPTIONAL_SKILL_SOURCES = [
+  {
+    id: 'netease',
+    label: 'NetEase Cloud Music Skills',
+    owner: 'NetEase',
+    repo: 'skills',
+  },
+] as const;
+
 export type ParsedSkillSource =
   | {
       kind: 'github';
@@ -259,14 +273,23 @@ export function parseSkillSource(rawSource: string, workspace?: string): ParsedS
     }
   }
 
-  // 2. Curated catalog shortcuts.
-  const curated = CURATED_SKILL_SOURCES.find((item) => item.id === trimmed.toLowerCase());
+  // 2. Curated & optional catalog shortcuts.
+  const lowered = trimmed.toLowerCase();
+  const curated = CURATED_SKILL_SOURCES.find((item) => item.id === lowered);
   if (curated) {
     return {
       kind: 'github',
       owner: curated.owner,
       repo: curated.repo,
       subpath: curated.subpath,
+    };
+  }
+  const optional = OPTIONAL_SKILL_SOURCES.find((item) => item.id === lowered);
+  if (optional) {
+    return {
+      kind: 'github',
+      owner: optional.owner,
+      repo: optional.repo,
     };
   }
 
@@ -836,7 +859,7 @@ export class SkillInstallerService {
 
     const parsed = parseSkillSource(requested);
     if (parsed.kind !== 'github') {
-      throw new Error('浏览技能目录仅支持 GitHub 仓库、skills.sh 链接或内置精选别名（curated / openai / anthropic）。');
+      throw new Error('浏览技能目录仅支持 GitHub 仓库、skills.sh 链接或内置精选别名（curated / openai / anthropic / netease）。');
     }
 
     const subpath = normalizeRelativeSubpath(input.path) ?? parsed.subpath;

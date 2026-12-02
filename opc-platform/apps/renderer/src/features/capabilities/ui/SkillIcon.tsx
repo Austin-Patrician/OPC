@@ -8,6 +8,9 @@ type SkillKind =
   | 'convert'
   | 'slides'
   | 'video'
+  | 'meeting'
+  | 'receipt'
+  | 'meal'
   | 'code'
   | 'json'
   | 'design'
@@ -44,6 +47,18 @@ const KIND_GRADIENT: Record<SkillKind, GradientSpec> = {
     stops: ['#E879F9', '#C026D3', '#86198F'],
     shadow: 'shadow-[0_4px_12px_-3px_rgba(192,38,211,0.42)]',
   },
+  meeting: {
+    stops: ['#38BDF8', '#0284C7', '#0369A1'],
+    shadow: 'shadow-[0_4px_12px_-3px_rgba(2,132,199,0.42)]',
+  },
+  receipt: {
+    stops: ['#FACC15', '#D97706', '#B45309'],
+    shadow: 'shadow-[0_4px_12px_-3px_rgba(217,119,6,0.42)]',
+  },
+  meal: {
+    stops: ['#84CC16', '#65A30D', '#3F6212'],
+    shadow: 'shadow-[0_4px_12px_-3px_rgba(101,163,13,0.42)]',
+  },
   code: {
     stops: ['#64748B', '#334155', '#0F172A'],
     shadow: 'shadow-[0_4px_12px_-3px_rgba(51,65,85,0.4)]',
@@ -76,6 +91,11 @@ function detectSkillKind(nameOrId: string): SkillKind {
   if (key.includes('convert') || key.includes('markdown')) return 'convert';
   if (key.includes('ppt') || key.includes('slide')) return 'slides';
   if (key.includes('video') || key.includes('film') || key.includes('reel')) return 'video';
+  if (key.includes('meeting') || key.includes('minute')) return 'meeting';
+  if (key.includes('receipt') || key.includes('invoice') || key.includes('expense')) return 'receipt';
+  if (key.includes('meal') || key.includes('cook') || key.includes('recipe') || key.includes('diet')) {
+    return 'meal';
+  }
   if (key.includes('code') || key.includes('dev')) return 'code';
   if (key.includes('json') || key.includes('schema')) return 'json';
   if (key.includes('install')) return 'installer';
@@ -267,6 +287,88 @@ function renderArtwork(kind: SkillKind) {
           <rect x="28" y="14.9" width="3" height="1.8" rx="0.8" fill="#A21CAF" fillOpacity="0.55" />
           {/* Crisp play triangle */}
           <path d="M19.2 21.4c0-.7.8-1.1 1.4-.7l6.4 4.1c.5.3.5 1.1 0 1.4l-6.4 4.1c-.6.4-1.4 0-1.4-.7v-8.2Z" fill="#C026D3" />
+        </g>
+      );
+
+    case 'meeting':
+      return (
+        <g>
+          {/* Clipboard backing */}
+          <rect x="11" y="10.5" width="22" height="25" rx="3" fill="#FFFFFF" fillOpacity="0.96" />
+          {/* Top metal clip */}
+          <rect x="16.5" y="7.5" width="11" height="4.8" rx="2.2" fill="#E0F2FE" />
+          <rect x="19" y="9.2" width="6" height="1.4" rx="0.7" fill="#0284C7" fillOpacity="0.55" />
+          {/* Action item 1 checkmark + line */}
+          <path
+            d="m14.5 18 1.5 1.5 3-3"
+            stroke="#0284C7"
+            strokeWidth="1.9"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <rect x="21" y="17.2" width="8.5" height="2" rx="1" fill="#0284C7" fillOpacity="0.45" />
+          {/* Action item 2 checkmark + line */}
+          <path
+            d="m14.5 24 1.5 1.5 3-3"
+            stroke="#0284C7"
+            strokeWidth="1.9"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <rect x="21" y="23.2" width="7" height="2" rx="1" fill="#0284C7" fillOpacity="0.35" />
+          {/* Summary line */}
+          <circle cx="16.2" cy="29.8" r="1.3" fill="#0284C7" fillOpacity="0.55" />
+          <rect x="21" y="28.8" width="8.5" height="2" rx="1" fill="#0284C7" fillOpacity="0.25" />
+        </g>
+      );
+
+    case 'receipt':
+      return (
+        <g>
+          {/* Serrated invoice/receipt sheet */}
+          <path
+            d="M12 11a2.5 2.5 0 0 1 2.5-2.5h15A2.5 2.5 0 0 1 32 11v24l-3.3-2.2-3.3 2.2-3.4-2.2-3.4 2.2-3.3-2.2L12 35V11Z"
+            fill="#FFFFFF"
+            fillOpacity="0.96"
+          />
+          {/* Top title accent */}
+          <rect x="15.5" y="12.5" width="9" height="2.4" rx="1.2" fill="#D97706" fillOpacity="0.82" />
+          {/* Expense ledger rows */}
+          <rect x="15.5" y="17.8" width="13" height="2" rx="1" fill="#D97706" fillOpacity="0.32" />
+          <rect x="15.5" y="22" width="10.5" height="2" rx="1" fill="#D97706" fillOpacity="0.24" />
+          {/* Divider + total highlight */}
+          <path d="M15.5 26.5h13" stroke="#D97706" strokeOpacity="0.24" strokeWidth="1.2" strokeDasharray="2 2" />
+          <rect x="15.5" y="28.3" width="6.5" height="2.2" rx="1.1" fill="#D97706" fillOpacity="0.4" />
+          <rect x="23.5" y="28.3" width="5" height="2.2" rx="1.1" fill="#D97706" fillOpacity="0.9" />
+        </g>
+      );
+
+    case 'meal':
+      return (
+        <g>
+          {/* Gentle steam arcs */}
+          <path
+            d="M17.5 16.5c0-1.6 1.3-2.2 1.3-3.8M22 15.5c0-1.6 1.3-2.2 1.3-3.8M26.5 16.5c0-1.6 1.3-2.2 1.3-3.8"
+            stroke="#FFFFFF"
+            strokeOpacity="0.9"
+            strokeWidth="1.9"
+            strokeLinecap="round"
+          />
+          {/* Serving bowl */}
+          <path
+            d="M10.5 21.5h23c0 6.1-5 11-11.5 11s-11.5-4.9-11.5-11Z"
+            fill="#FFFFFF"
+            fillOpacity="0.96"
+          />
+          {/* Rim highlight & bowl base */}
+          <path d="M9.5 21.5h25" stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" />
+          <rect x="17" y="33.2" width="10" height="2.2" rx="1.1" fill="#FFFFFF" fillOpacity="0.88" />
+          {/* Fresh herb leaf mark on bowl */}
+          <path
+            d="M18.2 27.6c1.5 1.8 3.2 2.4 5 1.9 1.6-.4 2.7-1.6 3.1-3.3-1.8-.3-3.7.1-5.1 1-1 .6-2 .5-3 .4Z"
+            fill="#65A30D"
+            fillOpacity="0.85"
+          />
         </g>
       );
 

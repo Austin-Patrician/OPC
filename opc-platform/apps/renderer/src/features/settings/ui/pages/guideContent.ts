@@ -526,19 +526,24 @@ const ZH_CONTENT: GuideLocaleContent = {
       id: 'mcp-extensions',
       category: 'integrations',
       badge: 'optional',
-      title: 'MCP 服务与本机扩展工具',
-      shortDesc: '接入第三方 Stdio / HTTP MCP 工具或开发者插件',
-      summary: '标准连接企业数据库、内部 API 或各类第三方 MCP Tool，精细控制工具发现与审批策略。',
+      title: '官方连接器、MCP 服务与本机扩展',
+      shortDesc: 'OAuth 2.1 一键授权生活/效率服务、标准 MCP 与本机扩展',
+      summary: '内置官方合规连接器目录（支持滴答清单、飞常准、Notion、Canva 等一键 OAuth，以及高德/麦当劳/滴滴等官方加密 Key 接入），并完整兼容标准 Streamable HTTP / stdio MCP。',
       supports: [
         {
-          name: 'MCP 服务器管理',
-          tag: 'Stdio / HTTP',
-          detail: '支持按「按需延迟加载 deferred」「直接注入」「隐藏」管理暴露方式，提供连线探测与单工具名单展开。',
+          name: '官方 OAuth 2.1 一键连接器',
+          tag: 'DCR · PKCE · 本地加密',
+          detail: '纯本机回环回调与系统密钥环加密托管 Token（含自动刷新与取消/手动回调兜底），免自建后端、不接民间爬虫。',
         },
         {
-          name: '高风险审批隔离',
+          name: '标准 MCP 协议与加密凭据库',
+          tag: 'Streamable HTTP / stdio',
+          detail: '支持按需延迟加载（deferred）、自定义 Headers/Env、高级 OAuth 参数、mcp.json 一键导入，敏感 Key 加密存在独立文件绝不明文落盘。',
+        },
+        {
+          name: '高风险审批与交易护栏',
           tag: 'Approval Gate',
-          detail: '可为单个 MCP 配置自动放行或维持人工审批，确保写库与发外请求安全可控。',
+          detail: '自动识别破坏性/外部写入工具并对点餐、叫车等消费动作启用兜底人工确认，支持按单工具细粒度配置。',
         },
         {
           name: '本机扩展（Extensions）',
@@ -548,11 +553,15 @@ const ZH_CONTENT: GuideLocaleContent = {
       ],
       howToSteps: [
         {
-          title: '添加服务并测通',
-          detail: '打开「MCP」页面新增配置并填好运行命令或远端地址（暴露策略建议维持 deferred），保存后点测试连接即可使用。',
+          title: '从官方目录一键授权或配置 Key',
+          detail: '打开「MCP」页面，在官方目录中点击「连接并授权」于浏览器完成个人账号授权，或为高德/麦当劳/滴滴填入个人官方 Key 并测通。',
+        },
+        {
+          title: '自定义接入标准 MCP 服务',
+          detail: '点右上角「自定义 MCP」，可通过表单或直接粘贴标准 mcpServers JSON 导入任意 Streamable HTTP / stdio 服务。',
         },
       ],
-      keywords: ['mcp', 'stdio', 'http', 'sse', '扩展', 'extension', 'deferred', '插件', '工具清单'],
+      keywords: ['mcp', 'oauth', 'dcr', 'stdio', 'http', '高德', '滴答清单', '飞常准', '麦当劳', '滴滴', 'notion', '扩展', 'extension', 'deferred'],
       targets: [
         { label: 'MCP 服务', to: '/settings?page=mcp' },
         { label: '扩展与工具目录', to: '/settings?page=capabilitiesExtensions' },
@@ -1315,19 +1324,24 @@ const EN_CONTENT: GuideLocaleContent = {
       id: 'mcp-extensions',
       category: 'integrations',
       badge: 'optional',
-      title: 'MCP Servers & Local Pi Extensions',
-      shortDesc: 'Stdio / HTTP tool servers, lazy loading & developer plugins',
-      summary: 'Connect company APIs or databases over MCP while keeping prompt bloat and approvals under control.',
+      title: 'Official Connectors, MCP Servers & Extensions',
+      shortDesc: 'One-click OAuth 2.1 personal connectors, standard MCP & local plugins',
+      summary: 'Connect official personal & lifestyle services via local-first OAuth 2.1 or encrypted keys, plus any standard Streamable HTTP / stdio MCP server.',
       supports: [
         {
-          name: 'MCP server connections',
-          tag: 'Stdio / HTTP',
-          detail: 'Per-server exposure modes (deferred lazy-load, direct, hidden), live connection tests, and tool lists.',
+          name: 'One-click OAuth 2.1 connectors',
+          tag: 'DCR · PKCE · Local Keychain',
+          detail: 'RFC 8252 loopback sign-in with OS keychain token encryption, refresh locking, cancel/manual-URL fallback, and official endpoints only.',
         },
         {
-          name: 'Per-server approval guard',
+          name: 'Standard MCP & encrypted secret vault',
+          tag: 'Streamable HTTP / stdio',
+          detail: 'Deferred tool search, custom headers/env, advanced OAuth overrides, and mcp.json import with secrets stored encrypted outside mcp.json.',
+        },
+        {
+          name: 'Approval & transaction guardrails',
           tag: 'Approval Gate',
-          detail: 'Choose whether calls run automatically or prompt you for confirmation before external writes.',
+          detail: 'Enforces human confirmation for destructive/external-write tools and transaction actions (food ordering, ride booking) with per-tool overrides.',
         },
         {
           name: 'Local Pi extensions',
@@ -1337,11 +1351,15 @@ const EN_CONTENT: GuideLocaleContent = {
       ],
       howToSteps: [
         {
-          title: 'Connect an MCP endpoint',
-          detail: 'Add a stdio command or HTTP URL in MCP, keep deferred exposure if unsure, save, and test connection.',
+          title: 'Authorize an official connector',
+          detail: 'Open MCP, click Connect & Authorize on any OAuth connector, or enter your official personal key for Amap, DiDi, or McDonald’s.',
+        },
+        {
+          title: 'Add a custom MCP endpoint',
+          detail: 'Click Custom MCP to configure a Streamable HTTP / stdio server or paste a standard mcpServers JSON snippet.',
         },
       ],
-      keywords: ['mcp', 'stdio', 'http', 'sse', 'extension', 'deferred', 'tools'],
+      keywords: ['mcp', 'oauth', 'dcr', 'stdio', 'http', 'notion', 'todoist', 'dida365', 'variflight', 'amap', 'extension', 'deferred', 'tools'],
       targets: [
         { label: 'MCP servers', to: '/settings?page=mcp' },
         { label: 'Extensions & tools', to: '/settings?page=capabilitiesExtensions' },

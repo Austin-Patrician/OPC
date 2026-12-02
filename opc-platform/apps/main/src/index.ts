@@ -21,6 +21,7 @@ import {
 } from './chat/conversationArtifacts';
 import { readMcpConfig } from './mcp/config';
 import { closeAllMcpConnections, configureMcpAuth } from './mcp/connection';
+import { configureMcpSecrets } from './mcp/secrets';
 import { loadSmokeScript } from './smoke';
 import { MarkdownMemoryStore } from './memory/markdownMemoryStore';
 import { MemorySearchIndex } from './memory/memorySearchIndex';
@@ -339,7 +340,6 @@ function logTick(report: TickReport): void {
   ) {
     return;
   }
-  console.warn('[router]', report);
 }
 
 /**
@@ -739,6 +739,7 @@ async function bootstrap(): Promise<void> {
   // 一个服务器连不上只会让它的工具不在，不影响别的、也不影响这个应用能不能开。
   // OAuth 的 token 存在 userData 下（加密）：和模型的凭据分开放，两件事生命周期不一样。
   configureMcpAuth(appPaths.userData);
+  configureMcpSecrets(appPaths.userData);
   const readMcp = () => readMcpConfig({ userDataDir: appPaths.userData }).servers;
   const mcpConfigured = readMcp();
   if (mcpConfigured.length > 0) {
@@ -753,7 +754,7 @@ async function bootstrap(): Promise<void> {
     faults: systemEvents,
     paths: appPaths,
     upsertTaskCard: () => undefined,
-    onApprovalCard: ({ report, task, tool, browser, desktop, shell }) => {
+    onApprovalCard: ({ report, task, tool, browser, desktop, shell, mcp }) => {
       const conversationId = chat?.ensureAssistant();
       if (!conversationId) return;
       chat?.appendApprovalCard(conversationId, {
@@ -762,6 +763,7 @@ async function bootstrap(): Promise<void> {
         threadId: report.threadId,
         taskId: task.id,
         tool,
+        ...(mcp ? { mcp } : {}),
         ...(browser ? { browser } : {}),
         ...(desktop ? { desktop } : {}),
         ...(shell ? { shell } : {}),
@@ -1251,7 +1253,10 @@ async function bootstrap(): Promise<void> {
     shellExecution: shellExecutionSettings,
     billingSettings,
     usage,
-    auth: new AuthService(() => modelConfig.runtime.createModels(), credentialStore),
+    auth: new AuthService(() => modelConfig.runtime.createModels(), credentialStore, {
+      getDeviceId: () => modelConfig.getOrCreateDeviceId(),
+      agentName: 'Buddy',
+    }),
     workspaceRoot: appPaths.workspaceDir,
     threads,
     startGoal,

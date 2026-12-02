@@ -1,66 +1,101 @@
-import { useCallback, useEffect, useState } from 'react';
-import {
-  ChevronDown,
-  KeyRound,
-  Loader2,
-  LogOut,
-  Plug,
-  Plus,
-  RefreshCw,
-  RotateCw,
-  Trash2,
-  X,
-} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Loader2, Plus, RefreshCw, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { McpServerView, McpToolView } from '@opc/shared/ipc';
-import { StatStrip } from '@/features/capabilities/ui/CapabilityPrimitives';
+import type { McpServerDraft, McpServerView, McpToolView } from '@opc/shared/ipc';
 import {
-  buttonClass,
-  PageHeader,
-  Section,
-  StatusBadge,
-  Toggle,
-} from '@/features/settings/ui/kit';
+  findMcpConnectorById,
+  findMcpConnectorByServerName,
+  findMcpConnectorByUrl,
+  getPresetTransport,
+  MCP_CONNECTOR_CATALOG,
+  MCP_CONNECTOR_CATEGORIES,
+  type McpConnectorCategory,
+  type McpConnectorPreset,
+} from '@opc/shared/mcpCatalog';
+import { FilterPills, FilterToolbar } from '@/features/capabilities/ui/CapabilityPrimitives';
+import { buttonClass, PageHeader } from '@/features/settings/ui/kit';
 import { cn } from '@/shared/lib/cn';
-import { Select } from '@/shared/ui/Select';
+import { McpCustomServerModal } from './McpCustomServerModal';
+import { McpSecretSetupDialog } from './McpSecretSetupDialog';
+import { McpServerManageDialog } from './McpServerManageDialog';
+import { McpServiceCard, type UnifiedMcpService } from './McpServiceCard';
 
-interface Draft {
-  name: string;
-  transport: 'stdio' | 'http';
-  target: string;
-  exposure: 'deferred' | 'direct' | 'hidden';
-  autoApprove: boolean;
-  description: string;
+type ViewFilter = 'all' | 'connected' | 'oauth' | 'secret';
+type CategoryFilter = 'all' | McpConnectorCategory | 'custom';
+
+function matchPresetForServer(server: McpServerView): McpConnectorPreset | undefined {
+  return (
+    findMcpConnectorById(server.connectorId) ??
+    findMcpConnectorByServerName(server.name) ??
+    (server.transport === 'http' ? findMcpConnectorByUrl(server.target) : undefined)
+  );
 }
 
-const EMPTY: Draft = {
-  name: '',
-  transport: 'stdio',
-  target: '',
-  exposure: 'deferred',
-  autoApprove: false,
-  description: '',
-};
+function authKindOfServer(server: McpServerView): 'oauth' | 'secret' | 'none' {
+  if (
+    server.authStatus === 'signed-in' ||
+    server.authStatus === 'signed-out' ||
+    server.authStatus === 'needs-reauth' ||
+    server.oauthConfigured
+  ) {
+    return 'oauth';
+  }
+  if (server.authStatus === 'secret-configured' || server.authStatus === 'secret-missing') {
+    return 'secret';
+  }
+  return 'none';
+}
+
+function isServerAuthReady(server: McpServerView): boolean {
+  return (
+    server.authStatus === 'signed-in' ||
+    server.authStatus === 'secret-configured' ||
+    server.authStatus === 'none'
+  );
+}
+
+function serverNeedsAttention(server: McpServerView): boolean {
+  return (
+    Boolean(server.error) ||
+    server.authStatus === 'needs-reauth' ||
+    server.authStatus === 'signed-out' ||
+    server.authStatus === 'secret-missing'
+  );
+}
 
 /**
- * 外部能力（MCP）设置页：`mcp.json` 编辑器、连通性测试与高风险工具策略。
+ * 外部服务（MCP）统一视图：
+ * - 将已接入服务、官方连接器与自定义 MCP 合并为单一目录（同一服务只出现一次）
+ * - 使用各服务官方 Brand Icon，卡片内保留启停与一键连接/管理，细节收纳进原生 `<dialog>` 弹窗
  */
 export function McpPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const isZh = i18n.language.toLowerCase().startsWith('zh');
+
   const [servers, setServers] = useState<McpServerView[]>([]);
   const [sources, setSources] = useState<string[]>([]);
-  const [draft, setDraft] = useState<Draft>(EMPTY);
-  const [showAddForm, setShowAddForm] = useState(false);
+  const [viewFilter, setViewFilter] = useState<ViewFilter>('all');
+  const [category, setCategory] = useState<CategoryFilter>('all');
+  const [query, setQuery] = useState('');
+
+  const [showCustomForm, setShowCustomForm] = useState(false);
+  const [secretPreset, setSecretPreset] = useState<McpConnectorPreset | null>(null);
+  const [managingServerName, setManagingServerName] = useState<string | null>(null);
+
   const [busy, setBusy] = useState<string | null>(null);
+  const [busyPresetId, setBusyPresetId] = useState<string | null>(null);
+  const [activeLoginServer, setActiveLoginServer] = useState<string | null>(null);
+  const [showManualCallback, setShowManualCallback] = useState(false);
+  const [manualCallbackUrl, setManualCallbackUrl] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState<string | null>(null);
   const [tools, setTools] = useState<Record<string, McpToolView[]>>({});
   const [toolsError, setToolsError] = useState<Record<string, string>>({});
 
   const load = useCallback(async () => {
     if (!window.opc?.mcp) return;
+    setLoading(true);
     try {
       const next = await window.opc.mcp.list();
       setServers(next.servers);
@@ -77,27 +112,164 @@ export function McpPage() {
     void load();
   }, [load]);
 
-  const save = async () => {
+  const saveCustom = async (draft: McpServerDraft): Promise<boolean> => {
     setBusy('save');
     try {
-      const next = await window.opc!.mcp.save({
-        name: draft.name.trim(),
-        transport: draft.transport,
-        target: draft.target.trim(),
-        exposure: draft.exposure,
-        autoApprove: draft.autoApprove,
-        ...(draft.description.trim() ? { description: draft.description.trim() } : {}),
-      });
+      const next = await window.opc!.mcp.save(draft);
       setServers(next.servers);
       setSources(next.sources);
-      setDraft(EMPTY);
-      setShowAddForm(false);
       setNotice(t('settings.mcp.saved'));
+      setError(null);
+      return true;
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const importJson = async (rawJson: string): Promise<boolean> => {
+    setBusy('save');
+    try {
+      const result = await window.opc!.mcp.importJson(rawJson);
+      setServers(result.servers);
+      setSources(result.sources);
+      if (result.imported.length === 0) {
+        const skippedReason = result.skipped.map((s) => `${s.name}: ${s.reason}`).join('；');
+        setError(skippedReason || t('settings.mcp.importNone'));
+        return false;
+      }
+      const skipNote =
+        result.skipped.length > 0
+          ? `（已跳过 ${result.skipped.length} 项：${result.skipped.map((s) => `${s.name} ${s.reason}`).join('、')}）`
+          : '';
+      setNotice(
+        t('settings.mcp.importDone', {
+          count: result.imported.length,
+          names: result.imported.join('、'),
+        }) + skipNote,
+      );
+      setError(null);
+      return true;
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const connectOAuthPreset = async (preset: McpConnectorPreset) => {
+    setBusyPresetId(preset.id);
+    setActiveLoginServer(preset.serverName);
+    setShowManualCallback(false);
+    setManualCallbackUrl('');
+    setError(null);
+    setNotice(
+      t('settings.mcp.waitingBrowserAuth', {
+        name: isZh ? preset.nameZh : preset.nameEn,
+      }),
+    );
+    try {
+      const result = await window.opc!.mcp.connectPreset({ presetId: preset.id });
+      setServers(result.servers);
+      setSources(result.sources);
+      if (!result.ok) {
+        if (result.cancelled) {
+          setNotice(t('settings.mcp.authCancelled'));
+        } else {
+          setError(result.error ?? t('settings.mcp.authFailed'));
+          setNotice(null);
+        }
+        return;
+      }
+      setNotice(
+        result.server?.tools !== undefined
+          ? t('settings.mcp.connectSuccessCount', {
+              name: isZh ? preset.nameZh : preset.nameEn,
+              tools: result.server.tools,
+            })
+          : t('settings.mcp.signedInNotice', {
+              name: isZh ? preset.nameZh : preset.nameEn,
+            }),
+      );
       setError(null);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
+      setNotice(null);
     } finally {
-      setBusy(null);
+      setBusyPresetId(null);
+      setActiveLoginServer(null);
+      setShowManualCallback(false);
+    }
+  };
+
+  const connectSecretPreset = async (
+    preset: McpConnectorPreset,
+    secretValue: string,
+  ): Promise<boolean> => {
+    setBusyPresetId(preset.id);
+    setError(null);
+    try {
+      const result = await window.opc!.mcp.connectPreset({
+        presetId: preset.id,
+        secretValue,
+      });
+      setServers(result.servers);
+      setSources(result.sources);
+      const displayName = isZh ? preset.nameZh : preset.nameEn;
+      if (!result.ok) {
+        setError(result.error ?? t('settings.mcp.testFailed', { name: displayName, reason: '' }));
+        return false;
+      }
+      setNotice(
+        t('settings.mcp.connectSuccessCount', {
+          name: displayName,
+          tools: result.server?.tools ?? 0,
+        }),
+      );
+      return true;
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+      return false;
+    } finally {
+      setBusyPresetId(null);
+    }
+  };
+
+  const connectDirectPreset = async (preset: McpConnectorPreset): Promise<void> => {
+    const displayName = isZh ? preset.nameZh : preset.nameEn;
+    setBusyPresetId(preset.id);
+    setError(null);
+    setNotice(
+      t(
+        getPresetTransport(preset) === 'stdio'
+          ? 'settings.mcp.startingDirectNotice'
+          : 'settings.mcp.connectingDirectNotice',
+        { name: displayName },
+      ),
+    );
+    try {
+      const result = await window.opc!.mcp.connectPreset({ presetId: preset.id });
+      setServers(result.servers);
+      setSources(result.sources);
+      if (!result.ok) {
+        setError(result.error ?? t('settings.mcp.testFailed', { name: displayName, reason: '' }));
+        setNotice(null);
+        return;
+      }
+      setNotice(
+        t('settings.mcp.connectSuccessCount', {
+          name: displayName,
+          tools: result.server?.tools ?? 0,
+        }),
+      );
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+      setNotice(null);
+    } finally {
+      setBusyPresetId(null);
     }
   };
 
@@ -124,6 +296,11 @@ export function McpPage() {
 
   const signIn = async (name: string) => {
     setBusy(`auth:${name}`);
+    setActiveLoginServer(name);
+    setShowManualCallback(false);
+    setManualCallbackUrl('');
+    setError(null);
+    setNotice(t('settings.mcp.waitingBrowserAuth', { name }));
     try {
       const next = await window.opc!.mcp.login(name);
       setServers(next.servers);
@@ -131,8 +308,31 @@ export function McpPage() {
       setNotice(t('settings.mcp.signedInNotice', { name }));
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
+      setNotice(null);
     } finally {
       setBusy(null);
+      setActiveLoginServer(null);
+      setShowManualCallback(false);
+    }
+  };
+
+  const cancelLogin = async (name: string) => {
+    await window.opc?.mcp.cancelLogin(name);
+    setActiveLoginServer(null);
+    setShowManualCallback(false);
+    setNotice(t('settings.mcp.authCancelled'));
+  };
+
+  const submitManualCallback = async () => {
+    if (!activeLoginServer || !manualCallbackUrl.trim()) return;
+    const res = await window.opc!.mcp.completeLoginWithUrl(
+      activeLoginServer,
+      manualCallbackUrl.trim(),
+    );
+    if (!res.ok) {
+      setError(t('settings.mcp.manualCallbackFailed'));
+    } else {
+      setManualCallbackUrl('');
     }
   };
 
@@ -143,6 +343,22 @@ export function McpPage() {
       setServers(next.servers);
       setSources(next.sources);
       setNotice(t('settings.mcp.signedOutNotice', { name }));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const setEnabled = async (name: string, enabled: boolean) => {
+    setBusy(`enable:${name}`);
+    try {
+      const next = await window.opc!.mcp.setEnabled(name, enabled);
+      setServers(next.servers);
+      setSources(next.sources);
+      setNotice(
+        t(enabled ? 'settings.mcp.enabledNotice' : 'settings.mcp.disabledNotice', { name }),
+      );
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -185,11 +401,12 @@ export function McpPage() {
     }
   };
 
-  const loadTools = async (name: string) => {
+  const loadTools = useCallback(async (name: string) => {
+    if (!window.opc?.mcp) return;
     setBusy(`tools:${name}`);
     setToolsError((previous) => ({ ...previous, [name]: '' }));
     try {
-      const next = await window.opc!.mcp.listTools(name);
+      const next = await window.opc.mcp.listTools(name);
       setTools((previous) => ({ ...previous, [name]: next }));
     } catch (caught) {
       setToolsError((previous) => ({
@@ -199,16 +416,7 @@ export function McpPage() {
     } finally {
       setBusy(null);
     }
-  };
-
-  const toggleTools = (name: string) => {
-    if (expanded === name) {
-      setExpanded(null);
-      return;
-    }
-    setExpanded(name);
-    if (!tools[name]) void loadTools(name);
-  };
+  }, []);
 
   const setToolAutoApprove = async (server: string, tool: McpToolView, enabled: boolean) => {
     setBusy(`tool:${server}:${tool.name}`);
@@ -257,9 +465,117 @@ export function McpPage() {
     }
   };
 
-  const enabledCount = servers.filter((server) => server.enabled).length;
-  const autoApproveCount = servers.filter((server) => server.autoApprove).length;
-  const addFormVisible = showAddForm || (!loading && servers.length === 0);
+  // Merge installed servers and the official catalog into a single deduplicated directory.
+  const { unifiedItems, serverByPresetId, hasCustomServers } = useMemo(() => {
+    const matchedByPreset = new Map<string, McpServerView>();
+    const customServers: McpServerView[] = [];
+
+    for (const server of servers) {
+      const preset = matchPresetForServer(server);
+      if (preset && !matchedByPreset.has(preset.id)) {
+        matchedByPreset.set(preset.id, server);
+      } else {
+        customServers.push(server);
+      }
+    }
+
+    const customItems: UnifiedMcpService[] = customServers.map((server) => ({
+      key: `custom:${server.name}`,
+      server,
+      title: server.name,
+      summary: server.description?.trim() || server.target,
+      category: 'custom',
+      authKind: authKindOfServer(server),
+      installed: true,
+      healthy: server.enabled && isServerAuthReady(server) && !server.error,
+      needsAttention: serverNeedsAttention(server),
+    }));
+
+    const catalogItems: UnifiedMcpService[] = MCP_CONNECTOR_CATALOG.map((preset) => {
+      const server = matchedByPreset.get(preset.id);
+      return {
+        key: `preset:${preset.id}`,
+        preset,
+        ...(server ? { server } : {}),
+        title: isZh ? preset.nameZh : preset.nameEn,
+        summary: isZh ? preset.summaryZh : preset.summaryEn,
+        category: preset.category,
+        authKind: preset.auth.kind,
+        installed: server !== undefined,
+        healthy:
+          server !== undefined && server.enabled && isServerAuthReady(server) && !server.error,
+        needsAttention: server !== undefined && serverNeedsAttention(server),
+      };
+    });
+
+    const rank = (item: UnifiedMcpService): number => {
+      if (!item.installed) return 3;
+      if (item.needsAttention) return 0;
+      if (item.server?.enabled) return 1;
+      return 2;
+    };
+
+    const merged = [...customItems, ...catalogItems].sort((a, b) => rank(a) - rank(b));
+
+    return {
+      unifiedItems: merged,
+      serverByPresetId: matchedByPreset,
+      hasCustomServers: customItems.length > 0,
+    };
+  }, [isZh, servers]);
+
+  const counts = useMemo(() => {
+    let connected = 0;
+    let enabled = 0;
+    let oauth = 0;
+    let secret = 0;
+    for (const item of unifiedItems) {
+      if (item.installed) connected += 1;
+      if (item.server?.enabled) enabled += 1;
+      if (item.authKind === 'oauth') oauth += 1;
+      else if (item.authKind === 'secret') secret += 1;
+    }
+    return {
+      all: unifiedItems.length,
+      connected,
+      enabled,
+      oauth,
+      secret,
+    };
+  }, [unifiedItems]);
+
+  const effectiveCategory: CategoryFilter =
+    category === 'custom' && !hasCustomServers ? 'all' : category;
+
+  const filteredItems = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return unifiedItems.filter((item) => {
+      if (viewFilter === 'connected' && !item.installed) return false;
+      if (viewFilter === 'oauth' && item.authKind !== 'oauth') return false;
+      if (viewFilter === 'secret' && item.authKind !== 'secret') return false;
+      if (effectiveCategory !== 'all' && item.category !== effectiveCategory) return false;
+      if (!q) return true;
+      return (
+        item.title.toLowerCase().includes(q) ||
+        item.summary.toLowerCase().includes(q) ||
+        item.preset?.nameZh.toLowerCase().includes(q) ||
+        item.preset?.nameEn.toLowerCase().includes(q) ||
+        item.preset?.id.toLowerCase().includes(q) ||
+        item.server?.name.toLowerCase().includes(q) ||
+        item.server?.target.toLowerCase().includes(q)
+      );
+    });
+  }, [effectiveCategory, query, unifiedItems, viewFilter]);
+
+  const categoryOptions: readonly CategoryFilter[] = hasCustomServers
+    ? ['all', ...MCP_CONNECTOR_CATEGORIES, 'custom']
+    : ['all', ...MCP_CONNECTOR_CATEGORIES];
+
+  const managedServer = managingServerName
+    ? servers.find((row) => row.name === managingServerName) ?? null
+    : null;
+  const managedPreset = managedServer ? matchPresetForServer(managedServer) : undefined;
+  const secretServer = secretPreset ? serverByPresetId.get(secretPreset.id) : undefined;
 
   return (
     <>
@@ -280,7 +596,7 @@ export function McpPage() {
             </button>
             <button
               type="button"
-              onClick={() => setShowAddForm((open) => !open)}
+              onClick={() => setShowCustomForm(true)}
               className={buttonClass.primary}
             >
               <Plus className="size-3.5" />
@@ -290,390 +606,225 @@ export function McpPage() {
         }
       />
 
-      {error ? (
-        <div className="mb-4 rounded-xl border border-danger/30 bg-danger/5 px-4 py-3 text-sm text-danger">
-          {error}
-        </div>
-      ) : null}
-      {notice ? (
-        <div className="mb-4 rounded-xl border border-line bg-surface-muted/50 px-4 py-2.5 text-sm text-ink-secondary">
-          {notice}
-        </div>
-      ) : null}
+      <div className="space-y-4">
+        {error ? (
+          <div
+            role="alert"
+            className="flex items-start justify-between gap-3 rounded-xl border border-danger/30 bg-danger/5 px-4 py-2.5 text-xs text-danger"
+          >
+            <span className="leading-relaxed">{error}</span>
+            <button
+              type="button"
+              aria-label={t('common.close')}
+              onClick={() => setError(null)}
+              className="shrink-0 rounded p-0.5 text-danger/70 hover:text-danger"
+            >
+              <X className="size-3.5" />
+            </button>
+          </div>
+        ) : null}
 
-      <div className="space-y-5">
-        <StatStrip
-          items={[
-            { label: t('settings.mcp.statTotal'), value: servers.length },
-            { label: t('settings.mcp.statEnabled'), value: enabledCount, accent: enabledCount > 0 },
-            { label: t('settings.mcp.statAutoApprove'), value: autoApproveCount },
-          ]}
-        />
-
-        {addFormVisible ? (
-          <Section
-            title={t('settings.mcp.add')}
-            description={t('settings.mcp.addHint')}
-            action={
-              servers.length > 0 ? (
+        {activeLoginServer ? (
+          <div className="space-y-2.5 rounded-xl border border-accent/30 bg-accent-soft/40 px-4 py-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-ink">
+                <Loader2 className="size-3.5 animate-spin text-accent-ink" />
+                <span>{t('settings.mcp.waitingBrowserAuth', { name: activeLoginServer })}</span>
+              </div>
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setShowAddForm(false)}
-                  aria-label={t('common.close')}
-                  className="rounded-md p-1 text-ink-tertiary transition-colors hover:bg-surface-muted hover:text-ink"
+                  onClick={() => setShowManualCallback((v) => !v)}
+                  className={buttonClass.secondary}
                 >
-                  <X className="size-4" />
+                  {t('settings.mcp.manualCallbackToggle')}
                 </button>
-              ) : null
-            }
-          >
-            <div className="grid gap-3 px-4 py-4 sm:grid-cols-[11rem_7.5rem_1fr]">
-              <label className="block text-xs text-ink-tertiary">
-                {t('settings.mcp.name')}
-                <input
-                  value={draft.name}
-                  onChange={(event) => setDraft({ ...draft, name: event.target.value })}
-                  placeholder="github"
-                  className="mt-1 h-8 w-full rounded-lg border border-line bg-surface px-2.5 text-sm text-ink outline-none focus:border-accent"
-                />
-              </label>
-              <label className="block text-xs text-ink-tertiary">
-                {t('settings.mcp.transport')}
-                <Select
-                  ariaLabel={t('settings.mcp.transport')}
-                  value={draft.transport}
-                  onValueChange={(value) =>
-                    setDraft({ ...draft, transport: value === 'http' ? 'http' : 'stdio' })
-                  }
-                  className="mt-1"
-                  options={[
-                    { value: 'stdio', label: 'stdio' },
-                    { value: 'http', label: 'HTTP' },
-                  ]}
-                />
-              </label>
-              <label className="block text-xs text-ink-tertiary">
-                {draft.transport === 'stdio' ? t('settings.mcp.command') : t('settings.mcp.url')}
-                <input
-                  value={draft.target}
-                  onChange={(event) => setDraft({ ...draft, target: event.target.value })}
-                  placeholder={
-                    draft.transport === 'stdio'
-                      ? 'npx -y @modelcontextprotocol/server-filesystem .'
-                      : 'https://example.com/mcp'
-                  }
-                  className="mt-1 h-8 w-full rounded-lg border border-line bg-surface px-2.5 font-mono text-xs text-ink outline-none focus:border-accent"
-                />
-              </label>
-              <label className="block text-xs text-ink-tertiary sm:col-span-2">
-                {t('settings.mcp.descriptionField')}
-                <input
-                  value={draft.description}
-                  onChange={(event) => setDraft({ ...draft, description: event.target.value })}
-                  placeholder={t('settings.mcp.descriptionPlaceholder')}
-                  className="mt-1 h-8 w-full rounded-lg border border-line bg-surface px-2.5 text-sm text-ink outline-none focus:border-accent"
-                />
-              </label>
-              <label className="block text-xs text-ink-tertiary">
-                {t('settings.mcp.exposureField')}
-                <Select
-                  ariaLabel={t('settings.mcp.exposureField')}
-                  value={draft.exposure}
-                  onValueChange={(value) =>
-                    setDraft({
-                      ...draft,
-                      exposure:
-                        value === 'direct' || value === 'hidden' ? value : 'deferred',
-                    })
-                  }
-                  className="mt-1"
-                  options={[
-                    { value: 'deferred', label: t('settings.mcp.exposure.deferred') },
-                    { value: 'direct', label: t('settings.mcp.exposure.direct') },
-                    { value: 'hidden', label: t('settings.mcp.exposure.hidden') },
-                  ]}
-                />
-              </label>
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line bg-surface-muted/25 px-4 py-3">
-              <div className="flex items-center gap-2.5">
-                <Toggle
-                  checked={draft.autoApprove}
-                  onChange={(autoApprove) => setDraft({ ...draft, autoApprove })}
-                  label={t('settings.mcp.autoApprove')}
-                />
-                <div>
-                  <span className="block text-xs font-medium text-ink">
-                    {t('settings.mcp.autoApprove')}
-                  </span>
-                  <span className="block text-3xs text-ink-quaternary">
-                    {t('settings.mcp.autoApproveHint')}
-                  </span>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => void save()}
-                disabled={busy === 'save' || !draft.name.trim() || !draft.target.trim()}
-                className={buttonClass.primary}
-              >
-                {busy === 'save' ? <Loader2 className="size-3.5 animate-spin" /> : null}
-                {t('settings.mcp.save')}
-              </button>
-            </div>
-          </Section>
-        ) : null}
-
-        <Section title={t('settings.mcp.installed')} description={t('settings.mcp.installedHint')}>
-          {servers.length === 0 ? (
-            <p className="px-4 py-8 text-center text-sm text-ink-tertiary">
-              {t('settings.mcp.empty')}
-            </p>
-          ) : (
-            <div className="space-y-3 p-4">
-              {servers.map((server) => (
-                <article
-                  key={server.name}
-                  className="overflow-hidden rounded-xl border border-line bg-surface"
+                <button
+                  type="button"
+                  onClick={() => void cancelLogin(activeLoginServer)}
+                  className={buttonClass.secondary}
                 >
-                  <div className="flex flex-wrap items-start justify-between gap-3 px-4 py-3.5">
-                    <div className="flex min-w-0 flex-1 items-start gap-3">
-                      <span
-                        className={cn(
-                          'grid size-9 shrink-0 place-items-center rounded-lg border',
-                          server.enabled
-                            ? 'border-accent/20 bg-accent-soft text-accent-ink'
-                            : 'border-line bg-surface-muted text-ink-tertiary',
-                        )}
-                      >
-                        <Plug className="size-4" />
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h4 className="truncate text-sm font-semibold text-ink">{server.name}</h4>
-                          <StatusBadge
-                            tone={server.enabled ? 'green' : 'gray'}
-                            label={
-                              server.enabled
-                                ? t('settings.mcp.enabled')
-                                : t('settings.mcp.disabled')
-                            }
-                          />
-                          <StatusBadge
-                            tone={server.exposure === 'direct' ? 'blue' : 'gray'}
-                            label={t(`settings.mcp.exposure.${server.exposure}`)}
-                          />
-                          {server.auth ? (
-                            <StatusBadge
-                              tone={server.auth === 'signed-in' ? 'green' : 'amber'}
-                              label={
-                                server.auth === 'signed-in'
-                                  ? t('settings.mcp.signedIn')
-                                  : t('settings.mcp.signedOut')
-                              }
-                            />
-                          ) : null}
-                        </div>
-                        <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                          <code className="max-w-full truncate rounded bg-surface-muted/70 px-2 py-0.5 font-mono text-3xs text-ink-secondary">
-                            {server.target}
-                          </code>
-                          {server.tools !== undefined ? (
-                            <span className="text-3xs text-ink-tertiary tabular-nums">
-                              {t('settings.mcp.counts', {
-                                tools: server.tools,
-                                resources: server.resources ?? 0,
-                              })}
-                            </span>
-                          ) : null}
-                        </div>
-                        {server.error ? (
-                          <div className="mt-1.5 text-xs text-danger">{server.error}</div>
-                        ) : null}
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => toggleTools(server.name)}
-                        className={buttonClass.secondary}
-                        aria-expanded={expanded === server.name}
-                      >
-                        {busy === `tools:${server.name}` ? (
-                          <Loader2 className="size-3.5 animate-spin" />
-                        ) : (
-                          <ChevronDown
-                            className={cn(
-                              'size-3.5 transition-transform',
-                              expanded === server.name && 'rotate-180',
-                            )}
-                          />
-                        )}
-                        {t('settings.mcp.tools')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void test(server.name)}
-                        disabled={busy === `test:${server.name}`}
-                        className={buttonClass.secondary}
-                      >
-                        {busy === `test:${server.name}` ? (
-                          <Loader2 className="size-3.5 animate-spin" />
-                        ) : (
-                          <Plug className="size-3.5" />
-                        )}
-                        {t('settings.mcp.test')}
-                      </button>
-                      {server.auth ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void (server.auth === 'signed-in'
-                              ? signOut(server.name)
-                              : signIn(server.name))
-                          }
-                          disabled={busy === `auth:${server.name}`}
-                          className={buttonClass.secondary}
-                        >
-                          {busy === `auth:${server.name}` ? (
-                            <Loader2 className="size-3.5 animate-spin" />
-                          ) : server.auth === 'signed-in' ? (
-                            <LogOut className="size-3.5" />
-                          ) : (
-                            <KeyRound className="size-3.5" />
-                          )}
-                          {server.auth === 'signed-in'
-                            ? t('settings.mcp.signOut')
-                            : t('settings.mcp.signIn')}
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        onClick={() => void remove(server.name)}
-                        disabled={busy === `remove:${server.name}`}
-                        aria-label={`${t('common.remove')} ${server.name}`}
-                        className={cn(
-                          buttonClass.secondary,
-                          'px-2 text-ink-tertiary hover:border-danger/40 hover:text-danger',
-                        )}
-                      >
-                        <Trash2 className="size-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-3 border-t border-line/70 bg-surface-muted/20 px-4 py-2.5">
-                    <span className="text-xs text-ink-secondary">
-                      {server.autoApprove
-                        ? t('settings.mcp.autoApproveOn')
-                        : t('settings.mcp.autoApproveOff')}
-                    </span>
-                    <Toggle
-                      checked={server.autoApprove}
-                      disabled={busy === `approval:${server.name}`}
-                      onChange={(next) => void setAutoApprove(server.name, next)}
-                      label={`${server.name}: ${t('settings.mcp.autoApprove')}`}
-                    />
-                  </div>
-
-                  {expanded === server.name ? (
-                    <div className="border-t border-line bg-surface-muted/35 px-4 py-3.5">
-                      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-3xs font-semibold tracking-[0.08em] text-ink-quaternary uppercase">
-                          {t('settings.mcp.highImpactTools')}
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            className={buttonClass.secondary}
-                            onClick={() => void bulkToolApproval(server, true)}
-                            disabled={busy === `bulk:${server.name}`}
-                          >
-                            {t('settings.mcp.allAutoApprove')}
-                          </button>
-                          <button
-                            type="button"
-                            className={buttonClass.secondary}
-                            onClick={() => void bulkToolApproval(server, false)}
-                            disabled={busy === `bulk:${server.name}`}
-                          >
-                            {t('settings.mcp.allRequireApproval')}
-                          </button>
-                          <button
-                            type="button"
-                            className={buttonClass.secondary}
-                            onClick={() => void loadTools(server.name)}
-                            disabled={busy === `tools:${server.name}`}
-                            aria-label={t('attention.refresh')}
-                          >
-                            <RotateCw
-                              className={cn(
-                                'size-3.5',
-                                busy === `tools:${server.name}` && 'animate-spin',
-                              )}
-                            />
-                          </button>
-                        </div>
-                      </div>
-
-                      {toolsError[server.name] ? (
-                        <div className="text-xs text-danger">{toolsError[server.name]}</div>
-                      ) : null}
-                      {!toolsError[server.name] && tools[server.name]?.length === 0 ? (
-                        <div className="text-xs text-ink-tertiary">
-                          {t('settings.mcp.noHighImpactTools')}
-                        </div>
-                      ) : null}
-
-                      <div className="space-y-1.5">
-                        {(tools[server.name] ?? []).map((tool) => (
-                          <div
-                            key={tool.name}
-                            className="flex items-center justify-between gap-3 rounded-lg border border-line bg-surface px-3 py-2"
-                          >
-                            <div className="min-w-0 flex-1">
-                              <div className="truncate text-xs font-medium text-ink">
-                                {tool.title ?? tool.name}
-                              </div>
-                              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-3xs text-ink-quaternary">
-                                <code className="truncate font-mono">{tool.name}</code>
-                                {tool.risk.map((risk) => (
-                                  <span
-                                    key={risk}
-                                    className="rounded border border-warning/35 bg-warning/10 px-1.5 py-px text-warning"
-                                  >
-                                    {t(`settings.mcp.risk.${risk}`)}
-                                  </span>
-                                ))}
-                                {tool.overridden ? (
-                                  <span>{t('settings.mcp.customOverride')}</span>
-                                ) : null}
-                              </div>
-                            </div>
-                            <Toggle
-                              checked={tool.autoApprove}
-                              disabled={busy === `tool:${server.name}:${tool.name}`}
-                              onChange={(next) => void setToolAutoApprove(server.name, tool, next)}
-                              label={`${tool.name}: ${t('settings.mcp.autoApprove')}`}
-                            />
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  ) : null}
-                </article>
-              ))}
+                  {t('settings.mcp.cancelAuth')}
+                </button>
+              </div>
             </div>
-          )}
-        </Section>
 
-        {sources.length > 0 ? (
-          <p className="text-2xs text-ink-quaternary">
-            {t('settings.mcp.sources', { files: sources.join('、') })}
-          </p>
+            {showManualCallback ? (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <input
+                  value={manualCallbackUrl}
+                  onChange={(e) => setManualCallbackUrl(e.target.value)}
+                  placeholder="http://127.0.0.1:.../callback?code=...&state=..."
+                  className="h-8 min-w-[16rem] flex-1 rounded-lg border border-line bg-surface px-2.5 font-mono text-xs text-ink outline-none focus:border-accent"
+                />
+                <button
+                  type="button"
+                  disabled={!manualCallbackUrl.trim()}
+                  onClick={() => void submitManualCallback()}
+                  className={buttonClass.primary}
+                >
+                  {t('settings.mcp.manualCallbackSubmit')}
+                </button>
+              </div>
+            ) : null}
+          </div>
+        ) : notice ? (
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface-muted/50 px-4 py-2.5 text-xs text-ink-secondary">
+            <span>{notice}</span>
+            <button
+              type="button"
+              aria-label={t('common.close')}
+              onClick={() => setNotice(null)}
+              className="shrink-0 rounded p-0.5 text-ink-quaternary hover:text-ink"
+            >
+              <X className="size-3.5" />
+            </button>
+          </div>
         ) : null}
+
+        <div className="space-y-2.5">
+          <FilterToolbar
+            query={query}
+            onQueryChange={setQuery}
+            placeholder={t('settings.mcp.searchPlaceholder')}
+            rightSlot={
+              <FilterPills<ViewFilter>
+                label={t('settings.mcp.authFilterLabel')}
+                value={viewFilter}
+                onChange={setViewFilter}
+                options={[
+                  { value: 'all', label: t('settings.mcp.filterAll'), count: counts.all },
+                  {
+                    value: 'connected',
+                    label: t('settings.mcp.filterConnected'),
+                    count: counts.connected,
+                  },
+                  { value: 'oauth', label: t('settings.mcp.filterOAuth'), count: counts.oauth },
+                  { value: 'secret', label: t('settings.mcp.filterSecret'), count: counts.secret },
+                ]}
+              />
+            }
+          />
+
+          <div
+            role="group"
+            aria-label={t('settings.mcp.categories.all')}
+            className="mcp-category-bar flex items-center gap-1.5 overflow-x-auto pb-0.5"
+          >
+            {categoryOptions.map((cat) => {
+              const active = effectiveCategory === cat;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setCategory(cat)}
+                  className={cn(
+                    'shrink-0 rounded-full border px-2.5 py-1 text-xs whitespace-nowrap transition-colors',
+                    active
+                      ? 'border-accent/40 bg-accent-soft font-medium text-accent-ink'
+                      : 'border-transparent bg-surface-muted/65 text-ink-tertiary hover:bg-surface-muted hover:text-ink',
+                  )}
+                >
+                  {t(`settings.mcp.categories.${cat}`)}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {filteredItems.length > 0 ? (
+          <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+            {filteredItems.map((item) => (
+              <McpServiceCard
+                key={item.key}
+                item={item}
+                busy={busy}
+                busyPresetId={busyPresetId}
+                activeLoginServer={activeLoginServer}
+                onToggleEnabled={setEnabled}
+                onConnectOAuth={connectOAuthPreset}
+                onConnectDirect={connectDirectPreset}
+                onCancelLogin={cancelLogin}
+                onSignIn={signIn}
+                onOpenSecretSetup={setSecretPreset}
+                onOpenManage={setManagingServerName}
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="rounded-2xl border border-line/80 bg-surface/50 px-6 py-10 text-center">
+            <p className="text-sm text-ink-tertiary">
+              {viewFilter === 'connected' && counts.connected === 0 && !query.trim()
+                ? t('settings.mcp.emptyConnected')
+                : t('settings.mcp.directoryEmpty')}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setViewFilter('all');
+                setCategory('all');
+                setQuery('');
+              }}
+              className={cn(buttonClass.secondary, 'mt-3')}
+            >
+              {viewFilter === 'connected' && counts.connected === 0
+                ? t('settings.mcp.browseAll')
+                : t('settings.mcp.resetFilters')}
+            </button>
+          </div>
+        )}
+
+        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-3.5 text-xs text-ink-quaternary">
+          <span className="tabular-nums">
+            {t('settings.mcp.summaryFooter', {
+              connected: counts.connected,
+              enabled: counts.enabled,
+              catalog: MCP_CONNECTOR_CATALOG.length,
+            })}
+          </span>
+          {sources.length > 0 ? (
+            <span className="truncate text-2xs">
+              {t('settings.mcp.sources', { files: sources.join('、') })}
+            </span>
+          ) : null}
+        </footer>
       </div>
+
+      <McpCustomServerModal
+        open={showCustomForm}
+        busy={busy === 'save'}
+        onClose={() => setShowCustomForm(false)}
+        onSave={saveCustom}
+        onImportJson={importJson}
+      />
+
+      <McpSecretSetupDialog
+        preset={secretPreset}
+        server={secretServer}
+        busy={secretPreset !== null && busyPresetId === secretPreset.id}
+        onClose={() => setSecretPreset(null)}
+        onSubmit={connectSecretPreset}
+      />
+
+      <McpServerManageDialog
+        server={managedServer}
+        preset={managedPreset}
+        busy={busy}
+        tools={managedServer ? tools[managedServer.name] : undefined}
+        toolsError={managedServer ? toolsError[managedServer.name] : undefined}
+        onClose={() => setManagingServerName(null)}
+        onSetEnabled={setEnabled}
+        onTest={test}
+        onSignIn={signIn}
+        onSignOut={signOut}
+        onOpenSecretSetup={setSecretPreset}
+        onSetAutoApprove={setAutoApprove}
+        onLoadTools={loadTools}
+        onSetToolAutoApprove={setToolAutoApprove}
+        onBulkToolApproval={bulkToolApproval}
+        onRemove={remove}
+      />
     </>
   );
 }

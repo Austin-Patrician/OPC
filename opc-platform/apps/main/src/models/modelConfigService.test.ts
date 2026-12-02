@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openCompanyDatabase, type CompanyDatabase } from '../data/companyDatabase';
+import { FileCredentialStore } from './credentialStore';
 import { ModelConfigService } from './modelConfigService';
 
 /**
@@ -1011,5 +1012,44 @@ describe('ModelConfigService compaction & live Models', () => {
     expect(service.getLiveModelsSync().getModel('live-relay', 'custom-m1')?.contextWindow).toBe(
       272_000,
     );
+  });
+
+  it('persists a stable deviceId UUID, materializes OAuth catalog providers, and reflects OAuth credentials in hasKey', async () => {
+    const credentials = new FileCredentialStore(path.join(dir, 'credentials.json'));
+    const svc = new ModelConfigService(db, credentials);
+
+    const id1 = svc.getOrCreateDeviceId();
+    const id2 = svc.getOrCreateDeviceId();
+    expect(id1).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+    expect(id2).toBe(id1);
+
+    await credentials.modify('openai', async () => ({
+      type: 'oauth',
+      access: 'token-1',
+      refresh: 'refresh-1',
+      expires: Date.now() + 3_600_000,
+    }));
+    const afterOpenAi = await svc.ensureCatalogProvider('openai');
+    const openai = afterOpenAi.find((entry) => entry.id === 'openai');
+    expect(openai?.hasKey).toBe(true);
+    expect(openai?.keyScopes?.llm).toBe(true);
+    expect(openai?.keyScopes?.decision).toBe(false);
+    expect(openai?.models.some((model) => model.capability === 'chat' && model.api === 'openai-responses')).toBe(true);
+
+    // Also materializes providers not seeded by PROVIDER_PRESETS (such as openai-codex).
+    await credentials.modify('openai-codex', async () => ({
+      type: 'oauth',
+      access: 'codex-token',
+      refresh: 'codex-refresh',
+      expires: Date.now() + 3_600_000,
+    }));
+    const afterCodex = await svc.ensureCatalogProvider('openai-codex');
+    const codex = afterCodex.find((entry) => entry.id === 'openai-codex');
+    expect(codex?.hasKey).toBe(true);
+    expect(codex?.models.some((model) => model.api === 'openai-codex-responses')).toBe(true);
+
+    // Logging out reverts hasKey when no SQLite API key is stored.
+    await credentials.delete('openai');
+    expect(svc.listProviders().find((entry) => entry.id === 'openai')?.hasKey).toBe(false);
   });
 });

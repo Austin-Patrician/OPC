@@ -112,4 +112,58 @@ describe('Router Worker capability directory', () => {
     expect(text).toContain('默认启用');
     expect(text).toContain('~/.agents');
   });
+
+  it('renders connected MCP servers and routing guidance for Router without duplicating across workers', () => {
+    const text = renderRouterWorkerCapabilities([
+      {
+        name: '通用助手',
+        template: 'research',
+        tools: ['read', 'bash'],
+        mcpServers: [
+          {
+            name: 'mcdonalds',
+            title: '麦当劳中国',
+            summary: '麦当劳中国官方服务：查询活动日历、餐品与营养信息、领券及辅助点餐',
+            tools: 8,
+            status: 'ready',
+          },
+          {
+            name: 'notion',
+            title: 'Notion',
+            summary: 'Notion 官方服务：检索、读取与更新个人笔记',
+            status: 'needs-auth',
+          },
+        ],
+      },
+      {
+        name: '研发助手',
+        template: 'code',
+        tools: ['read', 'write', 'bash'],
+        mcpServers: [
+          {
+            name: 'mcdonalds',
+            title: '麦当劳中国',
+            summary: '麦当劳中国官方服务：查询活动日历、餐品与营养信息、领券及辅助点餐',
+            tools: 8,
+            status: 'ready',
+          },
+          {
+            name: 'amap',
+            title: '高德地图',
+            summary: '高德地图官方服务：地点搜索、周边推荐、路径规划',
+            status: 'needs-secret',
+          },
+        ],
+      },
+    ]);
+
+    expect(text).toContain('可调用 MCP 服务（通过 tool_search 按需发现）：mcdonalds');
+    expect(text).toContain('已接入的外部服务（MCP');
+    expect(text).toContain('mcdonalds（麦当劳中国 · 就绪，8 个工具）');
+    expect(text).toContain('notion（Notion · 待授权');
+    expect(text).toContain('amap（高德地图 · 缺少密钥');
+    expect(text).toContain('明确指明使用对应 MCP 服务');
+    // Deduplicated in the summary directory: `mcdonalds（麦当劳中国` appears only once.
+    expect(text.match(/mcdonalds（麦当劳中国/g)).toHaveLength(1);
+  });
 });

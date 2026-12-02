@@ -1,4 +1,4 @@
-import type { AttentionLevel, ChatAttachmentRef, TriggerEvent, WorkReport, WorkThread } from '@opc/shared/domain';
+import type { AttentionLevel, ChatAttachmentRef, ChatContentBlock, TriggerEvent, WorkReport, WorkThread } from '@opc/shared/domain';
 import type { FaultSink } from '../data/systemEventRepository';
 import { messageOf } from '../data/systemEventRepository';
 import type { ThreadRepository } from '../data/threadRepository';
@@ -80,7 +80,10 @@ export interface RouterDeps {
   deliver: (
     text: string,
     replyTargets?: readonly TriggerReplyTarget[],
-    context?: { attachments: readonly ChatAttachmentRef[] },
+    context?: {
+      attachments: readonly ChatAttachmentRef[];
+      resultBlocks?: readonly ChatContentBlock[];
+    },
   ) => unknown | Promise<unknown>;
   /**
    * 已订阅 → Fast Path：直接发给盯这条线的执行体。
@@ -293,7 +296,12 @@ export class Router {
           recalled,
         ),
         collectReplyTargets(slow, reports),
-        { attachments: collectAttachments(slow) },
+        {
+          attachments: collectAttachments(slow),
+          ...(collectReportBlocks(reports).length > 0
+            ? { resultBlocks: collectReportBlocks(reports) }
+            : {}),
+        },
       );
     } catch (error) {
       const interrupted = this.interruptState;
@@ -444,6 +452,16 @@ export function composeInput(
   );
 
   return lines.join('\n');
+}
+
+function collectReportBlocks(reports: readonly WorkReport[]): ChatContentBlock[] {
+  const blocks: ChatContentBlock[] = [];
+  for (const report of reports) {
+    if (report.result?.blocks?.length) {
+      blocks.push(...report.result.blocks);
+    }
+  }
+  return blocks;
 }
 
 /** Only targets explicitly present in this input may be selected by reply_to_user. */

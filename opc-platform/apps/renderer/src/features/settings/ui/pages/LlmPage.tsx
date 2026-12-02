@@ -81,12 +81,19 @@ function toStoredModel(model: CatalogModel): ModelOption {
  * pi and editable per model.
  */
 /** OAuth only exists for a few providers; the rest log in with an API key. */
-function OauthSection({ providerId }: { providerId: string }) {
+function OauthSection({
+  providerId,
+  onAuthChanged,
+}: {
+  providerId: string;
+  onAuthChanged: () => void | Promise<void>;
+}) {
   const { t } = useTranslation();
   const [supported, setSupported] = useState<boolean | null>(null);
 
   useEffect(() => {
     let alive = true;
+    setSupported(null);
     void window.opc?.models
       .supportsOauth(providerId)
       .then((value) => {
@@ -108,7 +115,7 @@ function OauthSection({ providerId }: { providerId: string }) {
       </p>
     );
   }
-  return <AuthLoginPanel providerId={providerId} />;
+  return <AuthLoginPanel providerId={providerId} onAuthChanged={onAuthChanged} />;
 }
 
 export function LlmPage({ initialProviderId }: { initialProviderId?: string } = {}) {
@@ -717,7 +724,10 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                       />
                     </div>
 
-                    <OauthSection providerId={selected.id} />
+                    <OauthSection
+                      providerId={selected.id}
+                      onAuthChanged={() => models.reload()}
+                    />
 
                     <div>
                       <div className="mb-1.5 flex items-center justify-between">

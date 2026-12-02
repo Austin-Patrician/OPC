@@ -183,6 +183,11 @@ describe('parseSkillSource & normalization helpers', () => {
       repo: 'skills',
       skillHint: 'gh-fix-ci',
     });
+    expect(parseSkillSource('netease')).toEqual({
+      kind: 'github',
+      owner: 'NetEase',
+      repo: 'skills',
+    });
     expect(parseSkillSource('https://example.com/custom/SKILL.md')).toEqual({
       kind: 'raw-skill-md',
       url: 'https://example.com/custom/SKILL.md',

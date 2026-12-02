@@ -155,6 +155,41 @@ describe('scanSkills', () => {
     });
   });
 
+  it('recognizes work and lifestyle frontmatter categories and scans shipped bundled skills cleanly', () => {
+    const result = scanSkills({
+      bundledDir: bundledRoot,
+      ...fakeIo({
+        [`${bundledRoot}/meeting-notes/SKILL.md`]: {
+          kind: 'file',
+          text: skill('# Meeting', 'name: meeting-notes\ntitle: 会议纪要与行动项\ncategory: work\ndescription: minutes'),
+        },
+        [`${bundledRoot}/meal-planner/SKILL.md`]: {
+          kind: 'file',
+          text: skill('# Meal', 'name: meal-planner\ntitle: 家庭膳食与买菜清单\ncategory: lifestyle\ndescription: meals'),
+        },
+        [`${bundledRoot}/unknown-cat/SKILL.md`]: {
+          kind: 'file',
+          text: skill('# Other', 'name: unknown-cat\ncategory: invalid\ndescription: fallback'),
+        },
+      }),
+    });
+
+    expect(result.entries.find((e) => e.name === 'meeting-notes')?.category).toBe('work');
+    expect(result.entries.find((e) => e.name === 'meal-planner')?.category).toBe('lifestyle');
+    expect(result.entries.find((e) => e.name === 'unknown-cat')?.category).toBe('creative');
+
+    // Also verify the real bundled resources/skills directory parses all newly shipped skills cleanly.
+    const realBundledDir = path.resolve(__dirname, '../../../../resources/skills');
+    const shipped = scanSkills({ bundledDir: realBundledDir });
+    const byName = new Map(shipped.entries.map((entry) => [entry.name, entry]));
+    expect(byName.get('meeting-notes')).toMatchObject({ category: 'work', title: '会议纪要与行动项' });
+    expect(byName.get('receipt-expense')).toMatchObject({ category: 'work', title: '发票与报销单整理' });
+    expect(byName.get('meal-planner')).toMatchObject({ category: 'lifestyle', title: '家庭膳食与买菜清单' });
+    expect(byName.get('trip-planner')).toBeUndefined();
+    expect(byName.get('smart-shopping')).toBeUndefined();
+    expect(byName.get('deep-research')).toBeUndefined();
+  });
+
   it('falls back to the folder name and the first sentence', () => {
     const result = scanSkills({
       bundledDir: bundledRoot,

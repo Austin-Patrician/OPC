@@ -23,6 +23,8 @@ import {
   MarkdownTable,
   MermaidBlock,
 } from './MarkdownBlocks';
+import { isMcpApprovalBlock, McpApprovalCard } from './McpApprovalCard';
+import { QrCodeCard } from './QrCodeCard';
 
 mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'neutral' });
 
@@ -278,6 +280,17 @@ const ContentBlock = memo(function ContentBlock({
       );
     }
 
+    if (isMcpApprovalBlock(block)) {
+      return (
+        <McpApprovalCard
+          block={block}
+          submitting={approvalSubmitting}
+          error={approvalError}
+          onAnswer={(allow) => void answer(allow)}
+        />
+      );
+    }
+
     return (
       <section className="buddy-approval relative my-1.5 w-full max-w-[41.25rem] overflow-hidden rounded-2xl border border-line bg-surface text-sm text-ink shadow-card transition-[border-color,box-shadow,transform] duration-200 motion-safe:animate-[buddy-approval-in_.24s_ease-out]">
         <div className="flex items-start gap-3.5 px-4 py-4 sm:px-5">
@@ -339,6 +352,7 @@ const ContentBlock = memo(function ContentBlock({
     );
   }
   if (block.type === 'workflow') return <WorkflowCard block={block} onActionCardResolved={onActionCardResolved} />;
+  if (block.type === 'qrcode') return <QrCodeCard block={block} />;
   if (block.type === 'markdown') return <Markdown text={block.text} streaming={streaming} />;
   if (block.type === 'file') return <FileBlock block={block} />;
   if (error) return <div className="text-sm text-ink-tertiary">媒体加载失败{block.alt ? `：${block.alt}` : ''}</div>;

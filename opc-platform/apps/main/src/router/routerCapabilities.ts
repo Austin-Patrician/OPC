@@ -1,5 +1,20 @@
 import type { WorkerTemplate } from '@opc/shared/domain';
 
+export interface RouterMcpServerCapability {
+  /** Server name configured in `mcp.json` (e.g. `mcdonalds`, `amap`). */
+  name: string;
+  /** Human-readable name (e.g. `麦当劳中国`, `高德地图`, or `name`). */
+  title: string;
+  /** Short description for intent matching. */
+  summary?: string;
+  /** Live tool count when connected. */
+  tools?: number;
+  /** Readiness state so Router knows whether to dispatch or guide authorization. */
+  status: 'ready' | 'needs-auth' | 'needs-secret' | 'error';
+  /** Concise error message if unreachable. */
+  error?: string;
+}
+
 /** Metadata the Router may use when choosing whether to delegate work. */
 export interface RouterWorkerCapability {
   name: string;
@@ -8,6 +23,7 @@ export interface RouterWorkerCapability {
   desktop?: boolean;
   omittedTools?: number;
   skills?: Array<{ name: string; summary: string }>;
+  mcpServers?: RouterMcpServerCapability[];
 }
 
 /** Keep the Router's directory useful without copying every internal tool. */
@@ -118,6 +134,46 @@ export function renderRouterWorkerCapabilities(capabilities: readonly RouterWork
       const skillLabels = capability.skills.map((skill) => skill.name).join('、');
       lines.push(`  已启用技能（可通过 read_skill 读取说明）：${skillLabels}`);
     }
+    if (capability.mcpServers && capability.mcpServers.length > 0) {
+      const readyMcpNames = capability.mcpServers
+        .filter((server) => server.status === 'ready')
+        .map((server) => server.name);
+      if (readyMcpNames.length > 0) {
+        lines.push(`  可调用 MCP 服务（通过 tool_search 按需发现）：${readyMcpNames.join('、')}`);
+      }
+    }
+  }
+
+  // Deduplicated MCP directory across workers so Router can match user intent to connected services.
+  const mcpByName = new Map<string, RouterMcpServerCapability>();
+  for (const capability of capabilities) {
+    for (const server of capability.mcpServers ?? []) {
+      const existing = mcpByName.get(server.name);
+      if (!existing || (existing.status !== 'ready' && server.status === 'ready')) {
+        mcpByName.set(server.name, server);
+      }
+    }
+  }
+  if (mcpByName.size > 0) {
+    lines.push('已接入的外部服务（MCP，仅 Worker 可调用；Router 匹配意图后通过 open_line_of_work 派给具备该 MCP 的 Worker）：');
+    for (const server of mcpByName.values()) {
+      const titlePart = server.title && server.title !== server.name ? `${server.title} · ` : '';
+      const statusPart =
+        server.status === 'ready'
+          ? server.tools !== undefined
+            ? `就绪，${server.tools} 个工具`
+            : '就绪'
+          : server.status === 'needs-auth'
+            ? '待授权（需用户到「设置 → 技能与工具 → MCP」完成 OAuth 授权）'
+            : server.status === 'needs-secret'
+              ? '缺少密钥（需用户到「设置 → 技能与工具 → MCP」配置 Key）'
+              : `暂不可用${server.error ? `：${server.error}` : ''}`;
+      const summaryPart = server.summary ? `：${server.summary}` : '';
+      lines.push(`- ${server.name}（${titlePart}${statusPart}）${summaryPart}`);
+    }
+    lines.push(
+      '当用户请求涉及以上已就绪的外部服务（例如查餐品/优惠券/点餐、地图搜店/路线、酒店比价、待办/笔记等）时，应调用 open_line_of_work 派给 Worker 执行，并在任务说明中明确指明使用对应 MCP 服务；若对应服务待授权或缺少密钥，直接简明告知用户先到「设置 → 技能与工具 → MCP」完成配置。',
+    );
   }
   if (capabilities.some((capability) => capability.skills?.some((skill) => skill.name === 'skill-creator'))) {
     lines.push('用户要求创建或更新 Buddy 技能时，交给具备 skill-creator 的 Worker，并在任务里保留用户对草稿或安装的要求。收到保存成功的执行结果后再向用户确认已加入技能列表。');

@@ -28,6 +28,11 @@ export class FileCredentialStore implements CredentialStore {
     }));
   }
 
+  /** Synchronous view of provider ids that hold a stored OAuth or API-key credential. */
+  listProviderIdsSync(): Set<string> {
+    return new Set(Object.keys(this.load()));
+  }
+
   modify(
     providerId: string,
     fn: (current: Credential | undefined) => Promise<Credential | undefined>,

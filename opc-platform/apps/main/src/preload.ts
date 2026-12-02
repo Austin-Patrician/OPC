@@ -234,6 +234,8 @@ const bridge: OpcBridge = {
   mcp: {
     list: () => ipcRenderer.invoke(IPC.mcp.list),
     save: (draft: unknown) => ipcRenderer.invoke(IPC.mcp.save, draft),
+    setEnabled: (name: string, enabled: boolean) =>
+      ipcRenderer.invoke(IPC.mcp.setEnabled, { name, enabled }),
     setAutoApprove: (name: string, enabled: boolean) =>
       ipcRenderer.invoke(IPC.mcp.setAutoApprove, { name, enabled }),
     listTools: (name: string) => ipcRenderer.invoke(IPC.mcp.listTools, name),
@@ -244,7 +246,12 @@ const bridge: OpcBridge = {
     remove: (name: string) => ipcRenderer.invoke(IPC.mcp.remove, name),
     test: (name: string) => ipcRenderer.invoke(IPC.mcp.test, name),
     login: (name: string) => ipcRenderer.invoke(IPC.mcp.login, name),
+    cancelLogin: (name: string) => ipcRenderer.invoke(IPC.mcp.cancelLogin, name),
+    completeLoginWithUrl: (name: string, redirectUrl: string) =>
+      ipcRenderer.invoke(IPC.mcp.completeLoginWithUrl, { name, redirectUrl }),
     logout: (name: string) => ipcRenderer.invoke(IPC.mcp.logout, name),
+    connectPreset: (input: unknown) => ipcRenderer.invoke(IPC.mcp.connectPreset, input),
+    importJson: (rawJson: string) => ipcRenderer.invoke(IPC.mcp.importJson, rawJson),
   },
   browser: {
     status: () => ipcRenderer.invoke(IPC.browser.status),
@@ -469,6 +476,8 @@ const bridge: OpcBridge = {
   auth: {
     login: (providerId: string, type: "oauth" | "apiKey") =>
       ipcRenderer.invoke(IPC.auth.login, providerId, type),
+    cancel: (providerId: string) =>
+      ipcRenderer.invoke(IPC.auth.cancel, providerId),
     logout: (providerId: string) =>
       ipcRenderer.invoke(IPC.auth.logout, providerId),
     status: () => ipcRenderer.invoke(IPC.auth.status),
@@ -482,10 +491,20 @@ const bridge: OpcBridge = {
         ipcRenderer.off(IPC.auth.promptEvent, handler);
       };
     },
-    onNotify: (listener: (event: { text: string; url?: string }) => void) => {
+    onPromptDismiss: (listener: (promptId: string) => void) => {
+      const handler = (_event: IpcRendererEvent, promptId: string) =>
+        listener(promptId);
+      ipcRenderer.on(IPC.auth.promptDismissEvent, handler);
+      return () => {
+        ipcRenderer.off(IPC.auth.promptDismissEvent, handler);
+      };
+    },
+    onNotify: (
+      listener: (event: { providerId?: string; text: string; url?: string }) => void,
+    ) => {
       const handler = (
         _event: IpcRendererEvent,
-        payload: { text: string; url?: string },
+        payload: { providerId?: string; text: string; url?: string },
       ) => listener(payload);
       ipcRenderer.on(IPC.auth.notifyEvent, handler);
       return () => {

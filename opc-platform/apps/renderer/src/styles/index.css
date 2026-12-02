@@ -2027,6 +2027,70 @@ dialog.opc-native-dialog::backdrop {
   }
 }
 
+/* Native top-layer modal dialogs (MCP settings modals) */
+dialog.mcp-modal-dialog {
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-popover);
+  max-height: min(86vh, 46rem);
+  overflow: hidden;
+  opacity: 0;
+  transition:
+    opacity 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    overlay 150ms allow-discrete,
+    display 150ms allow-discrete;
+}
+
+dialog.mcp-modal-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  opacity: 1;
+
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+dialog.mcp-modal-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.mcp-modal-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(15, 16, 20, 0.44);
+  backdrop-filter: blur(2px);
+}
+
+[data-theme='dark'] dialog.mcp-modal-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.62);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog.mcp-modal-dialog {
+    transform: translateY(6px) scale(0.985);
+  }
+  dialog.mcp-modal-dialog[open] {
+    transform: translateY(0) scale(1);
+
+    @starting-style {
+      transform: translateY(6px) scale(0.985);
+    }
+  }
+}
+
+.mcp-category-bar {
+  scrollbar-width: none;
+}
+.mcp-category-bar::-webkit-scrollbar {
+  display: none;
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .opc-history-popover:is(:popover-open, [data-popover-open='true']) {
     transform: scale(1);

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type {
   PiSkillCatalog,
+  PiSkillCategory,
   PiSkillView,
   SkillPackCatalogView,
   SkillPackProgress,
@@ -12,8 +13,27 @@ import { cn } from '@/shared/lib/cn';
 import { FilterPills, FilterToolbar } from './CapabilityPrimitives';
 import { SkillIconTile } from './SkillIcon';
 
-type SkillFilterTab = 'all' | 'enabled' | 'office' | 'creative';
-type SkillCategory = 'office' | 'creative';
+type SkillCategory = PiSkillCategory;
+type SkillFilterTab = 'all' | 'enabled' | SkillCategory;
+
+const SKILL_CATEGORY_ORDER: readonly SkillCategory[] = [
+  'office',
+  'work',
+  'lifestyle',
+  'creative',
+] as const;
+
+function normalizeSkillCategory(category: PiSkillView['category']): SkillCategory {
+  if (
+    category === 'office' ||
+    category === 'work' ||
+    category === 'lifestyle' ||
+    category === 'creative'
+  ) {
+    return category;
+  }
+  return 'creative';
+}
 
 type UnifiedSkillItem =
   | {
@@ -75,10 +95,27 @@ export function SkillsSection({
   const isInstalling = skillPacks?.env.state === 'installing' || skillPackEnvBusy;
   const displayError = skillPackError || skillPacks?.env.error || skillError;
 
-  const items = useMemo<UnifiedSkillItem[]>(() => {
-    const officeLabel = t('capabilities.ui.filterOfficeSkills');
-    const creativeLabel = t('capabilities.ui.filterCreativeSkills');
+  const categoryLabels = useMemo<Record<SkillCategory, string>>(
+    () => ({
+      office: t('capabilities.ui.filterOfficeSkills'),
+      work: t('capabilities.ui.filterWorkSkills'),
+      lifestyle: t('capabilities.ui.filterLifestyleSkills'),
+      creative: t('capabilities.ui.filterCreativeSkills'),
+    }),
+    [t],
+  );
 
+  const sectionTitles = useMemo<Record<SkillCategory, string>>(
+    () => ({
+      office: t('capabilities.skills.sectionOffice'),
+      work: t('capabilities.skills.sectionWork'),
+      lifestyle: t('capabilities.skills.sectionLifestyle'),
+      creative: t('capabilities.skills.sectionCreative'),
+    }),
+    [t],
+  );
+
+  const items = useMemo<UnifiedSkillItem[]>(() => {
     const packItems: UnifiedSkillItem[] = (skillPacks?.packs ?? []).map((pack) => ({
       kind: 'builtin',
       category: 'office',
@@ -88,7 +125,7 @@ export function SkillsSection({
       description: pack.description,
       enabled: pack.enabled,
       busy: isInstalling || busySkillPack === pack.id,
-      categoryLabel: officeLabel,
+      categoryLabel: categoryLabels.office,
       ...(pack.error ? { error: pack.error } : {}),
       pack,
     }));
@@ -96,7 +133,7 @@ export function SkillsSection({
     const standaloneItems: UnifiedSkillItem[] = (skills?.entries ?? [])
       .filter((entry) => entry.scope === 'bundled' || entry.scope === 'custom')
       .map((entry) => {
-        const category: SkillCategory = entry.category === 'office' ? 'office' : 'creative';
+        const category = normalizeSkillCategory(entry.category);
         return {
           kind: 'standalone',
           category,
@@ -106,29 +143,31 @@ export function SkillsSection({
           description: entry.summary || entry.description,
           enabled: entry.enabled,
           busy: busySkill === entry.id,
-          categoryLabel: category === 'office' ? officeLabel : creativeLabel,
+          categoryLabel: categoryLabels[category],
           tooltip: entry.dir,
           entry,
         };
       });
 
     return [...packItems, ...standaloneItems];
-  }, [busySkill, busySkillPack, isInstalling, skillPacks, skills, t]);
+  }, [busySkill, busySkillPack, categoryLabels, isInstalling, skillPacks, skills]);
 
-  const { allCount, enabledCount, officeCount, creativeCount } = useMemo(() => {
+  const counts = useMemo(() => {
+    const byCategory: Record<SkillCategory, number> = {
+      office: 0,
+      work: 0,
+      lifestyle: 0,
+      creative: 0,
+    };
     let enabled = 0;
-    let office = 0;
-    let creative = 0;
     for (const item of items) {
       if (item.enabled) enabled += 1;
-      if (item.category === 'office') office += 1;
-      else creative += 1;
+      byCategory[item.category] += 1;
     }
     return {
-      allCount: items.length,
-      enabledCount: enabled,
-      officeCount: office,
-      creativeCount: creative,
+      all: items.length,
+      enabled,
+      ...byCategory,
     };
   }, [items]);
 
@@ -137,8 +176,7 @@ export function SkillsSection({
   const filtered = useMemo(() => {
     return items.filter((item) => {
       if (tab === 'enabled' && !item.enabled) return false;
-      if (tab === 'office' && item.category !== 'office') return false;
-      if (tab === 'creative' && item.category !== 'creative') return false;
+      if (tab !== 'all' && tab !== 'enabled' && item.category !== tab) return false;
       if (!q) return true;
       return (
         item.title.toLowerCase().includes(q) ||
@@ -148,14 +186,18 @@ export function SkillsSection({
     });
   }, [items, q, tab]);
 
-  const officeFiltered = useMemo(
-    () => filtered.filter((item) => item.category === 'office'),
-    [filtered],
-  );
-  const creativeFiltered = useMemo(
-    () => filtered.filter((item) => item.category === 'creative'),
-    [filtered],
-  );
+  const filteredByCategory = useMemo(() => {
+    const grouped: Record<SkillCategory, UnifiedSkillItem[]> = {
+      office: [],
+      work: [],
+      lifestyle: [],
+      creative: [],
+    };
+    for (const item of filtered) {
+      grouped[item.category].push(item);
+    }
+    return grouped;
+  }, [filtered]);
 
   const handleToggleItem = (item: UnifiedSkillItem, next: boolean) => {
     if (item.kind === 'builtin') {
@@ -165,12 +207,13 @@ export function SkillsSection({
     onToggleSkill(item.entry, next);
   };
 
-  const renderGrid = (list: UnifiedSkillItem[]) => (
+  const renderGrid = (list: UnifiedSkillItem[], headingLevel: 'h3' | 'h4') => (
     <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
       {list.map((item) => (
         <UnifiedSkillCard
           key={`${item.kind}:${item.id}`}
           item={item}
+          headingLevel={headingLevel}
           onToggle={handleToggleItem}
         />
       ))}
@@ -180,7 +223,10 @@ export function SkillsSection({
   return (
     <div className="space-y-5">
       {displayError ? (
-        <p className="rounded-2xl border border-danger/30 bg-danger/5 px-4 py-2.5 text-xs text-danger">
+        <p
+          role="alert"
+          className="rounded-2xl border border-danger/30 bg-danger/5 px-4 py-2.5 text-xs text-danger"
+        >
           {displayError}
         </p>
       ) : null}
@@ -220,18 +266,13 @@ export function SkillsSection({
             value={tab}
             onChange={setTab}
             options={[
-              { value: 'all', label: t('capabilities.ui.filterAll'), count: allCount },
-              { value: 'enabled', label: t('capabilities.ui.filterEnabled'), count: enabledCount },
-              {
-                value: 'office',
-                label: t('capabilities.ui.filterOfficeSkills'),
-                count: officeCount,
-              },
-              {
-                value: 'creative',
-                label: t('capabilities.ui.filterCreativeSkills'),
-                count: creativeCount,
-              },
+              { value: 'all', label: t('capabilities.ui.filterAll'), count: counts.all },
+              { value: 'enabled', label: t('capabilities.ui.filterEnabled'), count: counts.enabled },
+              ...SKILL_CATEGORY_ORDER.map((category) => ({
+                value: category,
+                label: categoryLabels[category],
+                count: counts[category],
+              })),
             ]}
           />
         }
@@ -240,25 +281,22 @@ export function SkillsSection({
       {filtered.length > 0 ? (
         tab === 'all' || tab === 'enabled' ? (
           <div className="space-y-6">
-            {officeFiltered.length > 0 ? (
-              <SkillCategorySection
-                title={t('capabilities.skills.sectionOffice')}
-                count={officeFiltered.length}
-              >
-                {renderGrid(officeFiltered)}
-              </SkillCategorySection>
-            ) : null}
-            {creativeFiltered.length > 0 ? (
-              <SkillCategorySection
-                title={t('capabilities.skills.sectionCreative')}
-                count={creativeFiltered.length}
-              >
-                {renderGrid(creativeFiltered)}
-              </SkillCategorySection>
-            ) : null}
+            {SKILL_CATEGORY_ORDER.map((category) => {
+              const list = filteredByCategory[category];
+              if (list.length === 0) return null;
+              return (
+                <SkillCategorySection
+                  key={category}
+                  title={sectionTitles[category]}
+                  count={list.length}
+                >
+                  {renderGrid(list, 'h4')}
+                </SkillCategorySection>
+              );
+            })}
           </div>
         ) : (
-          renderGrid(filtered)
+          renderGrid(filtered, 'h3')
         )
       ) : (
         <div className="rounded-2xl border border-line/80 bg-surface/50 px-6 py-10 text-center">
@@ -278,12 +316,12 @@ export function SkillsSection({
         </div>
       )}
 
-      {allCount > 0 ? (
+      {counts.all > 0 ? (
         <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-3.5 text-xs text-ink-quaternary">
           <span className="tabular-nums">
             {t('capabilities.skills.enabledSummary', {
-              enabled: enabledCount,
-              total: allCount,
+              enabled: counts.enabled,
+              total: counts.all,
             })}
           </span>
         </footer>
@@ -316,12 +354,15 @@ function SkillCategorySection({
 
 function UnifiedSkillCard({
   item,
+  headingLevel,
   onToggle,
 }: {
   item: UnifiedSkillItem;
+  headingLevel: 'h3' | 'h4';
   onToggle: (item: UnifiedSkillItem, next: boolean) => void;
 }) {
   const { t } = useTranslation();
+  const Heading = headingLevel;
 
   return (
     <article
@@ -338,9 +379,9 @@ function UnifiedSkillCard({
       <div className="min-w-0 flex-1">
         <div className="flex items-center justify-between gap-2.5">
           <div className="flex min-w-0 items-center gap-2">
-            <h4 className="truncate text-[14px] font-semibold tracking-[-0.01em] text-ink">
+            <Heading className="truncate text-[14px] font-semibold tracking-[-0.01em] text-ink">
               {item.title}
-            </h4>
+            </Heading>
             <span className="shrink-0 rounded-md bg-surface-muted px-1.5 py-0.5 text-[10px] leading-none font-medium text-ink-tertiary">
               {item.categoryLabel}
             </span>

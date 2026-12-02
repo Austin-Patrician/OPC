@@ -31,6 +31,7 @@ import type { MemoryReflector } from "../memory/memoryReflector";
 import type { MemorySearchIndex } from "../memory/memorySearchIndex";
 import type { DecisionService } from "../models/decisionService";
 import type { ModelConfigService } from "../models/modelConfigService";
+import { createToolCallStopReasonCompatExtension } from "../models/toolCallCompat";
 import { Router } from "./router";
 import { pickRouterModel } from "./routerModel";
 import { RouterSession } from "./routerSession";
@@ -673,6 +674,7 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
 
   function registry(): Registry {
     const built = createRegistry();
+    built.install(createToolCallStopReasonCompatExtension());
     built.install(createRouterTraceExtension(traceCollector, () => session.busy));
     built.install(
       createRouterTools({
@@ -968,16 +970,26 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
           });
           return;
         }
-        const target = response.replyTarget
+        const inheritedBlocks = (context.resultBlocks ?? []).filter((candidate) => {
+          if (candidate.type !== "qrcode") return true;
+          return !response.blocks.some(
+            (existing) => existing.type === "qrcode" && existing.url === candidate.url,
+          );
+        });
+        const finalResponse: RouterResponse =
+          inheritedBlocks.length > 0
+            ? { ...response, blocks: [...response.blocks, ...inheritedBlocks] }
+            : response;
+        const target = finalResponse.replyTarget
           ? activeReplyTargets.find(
-              (candidate) => candidate.address === response.replyTarget,
+              (candidate) => candidate.address === finalResponse.replyTarget,
             )
           : undefined;
         if (target && deps.externalReply) {
           await deps.externalReply(
             target,
-            response,
-            formatExternalReplyFromBlocks(response.blocks),
+            finalResponse,
+            formatExternalReplyFromBlocks(finalResponse.blocks),
           );
           deps.onActivity?.("completed");
         } else {
@@ -986,7 +998,7 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
               "[router] 没有外部回复器，目标信道回退到桌面会话",
               target.address,
             );
-          await deps.reply(response);
+          await deps.reply(finalResponse);
           deps.streamReply?.({ type: "finish" });
           deps.onActivity?.("completed");
         }
@@ -1182,6 +1194,12 @@ export function formatExternalReply(
     if (block.type === "markdown") {
       if (block.text.trim())
         parts.push(withoutDesktopMediaUrls(block.text.trim()));
+      continue;
+    }
+    if (block.type === "qrcode") {
+      const head = [block.title ?? "扫码支付", block.amount].filter(Boolean).join(" · ");
+      const link = block.openUrl ?? block.url;
+      parts.push([head, block.orderNo ? `订单号：${block.orderNo}` : "", link].filter(Boolean).join("\n"));
       continue;
     }
     const label =

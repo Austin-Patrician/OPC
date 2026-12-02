@@ -82,18 +82,28 @@ import type { DocPreviewService } from "../preview/docPreviewService";
 import { appPaths } from "../paths";
 import { closeAllMcpConnections } from "../mcp/connection";
 import {
+  connectPresetServer,
+  importServersFromJson,
   listServers,
   removeServer,
   saveServer,
   setAutoApprove,
+  setServerEnabled,
   listTools,
   setToolAutoApprove,
   resetToolApprovals,
   testServer,
 } from "../mcp/settings";
-import { readMcpConfig } from "../mcp/config";
-import { McpAuthStore, authFile, isHttp, loginMcp } from "../mcp/auth";
-import type { McpExposure, McpServerConfig } from "../mcp/contract";
+import { normalizeOAuth, readMcpConfig } from "../mcp/config";
+import {
+  McpAuthStore,
+  authFile,
+  cancelMcpLogin,
+  isHttp,
+  loginMcp,
+  submitMcpLoginRedirectUrl,
+} from "../mcp/auth";
+import type { McpAuthMode, McpExposure, McpServerConfig } from "../mcp/contract";
 import type { ModelConfigService } from "../models/modelConfigService";
 import type { DecisionService } from "../models/decisionService";
 import type { SpeechService } from "../models/speechService";
@@ -296,13 +306,24 @@ export function registerIpc({
   };
 
   const authBridge = {
-    ask: (request: { id: string; kind: string; message: string }) =>
+    ask: (request: {
+      id: string;
+      providerId: string;
+      kind: string;
+      message: string;
+      placeholder?: string;
+      options?: readonly { id: string; label: string; description?: string }[];
+    }) =>
       new Promise<string | null>((resolve) => {
         pending.set(request.id, resolve);
         broadcast(IPC.auth.promptEvent, request);
       }),
-    notify: (text: string, url?: string) =>
-      broadcast(IPC.auth.notifyEvent, { text, url }),
+    dismissPrompt: (promptId: string) => {
+      pending.delete(promptId);
+      broadcast(IPC.auth.promptDismissEvent, promptId);
+    },
+    notify: (event: { providerId: string; text: string; url?: string }) =>
+      broadcast(IPC.auth.notifyEvent, event),
   };
 
   const unsubscribeWork = work.subscribe((task) => {
@@ -1406,8 +1427,18 @@ export function registerIpc({
 
   ipcMain.handle(IPC.mcp.list, () => listServers(mcpOptions()));
   ipcMain.handle(IPC.mcp.save, async (_event, raw: unknown) => {
-    const config = draftToMcpConfig(raw);
-    const result = saveServer(mcpOptions(), config);
+    const { config, secrets } = draftToMcpConfig(raw);
+    const result = saveServer(mcpOptions(), config, secrets);
+    await reloadMcp();
+    return result;
+  });
+  ipcMain.handle(IPC.mcp.setEnabled, async (_event, raw: unknown) => {
+    if (typeof raw !== "object" || raw === null) throw new Error("mcp:setEnabled 参数非法");
+    const draft = raw as Record<string, unknown>;
+    if (typeof draft.name !== "string" || typeof draft.enabled !== "boolean") {
+      throw new Error("mcp:setEnabled 需要服务器名和布尔值");
+    }
+    const result = setServerEnabled(mcpOptions(), draft.name.trim(), draft.enabled);
     await reloadMcp();
     return result;
   });
@@ -1475,18 +1506,62 @@ export function registerIpc({
     const store = new McpAuthStore(authFile(appPaths.userData), config.name);
     const result = await loginMcp(config, {
       store,
-      // 只有这个进程知道"打开浏览器"是什么意思。
       openBrowser: (url) => shell.openExternal(url),
     });
     if (!result.ok) throw new Error(result.error);
     await reloadMcp();
     return listServers(mcpOptions());
   });
+  ipcMain.handle(IPC.mcp.cancelLogin, (_event, name: unknown) => {
+    if (typeof name !== "string" || !name.trim()) {
+      throw new Error("mcp:cancelLogin 需要服务器名");
+    }
+    return { ok: cancelMcpLogin(name.trim()) };
+  });
+  ipcMain.handle(IPC.mcp.completeLoginWithUrl, (_event, raw: unknown) => {
+    if (typeof raw !== "object" || raw === null) {
+      throw new Error("mcp:completeLoginWithUrl 参数非法");
+    }
+    const payload = raw as Record<string, unknown>;
+    if (typeof payload.name !== "string" || typeof payload.redirectUrl !== "string") {
+      throw new Error("mcp:completeLoginWithUrl 需要服务器名与回调链接");
+    }
+    return { ok: submitMcpLoginRedirectUrl(payload.name.trim(), payload.redirectUrl) };
+  });
   ipcMain.handle(IPC.mcp.logout, async (_event, name: unknown) => {
     const config = mcpConfigFor(name);
     new McpAuthStore(authFile(appPaths.userData), config.name).clear();
     await reloadMcp();
     return listServers(mcpOptions());
+  });
+  ipcMain.handle(IPC.mcp.connectPreset, async (_event, raw: unknown) => {
+    if (typeof raw !== "object" || raw === null) {
+      throw new Error("mcp:connectPreset 参数非法");
+    }
+    const payload = raw as Record<string, unknown>;
+    if (typeof payload.presetId !== "string" || !payload.presetId.trim()) {
+      throw new Error("mcp:connectPreset 需要 presetId");
+    }
+    const result = await connectPresetServer(
+      mcpOptions(),
+      {
+        presetId: payload.presetId.trim(),
+        ...(typeof payload.secretValue === "string"
+          ? { secretValue: payload.secretValue }
+          : {}),
+      },
+      { openBrowser: (url) => shell.openExternal(url) },
+    );
+    if (result.ok) await reloadMcp();
+    return result;
+  });
+  ipcMain.handle(IPC.mcp.importJson, async (_event, rawJson: unknown) => {
+    if (typeof rawJson !== "string" || !rawJson.trim()) {
+      throw new Error("请粘贴合法的 mcpServers JSON 配置");
+    }
+    const result = importServersFromJson(mcpOptions(), rawJson);
+    if (result.imported.length > 0) await reloadMcp();
+    return result;
   });
 
   if (browser) {
@@ -1754,24 +1829,39 @@ export function registerIpc({
 
   ipcMain.handle(
     IPC.auth.login,
-    (_event, providerId: unknown, type: unknown) => {
+    async (_event, providerId: unknown, type: unknown) => {
       if (
         typeof providerId !== "string" ||
         (type !== "oauth" && type !== "apiKey")
       ) {
         throw new Error("auth:login 参数非法");
       }
-      return auth.login(
+      const result = await auth.login(
         providerId,
         type === "oauth" ? "oauth" : "api_key",
         authBridge,
       );
+      if (result.ok) {
+        await models.ensureCatalogProvider(providerId);
+        await work.invalidateAllHarnesses();
+      }
+      return result;
     },
   );
 
-  ipcMain.handle(IPC.auth.logout, (_event, providerId: unknown) => {
+  ipcMain.handle(IPC.auth.cancel, (_event, providerId: unknown) => {
+    if (typeof providerId !== "string") throw new Error("auth:cancel 参数非法");
+    auth.cancel(providerId);
+  });
+
+  ipcMain.handle(IPC.auth.logout, async (_event, providerId: unknown) => {
     if (typeof providerId !== "string") throw new Error("auth:logout 参数非法");
-    return auth.logout(providerId);
+    const result = await auth.logout(providerId);
+    if (result.ok) {
+      models.invalidateLiveModels();
+      await work.invalidateAllHarnesses();
+    }
+    return result;
   });
 
   ipcMain.handle(IPC.auth.status, () => auth.status());
@@ -2143,6 +2233,15 @@ export function registerIpc({
     ipcMain.removeHandler(IPC.work.runTask);
     ipcMain.removeHandler(IPC.work.abortThread);
     for (const channel of Object.values(IPC.mcp)) ipcMain.removeHandler(channel);
+    for (const channel of [
+      IPC.auth.login,
+      IPC.auth.cancel,
+      IPC.auth.logout,
+      IPC.auth.status,
+      IPC.auth.answer,
+    ]) {
+      ipcMain.removeHandler(channel);
+    }
     for (const channel of Object.values(IPC.browser)) ipcMain.removeHandler(channel);
     for (const channel of Object.values(IPC.buddy)) ipcMain.removeHandler(channel);
     for (const channel of [
@@ -2445,7 +2544,19 @@ function isRuntimeProfileDraft(value: unknown): value is RuntimeProfileDraft {
  * `target` 是给手打的：stdio 那行是 `npx -y server-fs`，按空白切开；带空格的路径走
  * `args`。名字只留字母数字、`_`、`-`——它会成为工具名的一部分。
  */
-function draftToMcpConfig(raw: unknown): McpServerConfig {
+function sanitizeStringMap(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const entries = Object.entries(raw as Record<string, unknown>)
+    .filter((pair): pair is [string, string] => typeof pair[1] === "string")
+    .map(([key, value]) => [key.trim(), value.trim()] as const)
+    .filter(([key, value]) => key.length > 0 && value.length > 0);
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
+function draftToMcpConfig(raw: unknown): {
+  config: McpServerConfig;
+  secrets?: Record<string, string>;
+} {
   if (typeof raw !== "object" || raw === null)
     throw new Error("mcp:save 参数非法");
   const draft = raw as Record<string, unknown>;
@@ -2472,12 +2583,41 @@ function draftToMcpConfig(raw: unknown): McpServerConfig {
     ...(typeof draft.description === "string" && draft.description.trim()
       ? { description: draft.description.trim() }
       : {}),
+    ...(typeof draft.connectorId === "string" && draft.connectorId.trim()
+      ? { connectorId: draft.connectorId.trim() }
+      : {}),
   };
 
+  const secrets = sanitizeStringMap(draft.secrets);
+
   if (draft.transport === "http") {
-    if (!/^https?:\/\//.test(target))
+    if (!/^https?:\/\//i.test(target))
       throw new Error("HTTP 服务器要一个 http(s) 地址");
-    return { ...common, url: target };
+    const headers = sanitizeStringMap(draft.headers);
+    const oauth = normalizeOAuth(draft.oauth);
+    const authMode: McpAuthMode | undefined =
+      draft.authMode === "oauth" ||
+      draft.authMode === "secret" ||
+      draft.authMode === "none"
+        ? draft.authMode
+        : undefined;
+    // 若客户端通过表单传入 oauth.clientSecret，自动存入加密库并改用占位符，避免明文落进 mcp.json。
+    let safeOAuth = oauth;
+    let mergedSecrets = secrets ? { ...secrets } : undefined;
+    if (oauth?.clientSecret && !/^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(oauth.clientSecret)) {
+      mergedSecrets = { ...(mergedSecrets ?? {}), OAUTH_CLIENT_SECRET: oauth.clientSecret };
+      safeOAuth = { ...oauth, clientSecret: "${OAUTH_CLIENT_SECRET}" };
+    }
+    return {
+      config: {
+        ...common,
+        url: target,
+        ...(headers ? { headers } : {}),
+        ...(safeOAuth ? { oauth: safeOAuth } : {}),
+        ...(authMode ? { authMode } : {}),
+      },
+      ...(mergedSecrets ? { secrets: mergedSecrets } : {}),
+    };
   }
 
   const explicitArgs = Array.isArray(draft.args)
@@ -2486,5 +2626,16 @@ function draftToMcpConfig(raw: unknown): McpServerConfig {
   const parts = explicitArgs ?? target.split(/\s+/);
   const [command, ...args] = parts;
   if (!command) throw new Error("填一个命令");
-  return { ...common, command, ...(args.length > 0 ? { args } : {}) };
+  const env = sanitizeStringMap(draft.env);
+  const cwd = typeof draft.cwd === "string" && draft.cwd.trim() ? draft.cwd.trim() : undefined;
+  return {
+    config: {
+      ...common,
+      command,
+      ...(args.length > 0 ? { args } : {}),
+      ...(env ? { env } : {}),
+      ...(cwd ? { cwd } : {}),
+    },
+    ...(secrets ? { secrets } : {}),
+  };
 }

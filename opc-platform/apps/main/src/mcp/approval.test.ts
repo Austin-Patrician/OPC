@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ToolHookCall } from '@earendil-works/pi-durable';
-import { approvalHook, driveApproval, registerApprovalBridge, type ApprovalBridge } from './approval';
+import {
+  approvalHook,
+  driveApproval,
+  registerApprovalBridge,
+  summarizeMcpApprovalArgs,
+  type ApprovalBridge,
+} from './approval';
 
 /**
  * 动作级审批（M3）。
@@ -11,10 +17,11 @@ import { approvalHook, driveApproval, registerApprovalBridge, type ApprovalBridg
  * 第三条是最要紧的：模型被拦之后最常见的反应是换个做法继续，而不是回头报告"我被拦了"。
  * 那条话如果只写在工具返回里，你就永远看不到自己被拦住过。
  */
-const call = (name: string): ToolHookCall => ({ id: 'c1', name, arguments: {} }) as ToolHookCall;
+const call = (name: string, args: Record<string, unknown> = {}): ToolHookCall =>
+  ({ id: 'c1', name, arguments: args }) as ToolHookCall;
 
 function bridge(overrides: Partial<ApprovalBridge> = {}) {
-  const asked: { taskId: string; tool: string; title: string }[] = [];
+  const asked: Parameters<ApprovalBridge['ask']>[0][] = [];
   const value: ApprovalBridge = {
     taskId: () => 'task-1',
     hasPermit: () => false,
@@ -31,8 +38,60 @@ describe('拦截', () => {
     const hook = approvalHook(new Map([['mcp__fs__write', '[fs] write_file']]))!;
     const result = driveApproval(hook, call('mcp__fs__write'), 'conv-1');
 
-    expect(result?.block).toContain('需要他点头');
+    expect(result?.block).toContain('需要用户确认');
     expect(asked).toEqual([{ taskId: 'task-1', tool: 'mcp__fs__write', title: '[fs] write_file' }]);
+    undo();
+  });
+
+  it('结构化 MCP 元数据会自动提取并脱敏参数摘要透传给审批卡', () => {
+    const { asked, undo } = bridge();
+    const hook = approvalHook(
+      new Map([
+        [
+          'mcp__luckin__createOrder',
+          {
+            serverName: 'luckin',
+            connectorId: 'luckin',
+            serviceTitle: '瑞幸咖啡',
+            toolName: 'createOrder',
+            toolDescription: '创建瑞幸待支付订单',
+            risk: ['guard'],
+          },
+        ],
+      ]),
+    )!;
+    const result = driveApproval(
+      hook,
+      call('mcp__luckin__createOrder', {
+        deptId: 388900,
+        productList: [{ skuCode: 'SP2077-00193', amount: 1 }],
+        remark: '自提，冰饮，少甜',
+        accessToken: 'secret-value-should-be-redacted',
+      }),
+      'conv-1',
+    );
+
+    expect(result?.block).toContain('瑞幸咖啡 · createOrder');
+    expect(asked).toHaveLength(1);
+    expect(asked[0]?.mcp).toMatchObject({
+      serverName: 'luckin',
+      connectorId: 'luckin',
+      serviceTitle: '瑞幸咖啡',
+      toolName: 'createOrder',
+      risk: ['guard'],
+    });
+    expect(asked[0]?.mcp?.args).toEqual(
+      expect.arrayContaining([
+        { key: 'deptId', value: '388900' },
+        { key: 'productList', value: 'SP2077-00193 ×1' },
+        { key: 'remark', value: '自提，冰饮，少甜' },
+        { key: 'accessToken', value: '***' },
+      ]),
+    );
+    expect(asked[0]?.mcp?.rawArgsJson).not.toContain('secret-value-should-be-redacted');
+
+    const summary = summarizeMcpApprovalArgs({ couponCodeList: ['C1', 'C2'] });
+    expect(summary.args).toEqual([{ key: 'couponCodeList', value: 'C1、C2' }]);
     undo();
   });
 
@@ -82,7 +141,7 @@ describe('拦截', () => {
     const hookA = approvalHook(new Map([['mcp__fs__write', '[fs] write_file']]), 'worker-a')!;
     const hookB = approvalHook(new Map([['mcp__fs__write', '[fs] write_file']]), 'worker-b')!;
 
-    expect(driveApproval(hookA, call('mcp__fs__write'), '14')?.block).toContain('需要他点头');
+    expect(driveApproval(hookA, call('mcp__fs__write'), '14')?.block).toContain('需要用户确认');
     expect(driveApproval(hookB, call('mcp__fs__write'), '14')).toBeUndefined();
     expect(askedA).toEqual(['task-a']);
     expect(askedB).toEqual([]);

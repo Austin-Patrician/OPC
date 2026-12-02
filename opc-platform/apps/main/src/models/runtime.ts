@@ -58,6 +58,7 @@ interface BuiltinCostLike {
 
 interface BuiltinChatLike {
   id: string;
+  api?: string;
   input?: readonly string[];
   reasoning?: boolean;
   maxTokens?: number;
@@ -168,16 +169,21 @@ export class ModelRuntime {
     scope: ModelKeyScope = 'llm',
   ): Promise<ProviderTestResult> {
     const startedAt = performance.now();
-    const apiKey = this.readKey(config.id, scope);
+    const apiKey =
+      this.readKey(config.id, scope) ??
+      (scope === 'llm' ? await this.resolveCredentialBearerToken(config.id) : undefined);
     if (!apiKey) {
       return { ok: false, message: '未配置 API Key' };
     }
 
     const testBaseUrl = resolveProviderBaseUrl(config.id, config.baseUrl, config.api);
-    if (config.api !== 'openai-completions' || !testBaseUrl) {
+    if (
+      (config.api !== 'openai-completions' && config.api !== 'openai-responses') ||
+      !testBaseUrl
+    ) {
       return {
         ok: true,
-        message: 'API Key 已保存（该接口不支持列举模型，未做网络探测）',
+        message: '凭证已保存（该接口不支持列举模型，未做网络探测）',
         durationMs: Math.round(performance.now() - startedAt),
       };
     }
@@ -225,12 +231,21 @@ export class ModelRuntime {
     }
   }
 
-  private async readCredentialKey(providerId: string): Promise<string | undefined> {
+  /** Resolves a bearer token from stored OAuth / API-key credentials (refreshing expired OAuth tokens). */
+  private async resolveCredentialBearerToken(providerId: string): Promise<string | undefined> {
     if (!this.credentials) return undefined;
-    const credential = await this.credentials.read(providerId);
-    return credential?.type === 'api_key'
-      ? (credential as { key?: string }).key
-      : undefined;
+    const stored = await this.credentials.read(providerId);
+    if (!stored) return undefined;
+    if (stored.type === 'api_key') return stored.key;
+    const builtin = await findBuiltinProvider(providerId);
+    if (!builtin?.auth.oauth) return stored.access;
+    const { createModels } = await import('@earendil-works/pi-ai/models');
+    const models = createModels({ credentials: this.credentials });
+    models.setProvider(builtin);
+    const resolved = await models.getAuth(providerId);
+    if (resolved?.auth.apiKey) return resolved.auth.apiKey;
+    const header = resolved?.auth.headers?.Authorization ?? resolved?.auth.headers?.authorization;
+    return header?.replace(/^Bearer\s+/i, '').trim() || undefined;
   }
 
   private async toProvider(
@@ -240,12 +255,15 @@ export class ModelRuntime {
     // Two sources by design: our encrypted SQLite table, and pi's credential file
     // (written by OAuth/API-key login). LLM chat models read only the `llm` key,
     // while Decision models require an explicit `decision` key so credentials never leak across pages.
+    const storedCredential = await this.credentials?.read(config.id);
     const chatApiKey =
-      this.readKey(config.id, 'llm') ?? (await this.readCredentialKey(config.id));
+      this.readKey(config.id, 'llm') ??
+      (storedCredential?.type === 'api_key' ? storedCredential.key : undefined);
     const decisionApiKey = this.readKey(config.id, 'decision');
     // OAuth-only providers have no key; pi resolves their tokens through the store.
     const builtin = await findBuiltinProvider(config.id);
     const hasOAuth = Boolean(builtin?.auth.oauth);
+    const activeOAuth = storedCredential?.type === 'oauth' && hasOAuth;
     const canChat = Boolean(chatApiKey || hasOAuth);
     const canClassify = Boolean(decisionApiKey);
     if (!canChat && !canClassify) return undefined;
@@ -264,9 +282,15 @@ export class ModelRuntime {
           // runtime cannot resolve it and the provider's list stays curated.
           .filter((model) => model.capability === 'chat' && isChatModelEnabled(model))
           .map((model) => {
-            const modelApi = model.api ?? config.api;
+            const builtinModel = findBuiltinLike(builtinModels, model.id);
+            const rawApi = model.api ?? config.api;
+            // OpenAI ChatGPT OAuth tokens only reach the Responses API, never Chat Completions.
+            const modelApi =
+              config.id === 'openai' && activeOAuth && rawApi === 'openai-completions'
+                ? (builtinModel?.api ?? 'openai-responses')
+                : rawApi;
             const modelBaseUrl = resolveProviderBaseUrl(config.id, config.baseUrl, modelApi);
-            const builtin = findBuiltinLike(builtinModels, model.id);
+            const builtin = builtinModel;
             const known = globalCapabilities?.get(normalizeModelId(model.id));
             const vision = model.vision ?? builtin?.input?.includes('image') ?? known?.vision ?? false;
             const reasoning = model.reasoning ?? builtin?.reasoning ?? known?.reasoning ?? false;

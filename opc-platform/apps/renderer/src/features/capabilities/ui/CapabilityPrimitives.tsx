@@ -55,7 +55,10 @@ export function FilterToolbar({
   return (
     <div className="flex flex-wrap items-center justify-between gap-2.5">
       <div className="relative min-w-[14rem] flex-1 sm:max-w-[20rem]">
-        <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-ink-quaternary" />
+        <Search
+          aria-hidden="true"
+          className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-ink-quaternary"
+        />
         <input
           type="search"
           value={query}
@@ -71,7 +74,7 @@ export function FilterToolbar({
             aria-label="Clear"
             className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-ink-quaternary hover:text-ink"
           >
-            <X className="size-3" />
+            <X className="size-3" aria-hidden="true" />
           </button>
         ) : null}
       </div>
@@ -94,9 +97,9 @@ export function FilterPills<T extends string>({
 }) {
   return (
     <div
-      role="tablist"
+      role="group"
       aria-label={label}
-      className="inline-flex rounded-lg border border-line bg-surface-muted/70 p-0.5"
+      className="inline-flex max-w-full overflow-x-auto rounded-lg border border-line bg-surface-muted/70 p-0.5"
     >
       {options.map((option) => {
         const active = option.value === value;
@@ -104,11 +107,10 @@ export function FilterPills<T extends string>({
           <button
             key={option.value}
             type="button"
-            role="tab"
-            aria-selected={active}
+            aria-pressed={active}
             onClick={() => onChange(option.value)}
             className={cn(
-              'inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2.5 text-xs whitespace-nowrap transition-colors',
+              'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[6px] px-2.5 text-xs whitespace-nowrap transition-colors',
               active
                 ? 'bg-surface font-medium text-ink shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
                 : 'text-ink-tertiary hover:text-ink',

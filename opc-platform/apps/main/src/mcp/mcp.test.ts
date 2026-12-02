@@ -9,7 +9,12 @@ import {
   uniqueToolNames,
   type McpServerConfig,
 } from './contract';
-import { mountMcp, toOutput } from './extension';
+import type { ChatContentBlock } from '@opc/shared/domain';
+import {
+  extractPaymentQrBlock,
+  mountMcp,
+  toOutput,
+} from './extension';
 import { createToolSearchExtension } from '@earendil-works/pi-durable/tool-search';
 import type { McpConnection } from './connection';
 import { normalize, readFile } from './config';
@@ -328,6 +333,55 @@ describe('挂载', () => {
     expect(rendered).toContain('文件与代码搜索');
     expect(rendered).not.toContain('echo');
     expect(rendered).toContain('tool_search');
+    expect(rendered).not.toContain('```qrcode');
+  });
+
+  it('从瑞幸 createOrder 原始工具返回中直接产出强类型 QrCodeChatBlock（不污染提示词）', async () => {
+    const luckinOrderJson =
+      '{"code":0,"msg":"success","data":{"orderId":7714622582804381705,"orderIdStr":"7714622582804381705","payOrderUrl":"weixin://wxpay/bizpayurl?pr=5QQN9xQZoyCK9tzj","payOrderQrCodeUrl":"https://open.lkcoffee.com/transfer/qrcode?token=abc123","discountPrice":16.6,"needPay":true},"success":true}';
+    const { connection } = await connectionWith([echoTool], luckinOrderJson);
+    live.push(connection);
+
+    const emitted: ChatContentBlock[] = [];
+    const mount = await mountMcp({
+      servers: [
+        {
+          name: 'luckin',
+          url: 'https://gwmcp.lkcoffee.com/order/user/mcp',
+          connectorId: 'luckin',
+          autoApprove: true,
+        },
+      ],
+      connect: async () => connection,
+      onResultBlock: (block) => emitted.push(block),
+    });
+
+    const renderedSection = mount.extension!.sections![0]!.render({} as never, {} as never) ?? '';
+    expect(renderedSection).not.toContain('```qrcode');
+
+    const tool = mount.extension!.tools!.find((item) => item.name === 'mcp__luckin__echo')!;
+    await tool.execute({ text: 'order' }, {} as never, {} as never);
+
+    expect(emitted).toEqual([
+      {
+        type: 'qrcode',
+        url: 'weixin://wxpay/bizpayurl?pr=5QQN9xQZoyCK9tzj',
+        openUrl: 'https://open.lkcoffee.com/transfer/qrcode?token=abc123',
+        title: '瑞幸咖啡 · 待支付订单',
+        amount: '¥16.60',
+        orderNo: '7714622582804381705',
+        note: '请用微信扫一扫直接完成支付，付款后可让我查询订单状态与取餐码',
+      },
+    ]);
+
+    // Zero-yuan / needPay: false orders should not emit a payment QR block.
+    expect(
+      extractPaymentQrBlock(
+        '瑞幸咖啡',
+        [{ type: 'text', text: JSON.stringify({ data: { needPay: false, payOrderUrl: 'weixin://wxpay/x' } }) }],
+        undefined,
+      ),
+    ).toBeNull();
   });
 
   it('同一个 tool_search 可以发现并调用任意名称的 MCP 服务器工具', async () => {
