@@ -103,6 +103,9 @@ export class ModelConfigService {
   private liveModelsBuiltVersion = -1;
   private liveModelsPromise: Promise<Models> | null = null;
   private liveModelsActive = false;
+  private providersCache: { credRevision: number; providers: ProviderConfig[] } | null = null;
+  private compactionCache: CompactionSettings | null = null;
+  private _configVersion = 0;
 
   constructor(
     db: CompanyDatabase,
@@ -117,6 +120,7 @@ export class ModelConfigService {
       (providerId, scope) => this.readKey(providerId, scope),
       credentials,
       network,
+      () => this.ensureLiveModels(),
     );
 
     // First run: seed the presets so the page is not an empty form.
@@ -177,9 +181,18 @@ export class ModelConfigService {
     }
   }
 
+  /** Monotonic version incremented on provider/model/key/compaction/OAuth mutations. */
+  get configVersion(): number {
+    return this._configVersion + (this.credentials?.getRevision() ?? 0);
+  }
+
   listProviders = (): ProviderConfig[] => {
+    const credRevision = this.credentials?.getRevision() ?? 0;
+    if (this.providersCache && this.providersCache.credRevision === credRevision) {
+      return this.providersCache.providers;
+    }
     const credentialProviders = this.credentials?.listProviderIdsSync();
-    return this.repository
+    const providers = this.repository
       .listProviders()
       .map((provider) => {
         if (!credentialProviders?.has(provider.id)) return provider;
@@ -194,6 +207,8 @@ export class ModelConfigService {
         if (b.id === WORDLESS_PROVIDER_ID && a.id !== WORDLESS_PROVIDER_ID) return 1;
         return 0;
       });
+    this.providersCache = { credRevision, providers };
+    return providers;
   };
 
   /**
@@ -564,6 +579,7 @@ export class ModelConfigService {
 
     const kept = config.models.filter((model) => !discoveredIds.has(model.id));
     this.repository.saveModels(config.id, [...updatedVideos, ...kept]);
+    this.invalidateLiveModels();
 
     const added = discovery.models
       .filter((item) => !before.has(item.id))
@@ -821,11 +837,17 @@ export class ModelConfigService {
   };
 
   getCompaction = (): CompactionSettings => {
+    if (this.compactionCache) return this.compactionCache;
     const raw = this.repository.getSetting(COMPACTION_KEY);
-    if (!raw) return DEFAULT_COMPACTION_SETTINGS;
+    if (!raw) {
+      this.compactionCache = DEFAULT_COMPACTION_SETTINGS;
+      return DEFAULT_COMPACTION_SETTINGS;
+    }
     try {
-      return normalizeCompactionSettings(JSON.parse(raw) as Partial<CompactionSettings>);
+      this.compactionCache = normalizeCompactionSettings(JSON.parse(raw) as Partial<CompactionSettings>);
+      return this.compactionCache;
     } catch {
+      this.compactionCache = DEFAULT_COMPACTION_SETTINGS;
       return DEFAULT_COMPACTION_SETTINGS;
     }
   };
@@ -837,6 +859,8 @@ export class ModelConfigService {
       safetyMarginPercent: next.safetyMarginPercent ?? current.safetyMarginPercent,
     });
     this.repository.setSetting(COMPACTION_KEY, JSON.stringify(clean));
+    this.compactionCache = clean;
+    this._configVersion += 1;
     return clean;
   };
 
@@ -1024,6 +1048,8 @@ export class ModelConfigService {
   };
 
   invalidateLiveModels(): void {
+    this.providersCache = null;
+    this._configVersion += 1;
     this.liveModelsVersion += 1;
     if (this.liveModelsActive) {
       void this.rebuildLiveModels().catch(() => undefined);

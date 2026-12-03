@@ -21,6 +21,8 @@ export const MAX_INVESTIGATIONS = 3;
 export interface InvestigateToolDeps {
   /** 正在跑的父任务。空 = 没有作用域，不派。 */
   taskId: () => string | undefined;
+  /** Worker runtime scope key isolating conversation ids across per-worker SQLite files. */
+  scopeKey?: string;
   /**
    * 真的去跑。失败不传染：这里抛错会被工具收成一句"没查出来"。
    *
@@ -37,19 +39,37 @@ export interface InvestigateToolDeps {
 }
 
 /**
- * 同一时刻只允许一个在跑，按**任务**键。
+ * 正在执行的子代理会话集合（按 `scopeKey:conversationId` 键）。
  *
- * 之所以是模块级而不是闭包级：子代理跑在另一份存储里，它的工具集是另一次
- * `buildRegistry` 的产物——闭包状态各算各的，深度就会变成 2。按任务键放在进程里，
- * 父在那里挂着的时候，子代理再调它得到的就是"已经有一个在查了"，深度自然是 1。
- *
- * 串行与深度因此是同一个开关，这不是巧合：它们回答的是同一个问题——**这一层还能不能再
- * 分出去**。
+ * 允许父执行体在同一轮并行派发多个 sibling `investigate`（受 `MAX_INVESTIGATIONS` 总额约束），
+ * 同时精确拦住子代理再派子代理（深度严格上限 1），不再为了防递归而把同层探索强行串行化。
  */
-const inFlight = new Set<string>();
+const activeSubagentConversations = new Set<string>();
 
-/** 每个任务派过几次。父任务结束就没人再来查它，所以不必清理。 */
+function scopedConvKey(conversationId: unknown, scopeKey?: string): string {
+  return scopeKey ? `${scopeKey}:${String(conversationId)}` : String(conversationId);
+}
+
+/** Marks a child subagent conversation active so nested `investigate` calls are rejected (depth <= 1). */
+export function registerSubagentConversation(conversationId: unknown, scopeKey?: string): () => void {
+  const key = scopedConvKey(conversationId, scopeKey);
+  activeSubagentConversations.add(key);
+  return () => {
+    activeSubagentConversations.delete(key);
+  };
+}
+
+export function isSubagentConversation(conversationId: unknown, scopeKey?: string): boolean {
+  if (conversationId === undefined || conversationId === null) return false;
+  return activeSubagentConversations.has(scopedConvKey(conversationId, scopeKey));
+}
+
+/** 每个任务派过几次。任务结束时通过 `clearInvestigateState` 回收，防止长跑泄漏。 */
 const used = new Map<string, number>();
+
+export function clearInvestigateState(taskId: string): void {
+  used.delete(taskId);
+}
 
 export function createInvestigateToolExtension(deps: InvestigateToolDeps) {
   return defineExtension({
@@ -60,7 +80,7 @@ export function createInvestigateToolExtension(deps: InvestigateToolDeps) {
         description:
           '派一个干净上下文的子代理去查一件事，拿回一句结论。适合"先查清几个事实再决定怎么写"：' +
           '你只拿到结论，不拿到它的过程，所以你的上下文不会被它的日志淹掉。' +
-          `一次任务最多派 ${MAX_INVESTIGATIONS} 次，且一次只能有一个在跑。不要用它拆交付物（那是 decompose）。`,
+          `一次任务最多派 ${MAX_INVESTIGATIONS} 次（支持同层并行派发，子代理不可再递归派发）。不要用它拆交付物（那是 decompose）。`,
         parameters: Type.Object({
           question: Type.String({ description: '要查清什么，一句话说清。' }),
           expects: Type.Optional(
@@ -82,13 +102,14 @@ export function createInvestigateToolExtension(deps: InvestigateToolDeps) {
               output: [{ type: 'text' as const, text: '现在没有在跑的任务，不派子代理。' }],
             };
           }
-          if (inFlight.has(taskId)) {
+          const callerConvId = (api as { conversationId?: unknown } | undefined)?.conversationId;
+          if (isSubagentConversation(callerConvId, deps.scopeKey)) {
             return {
               isError: true,
               output: [
                 {
                   type: 'text' as const,
-                  text: '已经有一个子代理在查了。一次只派一个，等它回来再派下一个。',
+                  text: '子代理不能再派子代理（深度上限 1）。请直接用已有工具完成排查。',
                 },
               ],
             };
@@ -108,7 +129,6 @@ export function createInvestigateToolExtension(deps: InvestigateToolDeps) {
             };
           }
 
-          inFlight.add(taskId);
           used.set(taskId, count + 1);
           deps.log(taskId, `[查 ${count + 1}] ${question}`);
           try {
@@ -141,8 +161,6 @@ export function createInvestigateToolExtension(deps: InvestigateToolDeps) {
                 },
               ],
             };
-          } finally {
-            inFlight.delete(taskId);
           }
         },
       }),

@@ -820,7 +820,28 @@ export class BrowserBroker {
   private readonly sessionApprovedHosts = new Map<string, Set<string>>();
   private readonly locks = new Map<string, Promise<void>>();
   private managedRuntime?: ManagedRuntimeState;
+  private managedLastUsedAt = 0;
   private managedLaunchPromise?: Promise<ManagedRuntimeState | null>;
+
+  private static readonly MANAGED_BROWSER_IDLE_MS = 15 * 60_000;
+
+  private terminateManagedRuntime(): void {
+    const runtime = this.managedRuntime;
+    this.managedRuntime = undefined;
+    this.managedLastUsedAt = 0;
+    if (runtime?.ownedByProcess && runtime.pid) {
+      try {
+        process.kill(runtime.pid);
+      } catch {
+        // Already exited.
+      }
+      try {
+        fs.rmSync(this.install.managedRuntimeFile(), { force: true });
+      } catch {
+        // Ignore stale runtime marker cleanup errors.
+      }
+    }
+  }
   private visibleTask?: string;
   private taskWorkspace?: (taskId: string) => string | undefined;
   private registerArtifact?: BrowserArtifactRegistration;
@@ -1601,21 +1622,23 @@ export class BrowserBroker {
 
   async dispose(): Promise<void> {
     clearInterval(this.cleanupTimer);
-    for (const session of this.sessions.values()) {
-      await this.run(session, ['close']).catch(() => undefined);
-    }
-    this.sessions.clear();
-    this.snapshotCache.clear();
-    this.sessionEpoch.clear();
-    this.sessionApprovedHosts.clear();
-    if (this.managedRuntime?.ownedByProcess && this.managedRuntime.pid) {
-      try {
-        process.kill(this.managedRuntime.pid);
-      } catch {
-        // Already exited.
+    try {
+      const closePromises = [...this.sessions.values()].map((session) =>
+        this.run(session, ['close']).catch(() => undefined),
+      );
+      if (closePromises.length > 0) {
+        await Promise.race([
+          Promise.allSettled(closePromises),
+          new Promise<void>((resolve) => setTimeout(resolve, 1_500)),
+        ]);
       }
+    } finally {
+      this.sessions.clear();
+      this.snapshotCache.clear();
+      this.sessionEpoch.clear();
+      this.sessionApprovedHosts.clear();
+      this.terminateManagedRuntime();
     }
-    this.managedRuntime = undefined;
   }
 
   private async existingManagedPort(): Promise<number | undefined> {
@@ -1666,16 +1689,10 @@ export class BrowserBroker {
     const existingPort = await this.existingManagedPort();
     if (existingPort && this.managedRuntime) {
       if (!wantHeaded || this.managedRuntime.headed) {
+        this.managedLastUsedAt = Date.now();
         return this.managedRuntime;
       }
-      if (this.managedRuntime.pid) {
-        try {
-          process.kill(this.managedRuntime.pid);
-        } catch {
-          // Ignore kill failures.
-        }
-      }
-      this.managedRuntime = undefined;
+      this.terminateManagedRuntime();
     }
 
     if (this.managedLaunchPromise) {
@@ -1719,6 +1736,7 @@ export class BrowserBroker {
             ownedByProcess: true,
           };
           this.managedRuntime = runtime;
+          this.managedLastUsedAt = Date.now();
           try {
             fs.mkdirSync(path.dirname(this.install.managedRuntimeFile()), { recursive: true });
             fs.writeFileSync(this.install.managedRuntimeFile(), JSON.stringify(runtime, null, 2));
@@ -1738,13 +1756,25 @@ export class BrowserBroker {
   }
 
   private async cleanupIdleSessions(): Promise<void> {
-    const cutoff = Date.now() - 30 * 60_000;
+    const now = Date.now();
+    const cutoff = now - 30 * 60_000;
     for (const session of [...this.sessions.values()]) {
       if (session.lastUsedAt >= cutoff) continue;
       await this.run(session, ['close']).catch(() => undefined);
       this.sessions.delete(session.id);
       this.snapshotCache.delete(session.id);
+      this.sessionEpoch.delete(session.id);
+      this.sessionApprovedHosts.delete(session.id);
       if (this.visibleTask === session.taskId) this.visibleTask = undefined;
+    }
+    // Reclaim idle managed Chrome process (300–800 MB) once all browser sessions have closed.
+    if (
+      this.sessions.size === 0 &&
+      this.managedRuntime?.ownedByProcess &&
+      this.managedLastUsedAt > 0 &&
+      now - this.managedLastUsedAt >= BrowserBroker.MANAGED_BROWSER_IDLE_MS
+    ) {
+      this.terminateManagedRuntime();
     }
   }
 

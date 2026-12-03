@@ -1,9 +1,7 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import type { ChannelView } from '@opc/shared/domain';
-import { AboutPage } from './pages/AboutPage';
 import { AppearancePage } from './pages/AppearancePage';
-import { ChannelsPage } from './pages/ChannelsPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { CompanyPage } from './pages/CompanyPage';
 import { BillingPage } from './pages/BillingPage';
@@ -11,24 +9,53 @@ import { CompactionPage } from './pages/CompactionPage';
 import { ImagePage } from './pages/ImagePage';
 import { VideoPage } from './pages/VideoPage';
 import { DecisionPage } from './pages/DecisionPage';
-import { LlmPage } from './pages/LlmPage';
 import { NetworkPage } from './pages/NetworkPage';
 import { VoicePage } from './pages/VoicePage';
 import { RuntimePage } from './pages/RuntimePage';
-import { MemoryPage } from './pages/MemoryPage';
 import { WorkspaceRulesPage } from './pages/WorkspaceRulesPage';
 import { ConsolidationPage } from './pages/ConsolidationPage';
 import { TriagePage } from './pages/TriagePage';
 import { WatchdogPage } from './pages/WatchdogPage';
-import { McpPage } from './pages/McpPage';
-import { BrowserPage } from './pages/BrowserPage';
-import { DesktopPage } from './pages/DesktopPage';
 import { AssistantToolsPage } from './pages/AssistantToolsPage';
-import { CapabilitiesExtensionsPage } from './pages/CapabilitiesExtensionsPage';
-import { CapabilitiesSkillsPage } from './pages/CapabilitiesSkillsPage';
-import { UsagePage } from './pages/UsagePage';
 import { ShortcutsPage } from './pages/ShortcutsPage';
-import { GuidePage } from './pages/GuidePage';
+
+const AboutPage = lazy(() =>
+  import('./pages/AboutPage').then((mod) => ({ default: mod.AboutPage })),
+);
+const ChannelsPage = lazy(() =>
+  import('./pages/ChannelsPage').then((mod) => ({ default: mod.ChannelsPage })),
+);
+const LlmPage = lazy(() =>
+  import('./pages/LlmPage').then((mod) => ({ default: mod.LlmPage })),
+);
+const MemoryPage = lazy(() =>
+  import('./pages/MemoryPage').then((mod) => ({ default: mod.MemoryPage })),
+);
+const McpPage = lazy(() =>
+  import('./pages/McpPage').then((mod) => ({ default: mod.McpPage })),
+);
+const BrowserPage = lazy(() =>
+  import('./pages/BrowserPage').then((mod) => ({ default: mod.BrowserPage })),
+);
+const DesktopPage = lazy(() =>
+  import('./pages/DesktopPage').then((mod) => ({ default: mod.DesktopPage })),
+);
+const CapabilitiesExtensionsPage = lazy(() =>
+  import('./pages/CapabilitiesExtensionsPage').then((mod) => ({
+    default: mod.CapabilitiesExtensionsPage,
+  })),
+);
+const CapabilitiesSkillsPage = lazy(() =>
+  import('./pages/CapabilitiesSkillsPage').then((mod) => ({
+    default: mod.CapabilitiesSkillsPage,
+  })),
+);
+const UsagePage = lazy(() =>
+  import('./pages/UsagePage').then((mod) => ({ default: mod.UsagePage })),
+);
+const GuidePage = lazy(() =>
+  import('./pages/GuidePage').then((mod) => ({ default: mod.GuidePage })),
+);
 import { useTranslation } from 'react-i18next';
 import { BookOpen, Boxes, Brain, Cpu, Globe, Info, Monitor, Settings2, Share2 } from 'lucide-react';
 import { ChannelBrandIcon } from '@/shared/icons/ChannelBrandIcon';
@@ -474,7 +501,9 @@ export function SettingsShell() {
       </aside>
 
       <main className="h-full min-h-0 min-w-0 flex-1 overflow-y-scroll [scrollbar-gutter:stable]">
-        <div className="mx-auto max-w-[55rem] px-8 pt-11 pb-10">{content}</div>
+        <div className="mx-auto max-w-[55rem] px-8 pt-11 pb-10">
+          <Suspense fallback={null}>{content}</Suspense>
+        </div>
       </main>
     </div>
   );

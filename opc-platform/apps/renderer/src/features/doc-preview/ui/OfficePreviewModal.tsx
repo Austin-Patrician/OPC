@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   ChevronLeft,
@@ -15,7 +15,18 @@ import {
 import { useTranslation } from 'react-i18next';
 import type { DocPreviewKind, DocPreviewOpenResult } from '@opc/shared/ipc';
 import { getFileIcon } from '@/shared/file-icon/file-icons';
+import { getPlatform, isMacLike } from '@/shared/lib/platform';
 import { useDocPreviewStore } from '@/shared/model/docPreviewStore';
+import {
+  IMAGE_DEFAULT_MAX_ZOOM,
+  IMAGE_KEYBOARD_PAN_STEP,
+  IMAGE_MIN_ZOOM,
+} from '@/shared/ui/imageZoom';
+import {
+  ZoomableImageViewport,
+  type ImageZoomController,
+  type ImageZoomSnapshot,
+} from '@/shared/ui/ZoomableImageViewport';
 
 const PdfPreviewViewer = lazy(() => import('./PdfPreviewViewer'));
 const DocxPreviewViewer = lazy(() => import('./DocxPreviewViewer'));
@@ -27,6 +38,16 @@ const TextPreviewViewer = lazy(() => import('./TextPreviewViewer'));
 const ZOOMABLE_KINDS: ReadonlySet<DocPreviewKind> = new Set(['pdf', 'docx', 'pptx', 'image']);
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 2.5;
+const INITIAL_IMAGE_ZOOM_SNAPSHOT: ImageZoomSnapshot = {
+  scale: 1,
+  minScale: IMAGE_MIN_ZOOM,
+  maxScale: IMAGE_DEFAULT_MAX_ZOOM,
+  actualSizeScale: 1,
+  naturalWidth: 0,
+  naturalHeight: 0,
+  isActualSize: false,
+  canPan: false,
+};
 
 function formatBytes(bytes?: number): string {
   if (typeof bytes !== 'number' || !Number.isFinite(bytes)) return '';
@@ -49,8 +70,18 @@ export function OfficePreviewModal() {
   const [pageState, setPageState] = useState<{ current: number; total: number } | null>(null);
   const [pageInput, setPageInput] = useState('1');
   const [jumpRequest, setJumpRequest] = useState<{ page: number; seq: number } | null>(null);
+  const [imageZoomState, setImageZoomState] = useState<ImageZoomSnapshot>(
+    INITIAL_IMAGE_ZOOM_SNAPSHOT,
+  );
   const activeSessionIdRef = useRef<string | null>(null);
   const jumpSeqRef = useRef(0);
+  const imageZoomControllerRef = useRef<ImageZoomController | null>(null);
+  const macLike = useMemo(() => isMacLike(getPlatform()), []);
+
+  const handleImageZoomState = useCallback((next: ImageZoomSnapshot) => {
+    setImageZoomState(next);
+    setZoom(next.scale);
+  }, []);
 
   const handlePageStateChange = useCallback(
     (next: { current: number; total: number } | null) => {
@@ -72,17 +103,81 @@ export function OfficePreviewModal() {
     [pageState],
   );
 
+  const isImagePreview = Boolean(session?.ok && session.kind === 'image' && session.docUrl && !session.tooLargeForInApp);
+
   useEffect(() => {
     if (!request) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
+        event.stopPropagation();
         closePreview();
+        return;
+      }
+
+      if (!isImagePreview || event.isComposing) return;
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT')
+      ) {
+        return;
+      }
+
+      const controller = imageZoomControllerRef.current;
+      if (!controller) return;
+
+      const hasPrimaryMod = event.ctrlKey || event.metaKey;
+      const noAlt = !event.altKey;
+
+      if (noAlt && (event.key === '+' || event.key === '=')) {
+        event.preventDefault();
+        event.stopPropagation();
+        controller.zoomIn();
+      } else if (noAlt && (event.key === '-' || event.key === '_')) {
+        event.preventDefault();
+        event.stopPropagation();
+        controller.zoomOut();
+      } else if (noAlt && event.key === '0') {
+        event.preventDefault();
+        event.stopPropagation();
+        controller.reset();
+      } else if (
+        !hasPrimaryMod &&
+        noAlt &&
+        !event.shiftKey &&
+        event.key === '1' &&
+        imageZoomState.actualSizeScale > 1.05
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        controller.toggleActualSize();
+      } else if (!hasPrimaryMod && noAlt && imageZoomState.canPan) {
+        if (event.key === 'ArrowUp') {
+          event.preventDefault();
+          event.stopPropagation();
+          controller.panBy(0, IMAGE_KEYBOARD_PAN_STEP);
+        } else if (event.key === 'ArrowDown') {
+          event.preventDefault();
+          event.stopPropagation();
+          controller.panBy(0, -IMAGE_KEYBOARD_PAN_STEP);
+        } else if (event.key === 'ArrowLeft') {
+          event.preventDefault();
+          event.stopPropagation();
+          controller.panBy(IMAGE_KEYBOARD_PAN_STEP, 0);
+        } else if (event.key === 'ArrowRight') {
+          event.preventDefault();
+          event.stopPropagation();
+          controller.panBy(-IMAGE_KEYBOARD_PAN_STEP, 0);
+        }
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [closePreview, request]);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [closePreview, imageZoomState.actualSizeScale, imageZoomState.canPan, isImagePreview, request]);
 
   useEffect(() => {
     let alive = true;
@@ -97,6 +192,7 @@ export function OfficePreviewModal() {
     closeActiveSession();
     setSession(null);
     setZoom(1);
+    setImageZoomState(INITIAL_IMAGE_ZOOM_SNAPSHOT);
     setActionStatus(null);
     setShowThumbnails(true);
     setFitTrigger(0);
@@ -286,17 +382,34 @@ export function OfficePreviewModal() {
                 <div className="inline-flex items-center gap-0.5 rounded-lg border border-line bg-surface-muted/60 px-1 py-0.5">
                   <button
                     type="button"
-                    disabled={zoom <= MIN_ZOOM}
-                    onClick={() => setZoom((z) => Math.max(MIN_ZOOM, Number((z - 0.15).toFixed(2))))}
+                    aria-disabled={zoom <= (isImagePreview ? imageZoomState.minScale : MIN_ZOOM) + 0.001}
+                    onClick={() => {
+                      if (zoom <= (isImagePreview ? imageZoomState.minScale : MIN_ZOOM) + 0.001) return;
+                      if (isImagePreview) {
+                        imageZoomControllerRef.current?.zoomOut();
+                      } else {
+                        setZoom((z) => Math.max(MIN_ZOOM, Number((z - 0.15).toFixed(2))));
+                      }
+                    }}
                     title={t('docPreview.zoomOut')}
                     aria-label={t('docPreview.zoomOut')}
-                    className="inline-flex size-6 items-center justify-center rounded text-ink-secondary transition hover:bg-surface-hover hover:text-ink disabled:opacity-40"
+                    className={`inline-flex size-6 items-center justify-center rounded text-ink-secondary transition hover:bg-surface-hover hover:text-ink ${
+                      zoom <= (isImagePreview ? imageZoomState.minScale : MIN_ZOOM) + 0.001
+                        ? 'cursor-not-allowed opacity-40 hover:bg-transparent hover:text-ink-secondary'
+                        : ''
+                    }`}
                   >
-                    <ZoomOut size={13.5} />
+                    <ZoomOut size={13.5} aria-hidden="true" />
                   </button>
                   <button
                     type="button"
-                    onClick={() => setZoom(1)}
+                    onClick={() => {
+                      if (isImagePreview) {
+                        imageZoomControllerRef.current?.reset();
+                      } else {
+                        setZoom(1);
+                      }
+                    }}
                     title={t('docPreview.zoomReset')}
                     className="min-w-10 px-1 text-center font-mono text-[11px] tabular-nums text-ink-secondary hover:text-ink"
                   >
@@ -304,14 +417,44 @@ export function OfficePreviewModal() {
                   </button>
                   <button
                     type="button"
-                    disabled={zoom >= MAX_ZOOM}
-                    onClick={() => setZoom((z) => Math.min(MAX_ZOOM, Number((z + 0.15).toFixed(2))))}
+                    aria-disabled={zoom >= (isImagePreview ? imageZoomState.maxScale : MAX_ZOOM) - 0.001}
+                    onClick={() => {
+                      if (zoom >= (isImagePreview ? imageZoomState.maxScale : MAX_ZOOM) - 0.001) return;
+                      if (isImagePreview) {
+                        imageZoomControllerRef.current?.zoomIn();
+                      } else {
+                        setZoom((z) => Math.min(MAX_ZOOM, Number((z + 0.15).toFixed(2))));
+                      }
+                    }}
                     title={t('docPreview.zoomIn')}
                     aria-label={t('docPreview.zoomIn')}
-                    className="inline-flex size-6 items-center justify-center rounded text-ink-secondary transition hover:bg-surface-hover hover:text-ink disabled:opacity-40"
+                    className={`inline-flex size-6 items-center justify-center rounded text-ink-secondary transition hover:bg-surface-hover hover:text-ink ${
+                      zoom >= (isImagePreview ? imageZoomState.maxScale : MAX_ZOOM) - 0.001
+                        ? 'cursor-not-allowed opacity-40 hover:bg-transparent hover:text-ink-secondary'
+                        : ''
+                    }`}
                   >
-                    <ZoomIn size={13.5} />
+                    <ZoomIn size={13.5} aria-hidden="true" />
                   </button>
+                  {isImagePreview && imageZoomState.actualSizeScale > 1.05 ? (
+                    <>
+                      <span className="mx-0.5 h-3.5 w-px bg-line" aria-hidden="true" />
+                      <button
+                        type="button"
+                        aria-pressed={imageZoomState.isActualSize}
+                        onClick={() => imageZoomControllerRef.current?.toggleActualSize()}
+                        title={t('chat.imagePreview.actualSize')}
+                        aria-label={t('chat.imagePreview.actualSize')}
+                        className={`inline-flex h-6 items-center justify-center rounded px-1.5 font-mono text-[11px] font-medium transition ${
+                          imageZoomState.isActualSize
+                            ? 'bg-accent-soft text-accent-ink'
+                            : 'text-ink-secondary hover:bg-surface-hover hover:text-ink'
+                        }`}
+                      >
+                        1:1
+                      </button>
+                    </>
+                  ) : null}
                   {supportsPagedSidebar ? (
                     <>
                       <span className="mx-0.5 h-3.5 w-px bg-line" aria-hidden="true" />
@@ -322,7 +465,7 @@ export function OfficePreviewModal() {
                         aria-label={t('docPreview.fitWidth')}
                         className="inline-flex size-6 items-center justify-center rounded text-ink-secondary transition hover:bg-surface-hover hover:text-ink"
                       >
-                        <ArrowLeftRight size={13} />
+                        <ArrowLeftRight size={13} aria-hidden="true" />
                       </button>
                     </>
                   ) : null}
@@ -396,13 +539,27 @@ export function OfficePreviewModal() {
               onSaveAs={() => void saveAs()}
             />
           ) : session.kind === 'image' ? (
-            <div className="flex h-full w-full items-center justify-center overflow-auto bg-surface-muted/75 p-6">
-              <img
+            <div className="flex h-full w-full flex-col overflow-hidden">
+              <ZoomableImageViewport
                 src={session.docUrl}
                 alt={fileName}
-                style={{ transform: `scale(${zoom})`, transformOrigin: 'center center' }}
-                className="max-h-full max-w-full rounded object-contain shadow-card transition-transform"
+                surface="muted"
+                resetKey={session.sessionId}
+                controllerRef={imageZoomControllerRef}
+                onStateChange={handleImageZoomState}
+                className="flex-1"
+                imageClassName="rounded shadow-card"
               />
+              <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-line bg-surface px-4 py-1.5 text-[11px] text-ink-tertiary">
+                <span className="font-mono tabular-nums">
+                  {imageZoomState.naturalWidth > 0 && imageZoomState.naturalHeight > 0
+                    ? `${imageZoomState.naturalWidth} × ${imageZoomState.naturalHeight}`
+                    : ''}
+                </span>
+                <span>
+                  {macLike ? t('chat.imagePreview.hintMac') : t('chat.imagePreview.hint')}
+                </span>
+              </footer>
             </div>
           ) : (
             <Suspense

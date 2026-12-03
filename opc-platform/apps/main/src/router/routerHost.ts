@@ -152,6 +152,8 @@ export interface RouterHostDeps {
     reason: string,
     options?: { closeThread?: boolean },
   ) => Promise<{ ok: boolean; abortedTasks?: number; reason?: string }>;
+  /** Optional hook called when `close_line` retires a thread worker so its SQLite/MCP runtime is evicted immediately. */
+  onWorkerRetired?: (workerId: string) => void;
   /** 两层过滤怎么配（§3.1）；每一轮都重新读，改完立刻生效。 */
   policy: () => TriagePolicy;
   /** 语义门用的分类器。没配（或没模型）时这一层自然关掉。 */
@@ -198,6 +200,8 @@ export interface RouterHost {
   subscribeObservatory: (
     listener: (event: ObservatoryRouterEvent) => void,
   ) => () => void;
+  /** Closes the underlying Router SQLite harness cleanly on app shutdown. */
+  close: () => Promise<void>;
 }
 
 export function shouldRepairMissingReply(
@@ -580,6 +584,7 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
     for (const worker of threads.listWorkers(threadId)) {
       threads.unsubscribe(threadId, worker.id);
       threads.retireWorker(worker.id);
+      deps.onWorkerRetired?.(worker.id);
     }
     void session.collapseThreadTurns(threadId, summary);
     return { ok: true };
@@ -758,27 +763,8 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
           ].join("\n");
         },
         standingSection: () => standingBlock(),
-        activeLinesBoard: () => {
-          const recent = threads.listThreads({ limit: 8 }).filter((t) => t.state !== "archived");
-          if (recent.length === 0) return undefined;
-          const rows = recent.map((thread) => {
-            const latest = tasks.latestForThread(thread.id);
-            const lastStep = latest?.status === "running" ? tasks.listTrace(latest.id, 1)[0] : undefined;
-            const artifacts = latest?.artifacts.slice(0, 4).map((a) => a.relPath).join(", ");
-            const goal = (thread.livingGoal || thread.goal || "").replace(/\s+/g, " ").slice(0, 90);
-            return (
-              `- ${thread.id} · 「${thread.title}」 · 状态=${thread.state}` +
-              (latest ? ` · 最新任务=${latest.id}(${latest.status})` : "") +
-              (lastStep ? ` · 最新动作=${lastStep.name}(${lastStep.ok === false ? "✗" : "✓"})` : "") +
-              (artifacts ? ` · 产物=[${artifacts}]` : "") +
-              (goal ? ` · 目标=${goal}` : "")
-            );
-          });
-          return [
-            "## 当前工作线看板（追加或改方向请复用已有 thread_id 调 continue_line / steer_line）",
-            ...rows,
-          ].join("\n");
-        },
+        // Active-lines board is injected per-turn in `deliver()` rather than inside the
+        // system prompt so volatile thread status/trace updates never bust LLM prompt prefix caching.
         askUser,
         closeLine,
         remember,
@@ -863,6 +849,29 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
     return lines.join("\n");
   };
 
+  /** Live active-lines board attached per-turn (keeps system prompt prefix cacheable). */
+  const buildActiveLinesBoard = (): string | undefined => {
+    const recent = threads.listThreads({ limit: 8 }).filter((t) => t.state !== "archived");
+    if (recent.length === 0) return undefined;
+    const rows = recent.map((thread) => {
+      const latest = tasks.latestForThread(thread.id);
+      const lastStep = latest?.status === "running" ? tasks.listTrace(latest.id, 1)[0] : undefined;
+      const artifacts = latest?.artifacts.slice(0, 4).map((a) => a.relPath).join(", ");
+      const goal = (thread.livingGoal || thread.goal || "").replace(/\s+/g, " ").slice(0, 90);
+      return (
+        `- ${thread.id} · 「${thread.title}」 · 状态=${thread.state}` +
+        (latest ? ` · 最新任务=${latest.id}(${latest.status})` : "") +
+        (lastStep ? ` · 最新动作=${lastStep.name}(${lastStep.ok === false ? "✗" : "✓"})` : "") +
+        (artifacts ? ` · 产物=[${artifacts}]` : "") +
+        (goal ? ` · 目标=${goal}` : "")
+      );
+    });
+    return [
+      "## 当前工作线看板（追加或改方向请复用已有 thread_id 调 continue_line / steer_line）",
+      ...rows,
+    ].join("\n");
+  };
+
   /** Pull-Auto 本地相关避坑与专题召回：每次仅在命中的事件上下文里附带少量高相关条目。 */
   const recallContext = (events: readonly TriggerEvent[]): string | undefined => {
     if (!deps.memoryIndex || events.length === 0) return undefined;
@@ -918,7 +927,8 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
         ok: true,
       });
       try {
-        await session.deliver(text);
+        const board = buildActiveLinesBoard();
+        await session.deliver(board ? `${board}\n\n${text}` : text);
         if (
           shouldRepairMissingReply(
             Boolean(pendingResponse),
@@ -1171,6 +1181,7 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
     },
     observatoryState: buildObservatoryState,
     subscribeObservatory: (listener) => traceCollector.subscribe(listener),
+    close: () => resetHarness(),
   };
 }
 
@@ -1342,6 +1353,24 @@ async function openRouterHarness(
     ? () => deps.modelConfig!.getLiveModelsSync()
     : (await import("@earendil-works/pi-ai/models")).createModels();
 
+  let cachedCompaction: {
+    version: number;
+    value: ReturnType<typeof buildRouterCompactionSettings>;
+  } | null = null;
+  const getCachedRouterCompaction = () => {
+    const config = deps.modelConfig!;
+    const version = config.configVersion;
+    if (cachedCompaction && cachedCompaction.version === version) {
+      return cachedCompaction.value;
+    }
+    const value = buildRouterCompactionSettings(
+      config.getCompaction(),
+      config.listProviders(),
+    );
+    cachedCompaction = { version, value };
+    return value;
+  };
+
   return Harness.open(
     await openRouterStorage(path.join(deps.agentsDir, "router.sqlite")),
     {
@@ -1350,10 +1379,7 @@ async function openRouterHarness(
       ...(deps.modelConfig
         ? {
             settings: () => ({
-              compaction: buildRouterCompactionSettings(
-                deps.modelConfig!.getCompaction(),
-                deps.modelConfig!.listProviders(),
-              ),
+              compaction: getCachedRouterCompaction(),
             }),
           }
         : {}),

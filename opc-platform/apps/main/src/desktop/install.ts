@@ -224,19 +224,40 @@ export class DesktopInstallService {
   private runtimeError?: string;
   private packageBytes?: number;
   private diskCache: { at: number; bytes: number } = { at: 0, bytes: 0 };
+  private legacySettingsMigrated = false;
   private readonly runtimeDir: string;
   private readonly userDataDir: string;
 
   constructor(private readonly db: CompanyDatabase, userDataDir: string) {
     this.userDataDir = userDataDir;
     this.runtimeDir = path.join(userDataDir, 'desktop', 'runtime', AGENT_DESKTOP_VERSION);
-    this.refresh();
+    // Avoid walking desktop runtime files synchronously during app boot.
+    this.syncBinaryState();
+  }
+
+  private syncBinaryState(): void {
+    const previousBinary = this.binary;
+    this.binary = this.findBinary();
+    this.packageBytes = this.binary ? packageBytesForCurrentPlatform() : undefined;
+    this.state = !this.binary ? 'uninstalled'
+      : this.permissionsState.accessibility === 'denied' ? 'permission-required'
+        : this.settings().enabled ? 'ready' : 'disabled';
+    this.error = undefined;
+    if (this.binary !== previousBinary) {
+      this.runtimeHealthy = false;
+      this.runtimeError = undefined;
+    }
   }
 
   privateHomeDir = (): string => path.join(this.userDataDir, 'desktop', 'home');
 
   settings = (): DesktopSettings => {
-    const raw = migrateLegacySettings(this.db);
+    const raw = this.legacySettingsMigrated
+      ? readSetting(this.db)
+      : (() => {
+          this.legacySettingsMigrated = true;
+          return migrateLegacySettings(this.db);
+        })();
     if (!raw) {
       return {
         ...DEFAULT_SETTINGS,
@@ -305,17 +326,7 @@ export class DesktopInstallService {
   };
 
   refresh = (): DesktopStatus => {
-    const previousBinary = this.binary;
-    this.binary = this.findBinary();
-    this.packageBytes = this.binary ? packageBytesForCurrentPlatform() : undefined;
-    this.state = !this.binary ? 'uninstalled'
-      : this.permissionsState.accessibility === 'denied' ? 'permission-required'
-        : this.settings().enabled ? 'ready' : 'disabled';
-    this.error = undefined;
-    if (this.binary !== previousBinary) {
-      this.runtimeHealthy = false;
-      this.runtimeError = undefined;
-    }
+    this.syncBinaryState();
     return this.status();
   };
 

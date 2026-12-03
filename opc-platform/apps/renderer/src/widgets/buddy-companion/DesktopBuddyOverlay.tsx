@@ -6,10 +6,9 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { AppWindow, ChevronLeft, ChevronRight, Maximize2, Minimize2, RotateCcw } from 'lucide-react';
-import { useTranslation } from 'react-i18next';
 import type { AssistantActivityPhase, BuddyOverlayState } from '@opc/shared/ipc';
-import i18n from '@/shared/i18n';
 import { BuddyMark } from '@/shared/ui/BuddyMark';
+import { translateBuddy } from './buddyI18n';
 import {
   AMBIENT_BUBBLE_KEYS,
   BUSY_PHASES,
@@ -25,7 +24,6 @@ import {
  * above the desktop with pixel-region click-through and smooth multi-monitor dragging.
  */
 export function DesktopBuddyOverlay() {
-  const { t } = useTranslation();
   const bridge = window.opc?.buddy;
 
   const [state, setState] = useState<BuddyOverlayState | null>(null);
@@ -55,7 +53,6 @@ export function DesktopBuddyOverlay() {
   const prevWorkerCountRef = useRef(0);
   const lastInteractiveRef = useRef(false);
   const draggingRef = useRef(false);
-  const dragRafRef = useRef(0);
   const dragSessionRef = useRef<{
     pointerId: number;
     startScreenX: number;
@@ -64,6 +61,10 @@ export function DesktopBuddyOverlay() {
   } | null>(null);
 
   const phase: AssistantActivityPhase = state?.activity?.phase ?? 'idle';
+  const locale = state?.locale;
+  const theme = state?.theme;
+  const bubblesEnabled = state?.bubbles ?? true;
+  const isOnChatPage = state?.isOnChatPage ?? true;
   const runningWorkerCount = Object.keys(runningWorkers).length;
   const isPeek = state?.dock === 'peek';
   const peekSide = state?.peekSide ?? 'right';
@@ -73,9 +74,14 @@ export function DesktopBuddyOverlay() {
   const busyNowRef = useRef(false);
   busyNowRef.current = flustered || runningWorkerCount > 0 || BUSY_PHASES.has(phase);
 
+  const t = useCallback(
+    (key: string, params?: Record<string, string | number>) => translateBuddy(locale, key, params),
+    [locale],
+  );
+
   const showBubble = useCallback(
     (next: BuddyBubble, durationMs = 3400) => {
-      if (state && !state.bubbles) return;
+      if (!bubblesEnabled) return;
       if (bubbleTimerRef.current !== null) {
         window.clearTimeout(bubbleTimerRef.current);
       }
@@ -85,7 +91,7 @@ export function DesktopBuddyOverlay() {
         setBubble(null);
       }, durationMs);
     },
-    [state],
+    [bubblesEnabled],
   );
 
   const triggerCelebration = useCallback(
@@ -127,7 +133,6 @@ export function DesktopBuddyOverlay() {
       if (celebrateTimerRef.current !== null) window.clearTimeout(celebrateTimerRef.current);
       if (listenTimerRef.current !== null) window.clearTimeout(listenTimerRef.current);
       if (controlsTimerRef.current !== null) window.clearTimeout(controlsTimerRef.current);
-      if (dragRafRef.current) window.cancelAnimationFrame(dragRafRef.current);
     };
   }, []);
 
@@ -172,15 +177,12 @@ export function DesktopBuddyOverlay() {
     };
   }, [bridge]);
 
-  // Keep theme and i18n locale in lockstep with the main window.
+  // Keep theme and language attributes in lockstep with the main window.
   useEffect(() => {
-    if (!state) return;
-    document.documentElement.dataset.theme = state.theme;
-    document.documentElement.lang = state.locale;
-    if (i18n.resolvedLanguage !== state.locale) {
-      void i18n.changeLanguage(state.locale);
-    }
-  }, [state]);
+    if (!theme || !locale) return;
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.lang = locale;
+  }, [theme, locale]);
 
   // Track live background worker tasks directly via Electron preload bridge.
   useEffect(() => {
@@ -203,13 +205,13 @@ export function DesktopBuddyOverlay() {
   useEffect(() => {
     const prev = prevWorkerCountRef.current;
     prevWorkerCountRef.current = runningWorkerCount;
-    if (prev > 0 && runningWorkerCount === 0 && state) {
+    if (prev > 0 && runningWorkerCount === 0 && locale) {
       triggerCelebration({
-        text: t(state.isOnChatPage ? 'buddy.bubble.completed' : 'buddy.bubble.completedAway'),
+        text: t(isOnChatPage ? 'buddy.bubble.completed' : 'buddy.bubble.completedAway'),
         actionRoute: '/chat',
       });
     }
-  }, [runningWorkerCount, state, t, triggerCelebration]);
+  }, [runningWorkerCount, isOnChatPage, locale, t, triggerCelebration]);
 
   // Subscribe to typing, file-drag, file-drop, and brand-summon signals forwarded from AppShell.
   useEffect(() => {
@@ -268,7 +270,7 @@ export function DesktopBuddyOverlay() {
   useEffect(() => {
     const prev = prevPhaseRef.current;
     prevPhaseRef.current = phase;
-    if (prev === phase || !state) return;
+    if (prev === phase || !locale) return;
 
     if (phase === 'thinking') {
       showBubble({ text: t('buddy.bubble.thinking') }, 3400);
@@ -287,14 +289,14 @@ export function DesktopBuddyOverlay() {
       BUSY_PHASES.has(prev)
     ) {
       triggerCelebration({
-        text: t(state.isOnChatPage ? 'buddy.bubble.completed' : 'buddy.bubble.completedAway'),
+        text: t(isOnChatPage ? 'buddy.bubble.completed' : 'buddy.bubble.completedAway'),
         actionRoute: '/chat',
       });
     } else if (phase === 'error') {
       setReplayNonce((n) => n + 1);
       showBubble({ text: t('buddy.bubble.error'), actionRoute: '/chat' }, 4200);
     }
-  }, [phase, runningWorkerCount, state, showBubble, triggerCelebration, t]);
+  }, [phase, runningWorkerCount, isOnChatPage, locale, showBubble, triggerCelebration, t]);
 
   const resolvedClip = resolveBuddyClip({
     flustered,
@@ -334,16 +336,37 @@ export function DesktopBuddyOverlay() {
       }
     };
 
+    let hitRaf = 0;
+    let lastClientX = 0;
+    let lastClientY = 0;
+
+    const flushHitTest = () => {
+      hitRaf = 0;
+      if (draggingRef.current) {
+        updateHitState(true);
+        return;
+      }
+      const el = document.elementFromPoint(lastClientX, lastClientY) as HTMLElement | null;
+      updateHitState(Boolean(el?.closest('[data-buddy-hit="true"]')));
+    };
+
     const onPointerMove = (event: PointerEvent) => {
       if (draggingRef.current) {
         updateHitState(true);
         return;
       }
-      const el = document.elementFromPoint(event.clientX, event.clientY) as HTMLElement | null;
-      updateHitState(Boolean(el?.closest('[data-buddy-hit="true"]')));
+      lastClientX = event.clientX;
+      lastClientY = event.clientY;
+      if (!hitRaf) {
+        hitRaf = window.requestAnimationFrame(flushHitTest);
+      }
     };
 
     const onLeave = () => {
+      if (hitRaf) {
+        window.cancelAnimationFrame(hitRaf);
+        hitRaf = 0;
+      }
       if (!draggingRef.current) {
         setHovered(false);
         setControlsHovered(false);
@@ -352,14 +375,14 @@ export function DesktopBuddyOverlay() {
     };
 
     const onBlur = () => {
+      if (hitRaf) {
+        window.cancelAnimationFrame(hitRaf);
+        hitRaf = 0;
+      }
       hideControls();
       setHovered(false);
       if (dragSessionRef.current?.moved) {
         dragSessionRef.current = null;
-        if (dragRafRef.current) {
-          window.cancelAnimationFrame(dragRafRef.current);
-          dragRafRef.current = 0;
-        }
         draggingRef.current = false;
         setDragging(false);
         void bridge.dragEnd();
@@ -371,6 +394,7 @@ export function DesktopBuddyOverlay() {
     document.documentElement.addEventListener('mouseleave', onLeave);
     window.addEventListener('blur', onBlur);
     return () => {
+      if (hitRaf) window.cancelAnimationFrame(hitRaf);
       document.removeEventListener('pointermove', onPointerMove);
       document.documentElement.removeEventListener('mouseleave', onLeave);
       window.removeEventListener('blur', onBlur);
@@ -457,14 +481,8 @@ export function DesktopBuddyOverlay() {
       draggingRef.current = true;
       lastInteractiveRef.current = true;
       setDragging(true);
+      // Main process drives smooth 60fps cursor tracking between dragStart and dragEnd.
       void bridge?.dragStart();
-    }
-
-    if (!dragRafRef.current) {
-      dragRafRef.current = window.requestAnimationFrame(() => {
-        dragRafRef.current = 0;
-        if (draggingRef.current) void bridge?.dragMove();
-      });
     }
   };
 
@@ -474,11 +492,6 @@ export function DesktopBuddyOverlay() {
     dragSessionRef.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
-    }
-
-    if (dragRafRef.current) {
-      window.cancelAnimationFrame(dragRafRef.current);
-      dragRafRef.current = 0;
     }
 
     if (session.moved) {

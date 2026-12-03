@@ -113,6 +113,62 @@ export interface WorkTaskServices {
 
 let services: WorkTaskServices | null = null;
 
+const DURABLE_WAIT_SLICE_MS = 5_000;
+const approvalWaiters = new Map<string, Set<() => void>>();
+const childWaiters = new Map<string, Set<() => void>>();
+
+function notifyWaiters(registry: Map<string, Set<() => void>>, key: string): void {
+  const listeners = registry.get(key);
+  if (!listeners) return;
+  registry.delete(key);
+  for (const wake of listeners) wake();
+}
+
+function waitForSignal(
+  registry: Map<string, Set<() => void>>,
+  key: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(true);
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (signaled: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      const set = registry.get(key);
+      if (set) {
+        set.delete(onSignal);
+        if (set.size === 0) registry.delete(key);
+      }
+      resolve(signaled);
+    };
+    const onSignal = () => finish(true);
+    const onAbort = () => finish(true);
+    let set = registry.get(key);
+    if (!set) {
+      set = new Set();
+      registry.set(key, set);
+    }
+    set.add(onSignal);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    timer.unref?.();
+  });
+}
+
+/** Immediately wakes a durable task waiting in the `approval` phase for `taskId`. */
+export function notifyApprovalResolved(taskId: string): void {
+  notifyWaiters(approvalWaiters, taskId);
+}
+
+/** Immediately wakes a parent durable task waiting in the `collect` phase for child completion. */
+export function notifyChildSettled(parentTaskId: string): void {
+  notifyWaiters(childWaiters, parentTaskId);
+}
+
 export function setWorkTaskServices(next: WorkTaskServices): void {
   services = next;
 }
@@ -320,7 +376,7 @@ const definition: TaskDefinition<WorkTaskInput, WorkTaskState, WorkTaskResult, o
           onTaskChanged,
         });
         await runtime.sleepUntil(
-          Date.now() + 500,
+          Date.now() + 50,
           { phase: 'approval', attempt, reportId: approval.id },
           context,
         );
@@ -329,23 +385,24 @@ const definition: TaskDefinition<WorkTaskInput, WorkTaskState, WorkTaskResult, o
 
       /*
        * 拆解过的任务必须先收口（原文 §2.2 的 Agent Team）。判断放在**跑完之后**：
-       * 拆解是在这一轮里发生的，开跑之前它是零个子任务。
+       * 拆解是在这一轮里发生的，开跑之前它是零个子任务——因此必须重新读库。
        *
        * `joined === 0` 时无条件收口一次，哪怕子任务都已经跑完了——不收口，这一轮就
        * 没见过它们的产物，父的交付物会是一份**不含子任务成果**的东西，而它还会通过
        * 验收。收口一次的真实用途不是等，是让下一轮看得见它们。
        */
       const joined = task.state.checkpoint.joined ?? 0;
-      const pending = unsettledChildren(children);
-      const mustJoinOnce = joined === 0 && children.length > 0;
+      const latestChildren = repository.listChildren(workTask.id);
+      const pending = unsettledChildren(latestChildren);
+      const mustJoinOnce = joined === 0 && latestChildren.length > 0;
       if ((pending.length > 0 || mustJoinOnce) && joined < MAX_JOINS) {
         logStep(
           task.input.workTaskId,
-          pending.length > 0 ? `等 ${pending.length} 个子任务交回` : `收口 ${children.length} 个子任务`,
+          pending.length > 0 ? `等 ${pending.length} 个子任务交回` : `收口 ${latestChildren.length} 个子任务`,
           { repository, recordDurableStep, onTaskChanged },
         );
         await runtime.sleepUntil(
-          Date.now() + JOIN_POLL_MS,
+          Date.now() + (pending.length > 0 ? Math.min(JOIN_POLL_MS, 100) : 0),
           { phase: 'collect', attempt, joined, since: Date.now() },
           context,
         );
@@ -375,10 +432,25 @@ const definition: TaskDefinition<WorkTaskInput, WorkTaskState, WorkTaskResult, o
     collect: async (task, runtime, context) => {
       const { repository, recordDurableStep, onTaskChanged } = requireServices();
       const { attempt, joined, since } = task.state.checkpoint;
-      const children = repository.listChildren(task.input.workTaskId);
-      const pending = unsettledChildren(children);
+      let children = repository.listChildren(task.input.workTaskId);
+      let pending = unsettledChildren(children);
       const step = (text: string) =>
         logStep(task.input.workTaskId, text, { repository, recordDurableStep, onTaskChanged });
+
+      if (pending.length > 0 && Date.now() - since <= JOIN_TIMEOUT_MS) {
+        // Event-driven in-process wait avoids writing durable SQLite sleep commits every 750ms
+        // while waking within <5ms as soon as the final child finishes.
+        const remaining = Math.max(50, JOIN_TIMEOUT_MS - (Date.now() - since));
+        await waitForSignal(
+          childWaiters,
+          task.input.workTaskId,
+          Math.min(DURABLE_WAIT_SLICE_MS, remaining),
+          runtime.signal,
+        );
+        if (runtime.signal.aborted) return;
+        children = repository.listChildren(task.input.workTaskId);
+        pending = unsettledChildren(children);
+      }
 
       if (pending.length === 0) {
         step(`子任务全部交回（${children.length} 个）`);
@@ -386,7 +458,7 @@ const definition: TaskDefinition<WorkTaskInput, WorkTaskState, WorkTaskResult, o
         step(`等子任务超时（还有 ${pending.length} 个没跑完），先按已有的汇总`);
       } else {
         await runtime.sleepUntil(
-          Date.now() + JOIN_POLL_MS,
+          Date.now() + Math.max(JOIN_POLL_MS, 250),
           { phase: 'collect', attempt, joined, since },
           context,
         );
@@ -403,8 +475,18 @@ const definition: TaskDefinition<WorkTaskInput, WorkTaskState, WorkTaskResult, o
       const { repository, recordDurableStep, onTaskChanged } = requireServices();
       const { reportId, attempt } = task.state.checkpoint;
       if (services?.approvalPending?.(task.input.workTaskId, reportId)) {
-        await runtime.sleepUntil(Date.now() + 500, { phase: 'approval', attempt, reportId }, context);
-        return;
+        // Wait in-process up to 5s on the approval signal instead of committing every 500ms.
+        await waitForSignal(
+          approvalWaiters,
+          task.input.workTaskId,
+          DURABLE_WAIT_SLICE_MS,
+          runtime.signal,
+        );
+        if (runtime.signal.aborted) return;
+        if (services?.approvalPending?.(task.input.workTaskId, reportId)) {
+          await runtime.sleepUntil(Date.now() + 250, { phase: 'approval', attempt, reportId }, context);
+          return;
+        }
       }
       logStep(task.input.workTaskId, '审批已处理，继续原任务', {
         repository,
@@ -450,7 +532,7 @@ const definition: TaskDefinition<WorkTaskInput, WorkTaskState, WorkTaskResult, o
       for (const file of check.discoveredFiles) artifactMap.set(file.relPath, file);
       repository.clearArtifacts(workTask.id);
       for (const file of artifactMap.values()) {
-        repository.addArtifact(workTask.id, file.relPath, file.absolutePath);
+        await repository.addArtifactAsync(workTask.id, file.relPath, file.absolutePath);
       }
 
       for (const item of check.mapped) {

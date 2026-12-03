@@ -1,3 +1,12 @@
+@import 'tailwindcss';
+@import '../styles/tokens.css';
+
+@theme inline {
+  --color-ink: var(--text-primary);
+  --color-ink-secondary: var(--text-secondary);
+  --color-accent: var(--accent);
+}
+
 html.buddy-overlay-root,
 html.buddy-overlay-root body,
 html.buddy-overlay-root #root {
@@ -11,4 +20,240 @@ html.buddy-overlay-root #root {
   user-select: none;
   -webkit-user-select: none;
   -webkit-app-region: no-drag;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+}
+
+.buddy-mark {
+  --buddy-spring: linear(0, 0.016 0.5%, 0.06 1%, 0.226 2%, 1.116 5.4%, 1.375 6.6%, 1.527 7.7%, 1.565 8.2%, 1.585 8.8%, 1.581 9.3%, 1.559 9.8%, 1.458 10.9%, 0.937 14.3%, 0.784 15.5%, 0.693 16.6%, 0.67 17.1%, 0.657 17.7%, 0.671 18.7%, 0.729 19.8%, 1.042 23.3%, 1.13 24.5%, 1.182 25.6%, 1.201 26.7%, 1.192 27.7%, 1.156 28.8%, 0.977 32.2%, 0.925 33.4%, 0.894 34.5%, 0.882 35.6%, 0.887 36.6%, 0.907 37.7%, 1.045 42.4%, 1.069 44.5%, 1.059 46.3%, 0.979 50.9%, 0.96 53.4%, 0.966 55.3%, 1.013 59.9%, 1.024 62.3%, 0.986 71.2%, 1.008 79.9%, 0.995 88.9%, 1);
+  --buddy-aura-color: rgba(247, 201, 158, 0.24);
+}
+@supports not (animation-timing-function: linear(0, 1)) {
+  .buddy-mark {
+    --buddy-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+}
+.buddy-mark-thinking,
+.buddy-mark-organizing,
+.buddy-mark-waiting_user,
+.buddy-mark-working,
+.buddy-mark-delegating,
+.buddy-mark-typing {
+  --buddy-aura-color: rgba(103, 184, 247, 0.28);
+}
+.buddy-mark-completed,
+.buddy-mark-delivered,
+.buddy-mark-poked {
+  --buddy-aura-color: rgba(76, 212, 149, 0.28);
+}
+.buddy-mark-error {
+  --buddy-aura-color: rgba(243, 122, 120, 0.28);
+}
+.buddy-mark-aura {
+  position: absolute;
+  inset: 4%;
+  border-radius: 999px;
+  pointer-events: none;
+  background: radial-gradient(circle at 50% 50%, var(--buddy-aura-color) 0%, transparent 72%);
+  transition: background 240ms ease;
+}
+.buddy-mark-shadow {
+  position: absolute;
+  left: 50%;
+  bottom: 4%;
+  width: 52%;
+  height: 11%;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  pointer-events: none;
+  background: radial-gradient(ellipse at 50% 50%, rgba(29, 23, 20, 0.20) 0%, rgba(29, 23, 20, 0.07) 58%, transparent 100%);
+}
+[data-theme='dark'] .buddy-mark-shadow {
+  background: radial-gradient(ellipse at 50% 50%, rgba(0, 0, 0, 0.42) 0%, rgba(0, 0, 0, 0.14) 58%, transparent 100%);
+}
+.buddy-mark-stage {
+  transform-origin: 50% 88%;
+  translate: 0 0;
+  rotate: 0deg;
+  scale: 1;
+  transition:
+    scale 480ms var(--buddy-spring),
+    rotate 380ms var(--buddy-spring),
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.buddy-mark-interactive .buddy-mark-stage {
+  transform: perspective(520px) rotateY(calc(var(--buddy-look-x, 0) * 9deg)) rotateX(calc(var(--buddy-look-y, 0) * -7deg));
+}
+.buddy-mark-media {
+  pointer-events: none;
+  filter: drop-shadow(0 4px 8px rgba(48, 36, 26, 0.16));
+}
+[data-theme='dark'] .buddy-mark-media {
+  filter: drop-shadow(0 5px 12px rgba(0, 0, 0, 0.36));
+}
+
+.buddy-companion {
+  contain: layout style;
+  transition:
+    width 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 420ms var(--buddy-spring);
+}
+.buddy-companion-dragging {
+  transition: none;
+}
+.buddy-companion-body {
+  transform-origin: 50% 80%;
+  transition:
+    scale 360ms var(--buddy-spring),
+    rotate 360ms var(--buddy-spring),
+    translate 360ms var(--buddy-spring);
+}
+.buddy-companion-peek {
+  transform: translate3d(52%, 0, 0) rotate(-15deg);
+}
+.buddy-companion-peek:hover {
+  transform: translate3d(34%, 0, 0) rotate(-9deg);
+}
+.buddy-companion-peek-left {
+  transform: translate3d(-52%, 0, 0) rotate(15deg);
+}
+.buddy-companion-peek-left:hover {
+  transform: translate3d(-34%, 0, 0) rotate(9deg);
+}
+.buddy-companion-bubble {
+  position: absolute;
+  bottom: calc(100% - 4px);
+  z-index: 30;
+  max-width: 220px;
+  width: max-content;
+  padding: 6px 11px;
+  border-radius: 13px;
+  border: 1px solid rgba(40, 32, 24, 0.10);
+  background: rgba(255, 253, 249, 0.94);
+  box-shadow:
+    0 8px 20px rgba(32, 24, 18, 0.10),
+    0 1px 3px rgba(32, 24, 18, 0.06);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  text-align: center;
+}
+[data-theme='dark'] .buddy-companion-bubble {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(34, 37, 46, 0.94);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.42);
+}
+.buddy-companion-bubble-action {
+  cursor: pointer;
+  transition: transform 200ms var(--buddy-spring), border-color 150ms ease;
+}
+.buddy-companion-bubble-action:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent);
+}
+.buddy-companion-controls {
+  border: 1px solid rgba(40, 32, 24, 0.10);
+  background: rgba(255, 253, 249, 0.92);
+  box-shadow: 0 4px 12px rgba(24, 18, 12, 0.10);
+}
+[data-theme='dark'] .buddy-companion-controls {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(30, 33, 41, 0.92);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.38);
+}
+.buddy-companion-ctrl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  color: var(--text-secondary);
+  transition: background-color 140ms ease, color 140ms ease, scale 220ms var(--buddy-spring);
+}
+.buddy-companion-ctrl-btn:hover {
+  background: rgba(120, 120, 130, 0.14);
+  color: var(--text-primary);
+  scale: 1.08;
+}
+.buddy-companion-sparkles {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+}
+.buddy-sparkle {
+  position: absolute;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--accent);
+  text-shadow: 0 2px 6px rgba(245, 166, 35, 0.35);
+}
+.buddy-sparkle-a {
+  top: 6%;
+  left: 10%;
+}
+.buddy-sparkle-b {
+  top: 2%;
+  right: 12%;
+  color: #4cd495;
+}
+.buddy-sparkle-c {
+  top: 24%;
+  right: 2%;
+  font-size: 11px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .buddy-mark:not(.buddy-mark-static):hover .buddy-mark-stage,
+  button:hover .buddy-mark:not(.buddy-mark-static) .buddy-mark-stage {
+    scale: 1.07 1.04;
+    rotate: -2.5deg;
+  }
+  .buddy-mark-interactive:active .buddy-mark-stage {
+    scale: 1.08 0.92;
+  }
+  .buddy-mark-poked .buddy-mark-stage {
+    animation: buddy-stage-pop 420ms var(--buddy-spring);
+  }
+  .buddy-companion-bubble {
+    animation: buddy-bubble-in 320ms var(--buddy-spring);
+  }
+  .buddy-companion-dragging .buddy-companion-body {
+    scale: 1.05;
+    animation: buddy-drag-sway 0.56s ease-in-out infinite;
+  }
+  .buddy-companion-listening .buddy-companion-body {
+    rotate: -4deg;
+    translate: -4px -2px;
+  }
+  .buddy-sparkle-a {
+    animation: buddy-sparkle-burst 920ms var(--buddy-spring) infinite;
+  }
+  .buddy-sparkle-b {
+    animation: buddy-sparkle-burst 920ms var(--buddy-spring) 140ms infinite;
+  }
+  .buddy-sparkle-c {
+    animation: buddy-sparkle-burst 920ms var(--buddy-spring) 280ms infinite;
+  }
+}
+
+@keyframes buddy-stage-pop {
+  0% { scale: 1 1; }
+  28% { scale: 1.08 0.92; }
+  65% { scale: 0.97 1.05; }
+  100% { scale: 1 1; }
+}
+@keyframes buddy-bubble-in {
+  0% { opacity: 0; translate: 0 8px; scale: 0.9; }
+  100% { opacity: 1; translate: 0 0; scale: 1; }
+}
+@keyframes buddy-drag-sway {
+  0%, 100% { rotate: -4.5deg; }
+  50% { rotate: 4.5deg; }
+}
+@keyframes buddy-sparkle-burst {
+  0% { opacity: 0; scale: 0.4; translate: 0 6px; }
+  35% { opacity: 1; scale: 1.15; translate: 0 -4px; }
+  100% { opacity: 0; scale: 0.7; translate: 0 -14px; }
 }

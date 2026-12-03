@@ -1,22 +1,22 @@
-import { memo, useEffect, useId, useRef, useState, type ComponentProps } from 'react';
-import { Check, Download, Eye, Maximize2, RefreshCw, RotateCcw, Send, X } from 'lucide-react';
+import { memo, useContext, useEffect, useState, type ComponentProps } from 'react';
+import { Check, Download, Eye, Maximize2, RefreshCw, RotateCcw, Send } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { useTranslation } from 'react-i18next';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import rehypeHighlight from 'rehype-highlight';
-import mermaid from 'mermaid';
-import embed from 'vega-embed';
 import type { ApprovalPermitScope, ChatContentBlock } from '@opc/shared/domain';
 import { getFileIcon } from '@/shared/file-icon/file-icons';
 import { openDocPreview } from '@/shared/model/docPreviewStore';
+import { ImageLightboxDialog } from '@/shared/ui/ImageLightboxDialog';
 import { imageAspectCache, mediaUrlCache } from '../lib/renderCache';
 import { remarkChatEntities, transformMarkdownUrl } from '../lib/remarkChatEntities';
 import { remarkGuardInlineMath } from '../lib/remarkGuardInlineMath';
 import { containsExternalVegaDataUrl } from '../lib/vegaSpec';
 import {
   CodeBlock,
+  InsideAnchorContext,
   MarkdownAnchor,
   MarkdownBlockquote,
   MarkdownInlineCode,
@@ -25,8 +25,6 @@ import {
 } from './MarkdownBlocks';
 import { isMcpApprovalBlock, McpApprovalCard } from './McpApprovalCard';
 import { QrCodeCard } from './QrCodeCard';
-
-mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'neutral' });
 
 type MarkdownComponents = ComponentProps<typeof ReactMarkdown>['components'];
 type RemarkPlugins = ComponentProps<typeof ReactMarkdown>['remarkPlugins'];
@@ -202,6 +200,7 @@ const ContentBlock = memo(function ContentBlock({
   streaming?: boolean;
   onActionCardResolved?: (reportId: string) => void;
 }) {
+  const { t } = useTranslation();
   const mediaCacheKey = getMediaCacheKey(block);
   const mediaKind = block.type === 'image' || block.type === 'video' || block.type === 'audio' ? block.type : undefined;
   const mediaSource = mediaKind ? (block as Extract<ChatContentBlock, { type: 'image' | 'video' | 'audio' }>).source : undefined;
@@ -359,12 +358,21 @@ const ContentBlock = memo(function ContentBlock({
   if (!src) return <div className="h-10 animate-pulse rounded-lg bg-ink/5" />;
   if (block.type === 'image') {
     const cachedAspect = mediaCacheKey ? imageAspectCache.get(mediaCacheKey) : undefined;
+    const altText = block.alt ?? '';
+    const openLabel = altText.trim()
+      ? t('chat.imagePreview.openNamed', { name: altText.trim() })
+      : t('chat.imagePreview.open');
     return (
       <>
-        <button type="button" className="block max-w-full cursor-zoom-in" onClick={() => setZoom(true)}>
+        <button
+          type="button"
+          onClick={() => setZoom(true)}
+          aria-label={openLabel}
+          className="group relative block max-w-full cursor-zoom-in rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        >
           <img
             src={src}
-            alt={block.alt ?? ''}
+            alt={altText}
             style={cachedAspect ? { aspectRatio: String(cachedAspect) } : undefined}
             onLoad={(event) => {
               const { naturalWidth, naturalHeight } = event.currentTarget;
@@ -375,8 +383,21 @@ const ContentBlock = memo(function ContentBlock({
             onError={handleMediaError}
             className="max-h-[28rem] max-w-full rounded-lg object-contain"
           />
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute right-2 bottom-2 inline-flex size-7 items-center justify-center rounded-md bg-black/65 text-white opacity-0 shadow-sm transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+          >
+            <Maximize2 className="size-3.5" />
+          </span>
         </button>
-        {zoom && <div className="fixed inset-0 z-[100] flex cursor-zoom-out items-center justify-center bg-black/85 p-8" onClick={() => setZoom(false)}><img src={src} alt={block.alt ?? ''} onError={handleMediaError} className="max-h-full max-w-full object-contain" /></div>}
+        <ImageLightboxDialog
+          open={zoom}
+          onClose={() => setZoom(false)}
+          src={src}
+          alt={altText}
+          title={altText.trim() || undefined}
+          onError={handleMediaError}
+        />
       </>
     );
   }
@@ -430,24 +451,12 @@ const TakeoverCard = memo(function TakeoverCard({
   const previewError = captureError ?? mediaPreviewError;
   const [refreshing, setRefreshing] = useState(false);
   const [zoomOpen, setZoomOpen] = useState(false);
-  const zoomDialogRef = useRef<HTMLDialogElement>(null);
-  const dialogTitleId = useId();
 
   useEffect(() => {
     if (initialTaskId && initialRelPath) {
       setPreviewArtifact({ taskId: initialTaskId, relPath: initialRelPath });
     }
   }, [initialTaskId, initialRelPath]);
-
-  useEffect(() => {
-    const dialog = zoomDialogRef.current;
-    if (!dialog) return;
-    if (zoomOpen && !dialog.open) {
-      dialog.showModal();
-    } else if (!zoomOpen && dialog.open) {
-      dialog.close();
-    }
-  }, [zoomOpen]);
 
   const refreshPreview = async () => {
     if (refreshing || approvalSubmitting) return;
@@ -638,51 +647,26 @@ const TakeoverCard = memo(function TakeoverCard({
         </p>
       ) : null}
 
-      <dialog
-        ref={zoomDialogRef}
-        aria-labelledby={dialogTitleId}
-        onCancel={() => setZoomOpen(false)}
+      <ImageLightboxDialog
+        open={zoomOpen && Boolean(previewSrc)}
         onClose={() => setZoomOpen(false)}
-        onClick={(event) => {
-          if (event.target === event.currentTarget) setZoomOpen(false);
-        }}
-        className="opc-native-dialog m-auto max-h-[90vh] max-w-[92vw] overflow-hidden rounded-2xl border border-line bg-surface p-0 text-ink shadow-popover"
-      >
-        <div className="flex items-center justify-between gap-4 border-b border-line px-4 py-2.5">
-          <h4 id={dialogTitleId} className="text-xs font-medium text-ink-secondary">
-            {isDesktop ? '当前桌面应用预览' : '当前浏览器页面预览（支持直接扫码）'}
-          </h4>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={refreshing || approvalSubmitting}
-              onClick={() => void refreshPreview()}
-              className="inline-flex items-center gap-1 rounded-md border border-line bg-surface-muted px-2 py-1 text-[11.5px] font-medium text-ink-secondary hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <RefreshCw className={`size-3 ${refreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
-              <span>{refreshing ? '刷新中…' : '刷新截图'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoomOpen(false)}
-              aria-label="关闭预览"
-              className="inline-flex size-7 items-center justify-center rounded-md text-ink-tertiary hover:bg-surface-hover hover:text-ink"
-            >
-              <X className="size-4" aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-        <div className="flex max-h-[calc(90vh-3.25rem)] items-center justify-center overflow-auto bg-white p-4">
-          {previewSrc ? (
-            <img
-              src={previewSrc}
-              alt={isDesktop ? '当前桌面应用大图预览' : '当前浏览器页面大图预览'}
-              onError={handlePreviewImageError}
-              className="max-h-[78vh] w-auto max-w-full object-contain"
-            />
-          ) : null}
-        </div>
-      </dialog>
+        src={previewSrc ?? ''}
+        alt={isDesktop ? '当前桌面应用大图预览' : '当前浏览器页面大图预览'}
+        title={isDesktop ? '当前桌面应用预览' : '当前浏览器页面预览（支持直接扫码）'}
+        surface="light"
+        onError={handlePreviewImageError}
+        headerActions={
+          <button
+            type="button"
+            disabled={refreshing || approvalSubmitting}
+            onClick={() => void refreshPreview()}
+            className="inline-flex min-h-7 items-center gap-1 rounded-md border border-line bg-surface-muted px-2 py-1 text-[11.5px] font-medium text-ink-secondary hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <RefreshCw className={`size-3 ${refreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <span>{refreshing ? '刷新中…' : '刷新截图'}</span>
+          </button>
+        }
+      />
     </section>
   );
 });
@@ -932,6 +916,9 @@ const Markdown = memo(function Markdown({ text, streaming = false }: { text: str
  * the renderer never become an accidental second network client.
  */
 const MarkdownImage = memo(function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
+  const { t } = useTranslation();
+  const insideAnchor = useContext(InsideAnchorContext);
+  const [zoom, setZoom] = useState(false);
   let parsedHttpsUrl: string | undefined;
   if (src) {
     try {
@@ -956,10 +943,11 @@ const MarkdownImage = memo(function MarkdownImage({ src, alt }: { src?: string; 
   }
   if (!proxied) return <div className="h-20 w-32 animate-pulse rounded-lg bg-ink/5" aria-label={alt ?? '加载图片'} />;
   const cachedAspect = cacheKey ? imageAspectCache.get(cacheKey) : undefined;
-  return (
+  const altText = alt ?? '';
+  const imageNode = (
     <img
       src={proxied}
-      alt={alt ?? ''}
+      alt={altText}
       style={cachedAspect ? { aspectRatio: String(cachedAspect) } : undefined}
       onLoad={(event) => {
         const { naturalWidth, naturalHeight } = event.currentTarget;
@@ -968,8 +956,41 @@ const MarkdownImage = memo(function MarkdownImage({ src, alt }: { src?: string; 
         }
       }}
       onError={handleMediaError}
-      className="max-h-96 max-w-full rounded-lg"
+      className="max-h-96 max-w-full rounded-lg object-contain"
     />
+  );
+
+  if (insideAnchor) return imageNode;
+
+  const openLabel = altText.trim()
+    ? t('chat.imagePreview.openNamed', { name: altText.trim() })
+    : t('chat.imagePreview.open');
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setZoom(true)}
+        aria-label={openLabel}
+        className="group relative inline-block max-w-full cursor-zoom-in rounded-lg align-middle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+      >
+        {imageNode}
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute right-2 bottom-2 inline-flex size-7 items-center justify-center rounded-md bg-black/65 text-white opacity-0 shadow-sm transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+        >
+          <Maximize2 className="size-3.5" />
+        </span>
+      </button>
+      <ImageLightboxDialog
+        open={zoom}
+        onClose={() => setZoom(false)}
+        src={proxied}
+        alt={altText}
+        title={altText.trim() || undefined}
+        onError={handleMediaError}
+      />
+    </>
   );
 });
 
@@ -977,14 +998,37 @@ const VegaLite = memo(function VegaLite({ source }: { source: string }) {
   const [node, setNode] = useState<HTMLDivElement | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    if (!node) return;
+    if (!node) return undefined;
     let active = true;
+    let handle: { finalize: () => void } | null = null;
     try {
       const spec = JSON.parse(source);
       if (containsExternalVegaDataUrl(spec)) throw new Error('external data blocked');
-      void embed(node, spec, { actions: false, renderer: 'svg' }).catch(() => { if (active) setFailed(true); });
-    } catch { setFailed(true); }
-    return () => { active = false; node.replaceChildren(); };
+      void import('vega-embed')
+        .then(({ default: embed }) => {
+          if (!active) return null;
+          return embed(node, spec, { actions: false, renderer: 'svg' });
+        })
+        .then((result) => {
+          if (!result) return;
+          if (!active) {
+            result.finalize();
+            return;
+          }
+          handle = result;
+        })
+        .catch(() => {
+          if (active) setFailed(true);
+        });
+    } catch {
+      setFailed(true);
+    }
+    return () => {
+      active = false;
+      handle?.finalize();
+      handle = null;
+      node.replaceChildren();
+    };
   }, [node, source]);
   return failed ? <pre className="overflow-x-auto rounded bg-ink/5 p-3 text-sm">{source}</pre> : <div ref={setNode} className="my-3 max-w-full overflow-x-auto" />;
 });

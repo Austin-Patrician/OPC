@@ -44,8 +44,8 @@ export interface LoadedSlot {
   extension: Extension;
 }
 
-/** A scan is cheap but not free; the hot path (every registry build) reuses one briefly. */
-const SCAN_TTL_MS = 2_000;
+/** A scan is cheap but not free; 30s TTL avoids redundant disk scans on every LLM round (`list()` and mutations still scan fresh). */
+const SCAN_TTL_MS = 30_000;
 
 export class PiExtensionHost {
   private readonly storeFile: string;

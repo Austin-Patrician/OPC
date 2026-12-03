@@ -9,8 +9,19 @@ import slackSvg from '@/shared/icons/channels/slack.svg';
 import telegramSvg from '@/shared/icons/channels/telegram.svg';
 import { cn } from '@/shared/lib/cn';
 
+const MAX_FAVICON_CACHE_ENTRIES = 200;
 const faviconCache = new Map<string, string | null>();
 const faviconPending = new Map<string, Promise<string | null>>();
+
+function setFaviconCache(host: string, value: string | null): void {
+  if (faviconCache.has(host)) faviconCache.delete(host);
+  faviconCache.set(host, value);
+  while (faviconCache.size > MAX_FAVICON_CACHE_ENTRIES) {
+    const oldestKey = faviconCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    faviconCache.delete(oldestKey);
+  }
+}
 
 type BuiltInSiteKind =
   | { type: 'github' }
@@ -50,7 +61,9 @@ function matchBuiltInSite(host: string): BuiltInSiteKind | null {
 
 function fetchSiteFavicon(host: string): Promise<string | null> {
   if (faviconCache.has(host)) {
-    return Promise.resolve(faviconCache.get(host) ?? null);
+    const hit = faviconCache.get(host) ?? null;
+    setFaviconCache(host, hit);
+    return Promise.resolve(hit);
   }
   const existing = faviconPending.get(host);
   if (existing) return existing;
@@ -61,11 +74,11 @@ function fetchSiteFavicon(host: string): Promise<string | null> {
   const pending = getFavicon(host)
     .then((result) => {
       const safeSrc = typeof result === 'string' && result.startsWith('data:image/') ? result : null;
-      faviconCache.set(host, safeSrc);
+      setFaviconCache(host, safeSrc);
       return safeSrc;
     })
     .catch(() => {
-      faviconCache.set(host, null);
+      setFaviconCache(host, null);
       return null;
     })
     .finally(() => {

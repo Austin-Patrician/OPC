@@ -22,10 +22,49 @@ export interface SqliteProbe {
   integrity: string;
 }
 
+const REPAIRED_SCHEMA_SETTING_KEY = 'db.repaired_schema_version';
+const REPAIRED_SCHEMA_REVISION = 2;
+
+function schemaRepairStamp(db: CompanyDatabase): string {
+  const schemaVersion = Number(db.pragma('schema_version', { simple: true }));
+  return `${SCHEMA_VERSION}:${REPAIRED_SCHEMA_REVISION}:${schemaVersion}`;
+}
+
+function isSchemaUpToDate(db: CompanyDatabase): boolean {
+  const version = Number(db.pragma('user_version', { simple: true }));
+  if (version !== SCHEMA_VERSION) return false;
+  try {
+    const row = db
+      .prepare('SELECT value FROM app_setting WHERE key = ?')
+      .get(REPAIRED_SCHEMA_SETTING_KEY) as { value?: string } | undefined;
+    if (row?.value !== schemaRepairStamp(db)) return false;
+    const hasLegacyCred = db
+      .prepare('SELECT 1 FROM model_provider WHERE credential IS NOT NULL LIMIT 1')
+      .get();
+    return !hasLegacyCred;
+  } catch {
+    return false;
+  }
+}
+
+function markSchemaRepaired(db: CompanyDatabase): void {
+  try {
+    db.prepare(
+      `INSERT INTO app_setting (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    ).run(REPAIRED_SCHEMA_SETTING_KEY, schemaRepairStamp(db), Date.now());
+  } catch {
+    // Tests on minimal partial schemas may not have app_setting yet.
+  }
+}
+
 export function openCompanyDatabase(file: string): CompanyDatabase {
   if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
   const db = new Database(file);
   applyPragmas(db);
+  if (isSchemaUpToDate(db)) {
+    return db;
+  }
   repairAcceptanceTemplateConstraint(db);
   repairLegacyColumns(db);
   repairDepartmentParentConstraint(db);
@@ -38,7 +77,39 @@ export function openCompanyDatabase(file: string): CompanyDatabase {
   repairJobCatalogue(db);
   repairOwnershipColumns(db);
   ensureScopedProviderCredentialsTable(db);
+  ensurePerformanceIndexes(db);
+  markSchemaRepaired(db);
   return db;
+}
+
+/**
+ * Adds composite indexes on hot worker/router query paths (idempotent).
+ * Keeps `report`, `event`, `task`, and `worker` lookups index-backed instead of full-table scans.
+ */
+export function ensurePerformanceIndexes(db: CompanyDatabase): void {
+  const hasTable = (name: string) =>
+    Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+  if (hasTable('report')) {
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_report_thread_recent ON report(thread_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_report_task ON report(task_id) WHERE task_id IS NOT NULL;
+    `);
+  }
+  if (hasTable('event')) {
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_event_thread_recent ON event(thread_id, created_at DESC) WHERE thread_id IS NOT NULL;
+    `);
+  }
+  if (hasTable('task')) {
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_task_thread_recent ON task(thread_id, created_at DESC) WHERE thread_id IS NOT NULL;
+    `);
+  }
+  if (hasTable('worker')) {
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_worker_status ON worker(status);
+    `);
+  }
 }
 
 export function probeSqlite(db: CompanyDatabase): SqliteProbe {
@@ -48,6 +119,16 @@ export function probeSqlite(db: CompanyDatabase): SqliteProbe {
   // quick_check is fast and never throws on corruption: it reports it.
   const integrity = String(db.pragma('quick_check', { simple: true }));
   return { sqliteVersion, journalMode, companyRows, integrity };
+}
+
+/** Reclaims WAL disk space and SQLite page-cache memory during idle windows. */
+export function compactIdleDatabase(db: CompanyDatabase): void {
+  try {
+    db.pragma('wal_checkpoint(TRUNCATE)');
+    db.pragma('shrink_memory');
+  } catch {
+    // Best-effort maintenance; ignore when DB is busy or already closed.
+  }
 }
 
 /**
@@ -60,7 +141,8 @@ function applyPragmas(db: CompanyDatabase): void {
   db.pragma('synchronous = NORMAL');
   db.pragma('foreign_keys = ON');
   db.pragma('busy_timeout = 5000');
-  db.pragma('cache_size = -64000');
+  // 16 MB page cache fits the full business DB while saving ~48 MB over 64 MB.
+  db.pragma('cache_size = -16000');
   db.pragma('temp_store = MEMORY');
 }
 

@@ -54,6 +54,7 @@ export function ChatPanel({
     messages: conversation.messages,
     firstItemIndex: INITIAL_FIRST_ITEM_INDEX,
   }));
+  const [trimmedOlder, setTrimmedOlder] = useState(false);
   const streamStateRef = useRef(streamState);
   streamStateRef.current = streamState;
   const [runningThreads, setRunningThreads] = useState<Record<string, true>>({});
@@ -107,6 +108,7 @@ export function ChatPanel({
           messages: [],
           firstItemIndex: INITIAL_FIRST_ITEM_INDEX,
         };
+        setTrimmedOlder(false);
         streamStateRef.current = emptyState;
         return emptyState;
       }
@@ -151,6 +153,28 @@ export function ChatPanel({
     return () => { cancelled = true; };
   }, [targetMessageId, loadOlderMessages]);
 
+  // Reclaim memory from deeply scrolled / search-jumped history once the user returns to the bottom.
+  const handleAtBottomChange = useCallback(
+    (atBottom: boolean) => {
+      if (!atBottom || targetMessageId) return;
+      const MAX_RETAINED_AT_BOTTOM = 200;
+      const KEEP_RECENT_MESSAGES = 120;
+      if (streamStateRef.current.messages.length <= MAX_RETAINED_AT_BOTTOM) return;
+      setStreamState((current) => {
+        if (current.messages.length <= MAX_RETAINED_AT_BOTTOM) return current;
+        const dropCount = current.messages.length - KEEP_RECENT_MESSAGES;
+        const next: MessageStreamState = {
+          messages: current.messages.slice(dropCount),
+          firstItemIndex: current.firstItemIndex + dropCount,
+        };
+        streamStateRef.current = next;
+        return next;
+      });
+      setTrimmedOlder(true);
+    },
+    [targetMessageId],
+  );
+
   // Newest first; the composer walks it backwards on ArrowUp / ArrowDown.
   const sentHistory = useMemo(
     () =>
@@ -174,8 +198,9 @@ export function ChatPanel({
             firstItemIndex={streamState.firstItemIndex}
             agents={agents}
             typingNames={typingNames}
-            hasOlderMessages={hasOlderMessages}
+            hasOlderMessages={hasOlderMessages || trimmedOlder}
             onLoadOlder={handleLoadOlder}
+            onAtBottomChange={handleAtBottomChange}
             targetMessageId={targetMessageId}
           />
         )}

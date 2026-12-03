@@ -5,7 +5,7 @@ import { Worker } from 'node:worker_threads';
 import type { ChatAttachmentRef } from '@opc/shared/domain';
 import type { DocPreviewOpenResult, DocPreviewSource, SpreadsheetPageResult } from '@opc/shared/ipc';
 import { DOC_ORIGIN, classifyDocPreview, mimeTypeForPreviewAsset } from './docTypes';
-import { readSpreadsheetPageFromFile, type ReadSpreadsheetPageInput } from './spreadsheetReader';
+import type { ReadSpreadsheetPageInput } from './spreadsheetReader';
 import type { SpreadsheetWorkerResponse } from './spreadsheetWorker';
 
 const SESSION_TTL_MS = 15 * 60 * 1000;
@@ -315,6 +315,7 @@ export class DocPreviewService {
         ? unpackedWorkerPath
         : rawWorkerPath;
     if (!workerPath || !fs.existsSync(workerPath)) {
+      const { readSpreadsheetPageFromFile } = await import('./spreadsheetReader');
       return readSpreadsheetPageFromFile(payload);
     }
 

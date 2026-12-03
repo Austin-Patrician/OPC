@@ -168,6 +168,55 @@ export class MarkdownMemoryStore {
     return 'daily';
   }
 
+  /**
+   * Stat-only enumeration of all Markdown memory documents (no file content reads).
+   * Used by `MemorySearchIndex.refresh()` so unchanged files skip `fs.readFileSync`.
+   */
+  listDocFiles(): Array<{
+    relPath: string;
+    category: MemoryDocCategory;
+    fullPath: string;
+    mtimeMs: number;
+    size: number;
+  }> {
+    this.ensureInitialized();
+    const candidates: string[] = ['USER.md', 'RULES.md', 'PLAYBOOK.md'];
+    for (const dirName of ['topics', 'daily'] as const) {
+      const dir = path.join(this.rootDir, dirName);
+      if (!fs.existsSync(dir)) continue;
+      const entries = fs
+        .readdirSync(dir, { withFileTypes: true })
+        .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.md'))
+        .map((entry) => `${dirName}/${entry.name}`)
+        .sort((a, b) => (dirName === 'daily' ? b.localeCompare(a) : a.localeCompare(b)));
+      candidates.push(...entries);
+    }
+    const files: Array<{
+      relPath: string;
+      category: MemoryDocCategory;
+      fullPath: string;
+      mtimeMs: number;
+      size: number;
+    }> = [];
+    for (const relPath of candidates) {
+      const fullPath = path.resolve(this.rootDir, relPath);
+      try {
+        const stat = fs.statSync(fullPath);
+        if (!stat.isFile()) continue;
+        files.push({
+          relPath,
+          category: this.categoryOf(relPath),
+          fullPath,
+          mtimeMs: stat.mtimeMs,
+          size: stat.size,
+        });
+      } catch {
+        // Ignore files removed concurrently between readdir and stat.
+      }
+    }
+    return files;
+  }
+
   listDocs(): MemoryDocSummary[] {
     this.ensureInitialized();
     const candidates: string[] = ['USER.md', 'RULES.md', 'PLAYBOOK.md'];

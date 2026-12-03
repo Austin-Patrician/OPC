@@ -105,22 +105,19 @@ export class ImageService {
     }
   };
 
-  /** True when at least one provider owns an image model and has credentials. */
-  isAvailable = (): boolean => !("error" in this.resolveTarget({}));
+  /** True when at least one provider owns an image model and has credentials (metadata check without DPAPI decrypt). */
+  isAvailable = (): boolean => !("error" in this.resolveTargetMeta({}));
 
   getCapabilities = (): ImageModelCapabilities | null => {
-    const target = this.resolveTarget({});
+    const target = this.resolveTargetMeta({});
     if ("error" in target) return null;
-    const provider = this.models
-      .listProviders()
-      .find((entry) => entry.id === target.providerId);
-    const model = provider?.models.find((entry) => entry.id === target.modelId);
+    const model = target.provider.models.find((entry) => entry.id === target.modelId);
     return model ? imageCapabilitiesForModel(model) : null;
   };
 
-  private resolveTarget(input: {
+  private resolveTargetMeta(input: {
     modelId?: string;
-  }): ResolvedTarget | { error: string } {
+  }): { providerId: string; modelId: string; provider: ProviderConfig } | { error: string } {
     const providers = this.models.listProviders();
     const defaults = this.models.getDefaults();
     const ownsImage = (provider: ProviderConfig) =>
@@ -177,6 +174,16 @@ export class ImageService {
     }
     if (!provider || !hasProviderKeyForScope(provider, "image"))
       return { error: `请先在 Image 页配置 ${providerId} 的凭证` };
+
+    return { providerId, modelId, provider };
+  }
+
+  private resolveTarget(input: {
+    modelId?: string;
+  }): ResolvedTarget | { error: string } {
+    const meta = this.resolveTargetMeta(input);
+    if ("error" in meta) return meta;
+    const { providerId, modelId, provider } = meta;
 
     const apiKey = this.models.readKey(providerId, "image");
     // OAuth-backed providers keep tokens in pi's credential store; the HTTP image

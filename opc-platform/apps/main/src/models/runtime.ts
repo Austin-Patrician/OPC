@@ -117,6 +117,7 @@ export class ModelRuntime {
     private readonly readKey: (providerId: string, scope?: ModelKeyScope) => string | undefined,
     private readonly credentials?: FileCredentialStore,
     private readonly network: NetworkClient = defaultNetworkClient,
+    private readonly getLiveModels?: () => Promise<Models>,
   ) {}
 
   /** Builds a fresh `Models` for the current config (cheap; providers are lazy). */
@@ -154,7 +155,7 @@ export class ModelRuntime {
     if (!decisionApiKey) {
       throw new Error(`请先在 Decision 页配置 ${providerId} 的凭证`);
     }
-    const models = await this.createModels();
+    const models = this.getLiveModels ? await this.getLiveModels() : await this.createModels();
     const model = models.getModelOfType('classifier', providerId, modelId);
     if (!model) throw new Error(`决策模型未启用：${providerId}/${modelId}`);
     return models.classify(model, context as never, { apiKey: decisionApiKey });

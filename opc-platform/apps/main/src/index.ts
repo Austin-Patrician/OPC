@@ -28,7 +28,7 @@ import { MemorySearchIndex } from './memory/memorySearchIndex';
 import { MemoryReflector } from './memory/memoryReflector';
 import { FactService } from './memory/factService';
 import { resetCompany } from './seed/resetCompany';
-import { openCompanyDatabase, type CompanyDatabase } from './data/companyDatabase';
+import { compactIdleDatabase, openCompanyDatabase, type CompanyDatabase } from './data/companyDatabase';
 import { registerIpc } from './ipc/register';
 import { AuthService } from './models/authService';
 import { FileCredentialStore } from './models/credentialStore';
@@ -80,12 +80,7 @@ import { WatchdogActionRepository } from './data/watchdogActionRepository';
 import { ThreadRepository } from './data/threadRepository';
 import { FolderWatcher } from './router/folderWatcher';
 import { ChannelManager } from './channels/channelManager';
-import { DingTalkPlugin } from './channels/dingtalk/dingtalkPlugin';
-import { FeishuPlugin } from './channels/feishu/feishuPlugin';
-import { GitHubPlugin } from './channels/github/githubPlugin';
-import { SlackPlugin } from './channels/slack/slackPlugin';
-import { TelegramPlugin } from './channels/telegram/telegramPlugin';
-import { WeComPlugin } from './channels/wecom/wecomPlugin';
+import { createLazyChannelPlugins } from './channels/lazyPlugins';
 import { ChannelStore } from './channels/store';
 import { WatchdogHost } from './watchdog/host';
 import { createWatchdogJudge } from './watchdog/judge';
@@ -182,8 +177,15 @@ let work: WorkService | null = null;
 let ocrService: OcrService | null = null;
 let browserBroker: BrowserBroker | null = null;
 let desktopBroker: DesktopBroker | null = null;
+let activeCompanyDb: CompanyDatabase | null = null;
 /** Kept at module scope so IPC can trigger a manual wake (§7.2 P0). */
 let disposeIpc: (() => void) | null = null;
+const syncQuitCleanups: Array<() => void> = [];
+const asyncQuitCleanups: Array<() => Promise<unknown>> = [];
+let quitInFlight = false;
+let quitCompleted = false;
+let isQuittingForUpdate = false;
+const SHUTDOWN_TIMEOUT_MS = 4_000;
 function resolveBrandIcon(kind: Parameters<typeof resolveBrandIconPath>[0]): string | undefined {
 	return resolveBrandIconPath(kind, {
 		mainDir,
@@ -368,7 +370,16 @@ function seedExecutor(db: CompanyDatabase): Worker {
   });
 }
 
+const BOOT_START_MS = performance.now();
+
+function markBoot(stage: string): void {
+  if (isHeadlessMode) return;
+  const elapsed = Math.round(performance.now() - BOOT_START_MS);
+  console.warn(`[perf] boot:${stage} +${elapsed}ms`);
+}
+
 async function bootstrap(): Promise<void> {
+  markBoot('bootstrap-start');
   migrateLegacyUserDataDir({
     currentUserData: app.getPath('userData'),
     headless: isHeadlessMode,
@@ -376,6 +387,8 @@ async function bootstrap(): Promise<void> {
   initAppPaths();
 
   const db = openCompanyDatabase(appPaths.database);
+  activeCompanyDb = db;
+  markBoot('db-open');
   // 系统故障的去处。Watchdog（`11-watchdog-spec.md`）读的就是这张表；
   // 在这之前，这些事只存在于控制台，而读库的东西看不见控制台。
   const systemEvents = new SystemEventRepository(db);
@@ -418,7 +431,7 @@ async function bootstrap(): Promise<void> {
     }
   }, 15_000);
   heartbeat.unref?.();
-  app.on('before-quit', () => {
+  syncQuitCleanups.push(() => {
     clearInterval(heartbeat);
     try {
       systemEvents.beat({ instanceId, pid: process.pid, state: 'stopping' });
@@ -492,6 +505,7 @@ async function bootstrap(): Promise<void> {
     releaseClient: updateReleaseClient,
     getProxyCredentials: getActiveProxyCredentials,
     onBeforeQuitForInstall: () => {
+      isQuittingForUpdate = true;
       windowTray?.dispose();
     },
     onUpdatePrompt: (snapshot) => {
@@ -593,29 +607,21 @@ async function bootstrap(): Promise<void> {
       chat?.setActivity(conversationId, 'thinking');
     }
   };
-  // A previous process may have marked a report handled without persisting the
-  // corresponding chat snapshot update (or the app may have been closed between
-  // those two writes). Remove those stale action cards before restoring any new
-  // ones; otherwise the UI shows a pending card whose IPC action is already a
-  // no-op.
-  const persistedActionCards = chat.readActionCards().flatMap(({ block }) =>
-    block.type === 'approval' || block.type === 'workflow'
-      ? [{ reportId: block.reportId, type: block.type }]
-      : [],
-  );
-  for (const card of persistedActionCards) {
-    const report = threads.getReport(card.reportId);
-    if (!report || report.readAt !== null || (card.type === 'workflow' && report.kind !== 'question')) {
-      if (card.type === 'approval') chat.updateApprovalCard(card.reportId, 'allowed');
-      else chat.updateWorkflowCard(card.reportId, 'resolved');
+  // Single scan of persisted action cards during startup (previously scanned 3×).
+  const initialActionCards = chat.readActionCards();
+  const persistedApprovalCards = new Set<string>();
+  const existingWorkflowCards = new Set<string>();
+  for (const { block } of initialActionCards) {
+    if (block.type !== 'approval' && block.type !== 'workflow') continue;
+    const report = threads.getReport(block.reportId);
+    if (!report || report.readAt !== null || (block.type === 'workflow' && report.kind !== 'question')) {
+      if (block.type === 'approval') chat.updateApprovalCard(block.reportId, 'allowed');
+      else chat.updateWorkflowCard(block.reportId, 'resolved');
+      continue;
     }
+    if (block.type === 'approval') persistedApprovalCards.add(block.reportId);
+    else existingWorkflowCards.add(block.reportId);
   }
-  // Backfill actionable reports created before the chat-first UI existed. This
-  // is idempotent because persisted report ids are used as the card key.
-  const existingWorkflowCards = new Set(
-    chat.readActionCards()
-      .flatMap(({ block }) => block.type === 'workflow' ? [block.reportId] : []),
-  );
   const routerConversation = chat.ensureAssistant();
   for (const report of threads.listPendingConversationReports(200).filter((item) => item.kind === 'question')) {
     if (existingWorkflowCards.has(report.id)) continue;
@@ -655,8 +661,8 @@ async function bootstrap(): Promise<void> {
     complete: async ({ systemPrompt, userPrompt }) => {
       const defaults = modelConfig.getDefaults().llm;
       if (!defaults) throw new Error('未配置默认 LLM 模型');
-      const models = await modelConfig.runtime.createModels();
-      const model = await modelConfig.runtime.resolveModel(defaults.providerId, defaults.modelId);
+      const models = await modelConfig.ensureLiveModels();
+      const model = models.getModel(defaults.providerId, defaults.modelId);
       if (!model) throw new Error('找不到模型');
       const answer = await models.complete(model, {
         systemPrompt,
@@ -671,7 +677,7 @@ async function bootstrap(): Promise<void> {
       const assistantId = chat?.ensureAssistant();
       if (!assistantId || !chat) return [];
       const transcript = chat
-        .readTranscript(assistantId)
+        .readRecentTranscript(assistantId, Math.max(limit * 2, 80))
         .filter((message) => message.kind === 'text' && Boolean(message.text?.trim()))
         .map((message) => ({
           id: message.id,
@@ -685,7 +691,7 @@ async function bootstrap(): Promise<void> {
       return slice.slice(0, limit);
     },
   });
-  app.on('before-quit', () => memoryReflector.dispose());
+  syncQuitCleanups.push(() => memoryReflector.dispose());
   // One runtime service for the whole process: employees, acceptance scripts and
   // the settings page must see exactly the same interpreters. The app-owned
   // `<userData>/runtimes` directory is where the PATH shims live.
@@ -704,7 +710,9 @@ async function bootstrap(): Promise<void> {
     runtime: runtimeService,
     network: networkClient,
   });
-  await skillPacks.initialize();
+  if (isHeadlessMode) {
+    await skillPacks.initialize();
+  }
   runtimeService.registerSkillEnvProvider({
     envOverlay: () => skillPacks.envOverlay(),
     sandboxRoots: () => skillPacks.sandboxReadOnlyRoots(),
@@ -713,7 +721,9 @@ async function bootstrap(): Promise<void> {
   browserBroker = new BrowserBroker(browserInstall, appPaths.artifactsDir);
   const desktopInstall = new DesktopInstallService(db, appPaths.userData);
   desktopBroker = new DesktopBroker(desktopInstall, appPaths.artifactsDir);
-  await desktopBroker.initialize();
+  if (isHeadlessMode) {
+    await desktopBroker.initialize();
+  }
 
   const ocrSettings = new OcrSettingsStore(db);
   const ocr = ensureOcr(ocrSettings);
@@ -819,9 +829,12 @@ async function bootstrap(): Promise<void> {
     desktop: desktopBroker,
   });
   const seenTaskStatus = new Map<string, string>();
-  for (const existingTask of work.listAllTasks(200)) {
-    seenTaskStatus.set(existingTask.id, existingTask.status);
+  for (const row of db
+    .prepare('SELECT id, status FROM task ORDER BY updated_at DESC LIMIT 200')
+    .all() as Array<{ id: string; status: string }>) {
+    seenTaskStatus.set(row.id, row.status);
   }
+  let syncWatchdogDemand: () => void = () => undefined;
   const unsubscribeTaskNotify = work.subscribe((changedTask) => {
     const previous = seenTaskStatus.get(changedTask.id);
     seenTaskStatus.set(changedTask.id, changedTask.status);
@@ -829,6 +842,7 @@ async function bootstrap(): Promise<void> {
       const firstKey = seenTaskStatus.keys().next().value;
       if (firstKey) seenTaskStatus.delete(firstKey);
     }
+    syncWatchdogDemand();
     const transitionedToFailure =
       (changedTask.status === 'failed' || changedTask.status === 'rejected') &&
       previous !== undefined &&
@@ -845,10 +859,6 @@ async function bootstrap(): Promise<void> {
   });
   // Development phase: discard approval prompts created before chat cards were
   // introduced, otherwise old queue state can leave threads permanently waiting.
-  const persistedApprovalCards = new Set(
-    chat.readActionCards()
-      .flatMap(({ block }) => block.type === 'approval' ? [block.reportId] : []),
-  );
   for (const threadId of threads.clearPendingApprovals(persistedApprovalCards)) {
     const thread = threads.getThread(threadId);
     const stillWaiting = threads.listReportsOf(threadId, 50).some(
@@ -892,12 +902,9 @@ async function bootstrap(): Promise<void> {
       });
     },
   });
-  channelManager.registerPlugin(new FeishuPlugin(channelStore));
-  channelManager.registerPlugin(new DingTalkPlugin(channelStore));
-  channelManager.registerPlugin(new SlackPlugin(channelStore));
-  channelManager.registerPlugin(new WeComPlugin(channelStore));
-  channelManager.registerPlugin(new TelegramPlugin(channelStore));
-  channelManager.registerPlugin(new GitHubPlugin(channelStore));
+  for (const plugin of createLazyChannelPlugins(channelStore)) {
+    channelManager.registerPlugin(plugin);
+  }
 
   /**
    * Router：一个真的会话。
@@ -1042,6 +1049,9 @@ async function bootstrap(): Promise<void> {
         closeThread: options?.closeThread === true,
         pruneFailedTurn: true,
       }),
+    onWorkerRetired: (workerId) => {
+      void work?.evictWorkerRuntime(workerId);
+    },
   });
   const goalRouter = routerHost;
 
@@ -1071,7 +1081,7 @@ async function bootstrap(): Promise<void> {
    */
   chat.onUserMessage = ({ conversationId, text, attachments }) => {
     memoryReflector.noteUserMessage();
-    const transcript = chat!.readTranscript(conversationId);
+    const transcript = chat!.readRecentTranscript(conversationId, 40);
     const priorMessages = transcript.slice(0, -1);
     const priorUserAttachments = referencedConversationUserAttachments({
       text,
@@ -1333,15 +1343,23 @@ async function bootstrap(): Promise<void> {
     updateService.startAutoCheck();
   }
 
-  // MCP 服务器是子进程（stdio）：退出时要真的收掉，否则它们会活过这个应用。
-  app.on('before-quit', () => {
+  // MCP 服务器、浏览器、桌面代理、执行体、Router、Watchdog、通道均纳入统一异步退出编排，
+  // 避免 Electron 未等子进程清理完成就退出导致孤儿进程或 WAL 未收口。
+  syncQuitCleanups.push(() => {
+    for (const timer of activityTimers.values()) clearTimeout(timer);
+    activityTimers.clear();
     unsubscribeTaskNotify();
     unsubscribeUpdateActions();
-    updateService.dispose();
+    if (!isQuittingForUpdate) updateService.dispose();
     notifications.dispose();
     docPreview.dispose();
-    void closeAllMcpConnections();
+    windowTray?.dispose();
+    windowTray = null;
   });
+  asyncQuitCleanups.push(
+    () => closeAllMcpConnections(),
+    () => routerHost.close(),
+  );
 
   // Watchdog 是**另一个进程**（`docs/v2/11-watchdog-spec.md` W2）：它读同一个业务库
   // （只读连接），写自己的库；主进程卡住或崩掉时它还在。
@@ -1463,10 +1481,48 @@ async function bootstrap(): Promise<void> {
     ...(isWatchdogProbe ? { intervalMs: 1_000 } : {}),
   });
   watchdogHost = watchdog;
-  if (!isHeadlessMode) watchdog.start();
-  app.on('before-quit', () => {
-    void watchdog.stop();
+  // On-demand Watchdog (Plan A): spawn only while active worker tasks exist,
+  // and stop gracefully after 2 minutes idle to save ~100 MB idle RAM.
+  const WATCHDOG_IDLE_STOP_MS = 2 * 60_000;
+  let watchdogIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  const hasActiveWorkerTasks = (): boolean => {
+    try {
+      return Boolean(
+        db
+          .prepare("SELECT 1 FROM task WHERE status IN ('open', 'running', 'review') LIMIT 1")
+          .get(),
+      );
+    } catch {
+      return false;
+    }
+  };
+  syncWatchdogDemand = () => {
+    if (isHeadlessMode) return;
+    if (hasActiveWorkerTasks()) {
+      if (watchdogIdleTimer) {
+        clearTimeout(watchdogIdleTimer);
+        watchdogIdleTimer = null;
+      }
+      watchdog.start();
+      return;
+    }
+    if (watchdog.pidForProbe() !== null && !watchdogIdleTimer) {
+      watchdogIdleTimer = setTimeout(() => {
+        watchdogIdleTimer = null;
+        if (!hasActiveWorkerTasks()) {
+          void watchdog.stop();
+        }
+      }, WATCHDOG_IDLE_STOP_MS);
+      watchdogIdleTimer.unref?.();
+    }
+  };
+  syncQuitCleanups.push(() => {
+    if (watchdogIdleTimer) {
+      clearTimeout(watchdogIdleTimer);
+      watchdogIdleTimer = null;
+    }
   });
+  asyncQuitCleanups.push(() => watchdog.stop());
 
   if (isWatchdogJudgeProbe) {
     // 一条合成证据：同一个命令失败三次、中间夹着别的动作——正是 W4 抓到的形状。
@@ -1545,7 +1601,17 @@ async function bootstrap(): Promise<void> {
       chat?.coolIdleConversations(IDLE_COOLING_MS);
       void chat?.sweepIdleConversations(IDLE_ARCHIVE_MS).catch(() => undefined);
     }, 5 * 60 * 1000);
-    app.on('before-quit', () => clearInterval(timer));
+    timer.unref?.();
+    const dbMaintenanceTimer = setInterval(() => {
+      if (!hasActiveWorkerTasks()) {
+        compactIdleDatabase(db);
+      }
+    }, 15 * 60 * 1000);
+    dbMaintenanceTimer.unref?.();
+    syncQuitCleanups.push(() => {
+      clearInterval(timer);
+      clearInterval(dbMaintenanceTimer);
+    });
   }
 
   // The v2 loop: a folder you drops files into becomes lines of work.
@@ -1562,11 +1628,7 @@ async function bootstrap(): Promise<void> {
       console.warn('[OPC] 无法创建收件目录，文件夹触发源本次不启用', error);
     }
 
-    void channelManager?.startEnabled();
-
-    app.on('before-quit', () => {
-      void channelManager?.stopAll();
-    });
+    asyncQuitCleanups.push(() => channelManager?.stopAll() ?? Promise.resolve());
 
     const watcher = new FolderWatcher({
       dir: inboxDir,
@@ -1604,7 +1666,7 @@ async function bootstrap(): Promise<void> {
     }, 20_000);
     tick.unref?.();
 
-    app.on('before-quit', () => {
+    syncQuitCleanups.push(() => {
       clearInterval(tick);
       watcher.stop();
     });
@@ -1614,19 +1676,18 @@ async function bootstrap(): Promise<void> {
     // 「这条线可能卡住了」——由 `onEscalated` 接着发，判据是 incident 升级。
   }
 
-  // Outgoing traffic must already follow the your choice when the first window
-  // paints: install the fetch bridge, then apply the stored config. A broken proxy
-  // must not stop the app from opening — the settings page is where it gets fixed.
+  // Install proxy fetch bridge BEFORE window creation; actual WinHTTP/session proxy
+  // resolution runs asynchronously in the background while `networkFetch` awaits it
+  // before the first outbound request so local `file://index.html` paints immediately.
   connectProxyRuntime();
-  try {
-    await applyProxy(network.resolve());
-  } catch (error) {
-    console.error('[OPC] 代理配置未能生效，本次按原设置继续', error);
+  if (isHeadlessMode) {
+    try {
+      await applyProxy(network.resolve());
+    } catch (error) {
+      console.error('[OPC] 代理配置未能生效，本次按原设置继续', error);
+    }
   }
 
-  // Crash recovery: resume durable tasks the previous process left running, then
-  // free any reservation whose task is gone.
-  void work.recover();
   hardenSession();
   handleChatMediaProtocol(session.defaultSession, appPaths.workspaceDir);
   handleWallpaperProtocol(session.defaultSession, wallpapersDir);
@@ -1646,6 +1707,7 @@ async function bootstrap(): Promise<void> {
     }
 
     const window = createMainWindow();
+    window.once('ready-to-show', () => markBoot('window-ready-to-show'));
     mainWindow = window;
     buddyWindowService?.attachMainWindow(window);
 
@@ -1692,7 +1754,7 @@ async function bootstrap(): Promise<void> {
   powerMonitor.on('on-battery', onBattery);
   powerMonitor.on('on-ac', onAc);
 
-  app.on('before-quit', () => {
+  syncQuitCleanups.push(() => {
     powerMonitor.off('suspend', onSystemSuspend);
     powerMonitor.off('resume', onSystemResume);
     powerMonitor.off('lock-screen', onLockScreen);
@@ -1701,7 +1763,44 @@ async function bootstrap(): Promise<void> {
     powerMonitor.off('on-ac', onAc);
   });
 
+  markBoot('window-create');
   attachAndFocusMainWindow();
+
+  // Deferred background boot: run slow subprocess probes, archive sync, proxy discovery,
+  // crash recovery, and channel connections strictly AFTER main window creation.
+  if (!isHeadlessMode) {
+    setImmediate(() => {
+      void applyProxy(network.resolve()).catch((error) => {
+        console.error('[OPC] 代理配置未能生效，本次按原设置继续', error);
+      });
+      void skillPacks
+        .initialize()
+        .then(() => {
+          piSkills.invalidateCache();
+          markBoot('skill-packs-ready');
+        })
+        .catch((error) => {
+          console.warn('[skill-packs] 后台初始化失败', error);
+        });
+      void desktopBroker
+        ?.initialize()
+        .then(() => markBoot('desktop-broker-ready'))
+        .catch((error) => {
+          console.warn('[desktop] 后台初始化失败', error);
+        });
+      void work
+        ?.recover()
+        .then(() => {
+          syncWatchdogDemand();
+          markBoot('work-recover-ready');
+        })
+        .catch(() => undefined);
+      syncWatchdogDemand();
+      void channelManager?.startEnabled();
+    });
+  } else {
+    void work.recover();
+  }
 }
 
 /**
@@ -1742,32 +1841,31 @@ if (!hasLock) {
   });
 
   void app.whenReady().then(async () => {
-    if (process.platform === 'win32') {
-      app.setAppUserModelId(resolveWindowsAppUserModelId(app.isPackaged));
-    }
     if (!isHeadlessMode) {
-      if (process.platform === 'win32' && app.isPackaged) {
-        removeLegacyWindowsToastShortcut(app.getPath('appData'), shell.readShortcutLink);
-      }
-      const devIco = resolveBrandIcon('ico');
-      ensureWindowsDevStartMenuShortcut({
-        platform: process.platform,
-        packaged: app.isPackaged,
-        headless: isHeadlessMode,
-        appDataDir: app.getPath('appData'),
-        execPath: process.execPath,
-        appPath: app.getAppPath(),
-        cwd: path.resolve(mainDir, '../..'),
-        ...(process.argv[1] ? { scriptArg: process.argv[1] } : {}),
-        ...(devIco ? { iconPath: devIco } : {}),
-        readShortcutLink: (shortcutPath) => shell.readShortcutLink(shortcutPath),
-        writeShortcutLink: (shortcutPath, operation, details) =>
-          shell.writeShortcutLink(shortcutPath, operation, details),
-      });
       if (process.platform === 'darwin' && !app.isPackaged) {
         const dockIcon = resolveBrandIcon('png');
         if (dockIcon) app.dock?.setIcon(dockIcon);
       }
+      setImmediate(() => {
+        if (process.platform === 'win32' && app.isPackaged) {
+          removeLegacyWindowsToastShortcut(app.getPath('appData'), shell.readShortcutLink);
+        }
+        const devIco = resolveBrandIcon('ico');
+        ensureWindowsDevStartMenuShortcut({
+          platform: process.platform,
+          packaged: app.isPackaged,
+          headless: isHeadlessMode,
+          appDataDir: app.getPath('appData'),
+          execPath: process.execPath,
+          appPath: app.getAppPath(),
+          cwd: path.resolve(mainDir, '../..'),
+          ...(process.argv[1] ? { scriptArg: process.argv[1] } : {}),
+          ...(devIco ? { iconPath: devIco } : {}),
+          readShortcutLink: (shortcutPath) => shell.readShortcutLink(shortcutPath),
+          writeShortcutLink: (shortcutPath, operation, details) =>
+            shell.writeShortcutLink(shortcutPath, operation, details),
+        });
+      });
     }
 
     if (isOcrProbe) {
@@ -2795,8 +2893,23 @@ if (!hasLock) {
     shortcutService = null;
   });
 
-  // Graceful shutdown: flush the service and close IPC before the process dies.
-  app.on('before-quit', () => {
+  // Coordinated graceful async shutdown: prevent default once so child processes
+  // (agent-browser, desktop broker, stdio MCP, Watchdog, workers, channels, OCR)
+  // terminate cleanly and SQLite checkpoints its WAL within a bounded budget,
+  // then re-enter `app.quit()` so `will-quit` (including NSIS updater) runs normally.
+  app.on('before-quit', (event) => {
+    if (quitCompleted) return;
+    event.preventDefault();
+    if (quitInFlight) return;
+    quitInFlight = true;
+
+    for (const cleanup of syncQuitCleanups.splice(0)) {
+      try {
+        cleanup();
+      } catch (error) {
+        console.warn('[OPC] 同步退出清理失败', error);
+      }
+    }
     disposeIpc?.();
     disposeIpc = null;
     shortcutService?.dispose();
@@ -2805,13 +2918,44 @@ if (!hasLock) {
     buddyWindowService = null;
     chat?.dispose();
     chat = null;
-    void ocrService?.dispose();
+
+    const currentOcr = ocrService;
     ocrService = null;
-    void work?.dispose();
+    const currentWork = work;
     work = null;
-    void browserBroker?.dispose();
+    const currentBrowser = browserBroker;
     browserBroker = null;
-    void desktopBroker?.dispose();
+    const currentDesktop = desktopBroker;
     desktopBroker = null;
+
+    const tasks: Array<() => Promise<unknown>> = [
+      ...asyncQuitCleanups.splice(0),
+      ...(currentBrowser ? [() => currentBrowser.dispose()] : []),
+      ...(currentDesktop ? [() => currentDesktop.dispose()] : []),
+      ...(currentWork ? [() => currentWork.dispose()] : []),
+      ...(currentOcr ? [() => currentOcr.dispose()] : []),
+    ];
+
+    const timeout = new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, SHUTDOWN_TIMEOUT_MS);
+      timer.unref?.();
+    });
+
+    void Promise.race([
+      Promise.allSettled(tasks.map((fn) => Promise.resolve().then(fn))),
+      timeout,
+    ]).finally(() => {
+      const dbToClose = activeCompanyDb;
+      activeCompanyDb = null;
+      if (dbToClose) {
+        try {
+          dbToClose.close();
+        } catch {
+          // Database may already be closed or locked on abnormal shutdown.
+        }
+      }
+      quitCompleted = true;
+      app.quit();
+    });
   });
 }

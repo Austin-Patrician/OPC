@@ -80,7 +80,7 @@ import { readImageArtifact } from "../work/artifacts";
 import { registerArtifactMedia, registerRemoteMedia } from "../chat/mediaProtocol";
 import type { DocPreviewService } from "../preview/docPreviewService";
 import { appPaths } from "../paths";
-import { closeAllMcpConnections } from "../mcp/connection";
+import { clearMcpFailureBackoff, closeAllMcpConnections } from "../mcp/connection";
 import {
   connectPresetServer,
   importServersFromJson,
@@ -272,9 +272,28 @@ export function registerIpc({
   // Pending interactive prompts, keyed by prompt id; answered from the renderer.
   const pending = new Map<string, (value: string | null) => void>();
 
+  const isOcrWindow = (win: BrowserWindow): boolean => {
+    try {
+      return win.webContents.getURL().startsWith("opc-ocr://");
+    } catch {
+      return false;
+    }
+  };
+  const isMainAppWindow = (win: BrowserWindow): boolean =>
+    !win.isDestroyed() && !buddy?.isBuddyWindow(win) && !isOcrWindow(win);
+
+  /** Broadcasts app-level events only to main application windows (never Buddy overlay or hidden OCR). */
   const broadcast = (channel: string, payload: unknown) => {
     for (const window of BrowserWindow.getAllWindows()) {
-      if (!window.isDestroyed()) window.webContents.send(channel, payload);
+      if (isMainAppWindow(window)) window.webContents.send(channel, payload);
+    }
+  };
+  /** Broadcasts worker progress to main windows AND Buddy overlay (still excluding hidden OCR). */
+  const broadcastWithBuddy = (channel: string, payload: unknown) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed() && !isOcrWindow(window)) {
+        window.webContents.send(channel, payload);
+      }
     }
   };
   const unsubscribeUsage = usage.subscribe(() =>
@@ -330,7 +349,7 @@ export function registerIpc({
     broadcast(IPC.work.taskEvent, task);
   });
   const unsubscribeWorkProgress = work.subscribeProgress((progress) => {
-    broadcast(IPC.work.progressEvent, progress);
+    broadcastWithBuddy(IPC.work.progressEvent, progress);
   });
   const unsubscribeObservatoryRouter = subscribeObservatoryRouter
     ? subscribeObservatoryRouter((event) => {
@@ -345,11 +364,7 @@ export function registerIpc({
     : () => undefined;
 
   const unsubscribe = chat.subscribe((snapshot) => {
-    for (const window of BrowserWindow.getAllWindows()) {
-      if (!window.isDestroyed()) {
-        window.webContents.send(IPC.chat.snapshotEvent, snapshot);
-      }
-    }
+    broadcast(IPC.chat.snapshotEvent, snapshot);
   });
 
   ipcMain.handle(IPC.billing.get, () => billingSettings.get());
@@ -892,7 +907,11 @@ export function registerIpc({
       const saved = models.setDefault(role as ModelRole, ref);
       // 没配 `watchdog.model` 时，判断跟随默认 LLM——默认换了也要重发。
       if (role === "llm") watchdog.onModelChanged?.();
-      await work.invalidateAllHarnesses();
+      // `llm` and `router` defaults are resolved dynamically per turn via live models;
+      // only non-chat capability defaults (image/video/asr/tts/decision) can affect tool availability.
+      if (role !== "llm" && role !== "router") {
+        await work.invalidateAllHarnesses();
+      }
       return saved;
     },
   );
@@ -1493,9 +1512,11 @@ export function registerIpc({
     if (!config) throw new Error(`没有这个服务器：${name}`);
     return config;
   };
-  ipcMain.handle(IPC.mcp.test, async (_event, name: unknown) =>
-    testServer(mcpConfigFor(name), undefined, appPaths.userData),
-  );
+  ipcMain.handle(IPC.mcp.test, async (_event, name: unknown) => {
+    const config = mcpConfigFor(name);
+    clearMcpFailureBackoff(config.name);
+    return testServer(config, undefined, appPaths.userData);
+  });
 
   ipcMain.handle(IPC.mcp.login, async (_event, name: unknown) => {
     const config = mcpConfigFor(name);

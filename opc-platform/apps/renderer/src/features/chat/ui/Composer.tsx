@@ -8,7 +8,6 @@ import {
   type ChatAttachmentRef,
 } from '@opc/shared/domain';
 import { useTranslation } from 'react-i18next';
-import { useModels } from '@/features/models/model/useModels';
 import { useVoiceRecorder } from '../model/useVoiceRecorder';
 import { getFileIcon } from '@/shared/file-icon/file-icons';
 import { openDocPreview } from '@/shared/model/docPreviewStore';
@@ -86,17 +85,40 @@ export function Composer({ onSend, history, busy = false, onStop }: ComposerProp
     return () => observer.disconnect();
   }, [resizeInput]);
 
-  const models = useModels();
-  const asrRef = models.defaults.asr;
-  const asrConfigured = Boolean(
-    asrRef && models.providers.some((provider) =>
-      provider.id === asrRef.providerId &&
-      hasProviderKeyForScope(provider, 'voice') &&
-      provider.models.some(
-        (model) => model.id === asrRef.modelId && model.capability === 'asr' && model.voiceEnabled,
-      ),
-    ),
-  );
+  const [asrConfigured, setAsrConfigured] = useState(false);
+  useEffect(() => {
+    const modelsApi = window.opc?.models;
+    if (!modelsApi) return undefined;
+    let alive = true;
+    void modelsApi
+      .getDefaults()
+      .then(async (defaults) => {
+        if (!alive || !defaults.asr) {
+          if (alive) setAsrConfigured(false);
+          return;
+        }
+        const providers = await modelsApi.list();
+        if (!alive) return;
+        const asrRef = defaults.asr;
+        setAsrConfigured(
+          providers.some(
+            (provider) =>
+              provider.id === asrRef.providerId &&
+              hasProviderKeyForScope(provider, 'voice') &&
+              provider.models.some(
+                (model) =>
+                  model.id === asrRef.modelId && model.capability === 'asr' && model.voiceEnabled,
+              ),
+          ),
+        );
+      })
+      .catch(() => {
+        if (alive) setAsrConfigured(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   /** Set text and put the caret at the end, used when recalling history or quoting. */
   const applyComposerText = useCallback((value: string) => {

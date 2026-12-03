@@ -36,7 +36,12 @@ function createWorker(): Worker {
 
 bridge.onRequest((request: OcrRequest) => {
   inflight.add(request.id);
-  worker.postMessage(request);
+  const bytes = request.bytes;
+  if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) {
+    worker.postMessage(request, [bytes.buffer]);
+  } else {
+    worker.postMessage(request);
+  }
 });
 
 bridge.ready();

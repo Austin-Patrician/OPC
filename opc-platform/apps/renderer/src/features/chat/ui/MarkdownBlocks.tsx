@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
+import type mermaid from 'mermaid';
 import {
   AlertTriangle,
   Check,
@@ -29,7 +30,6 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import mermaid from 'mermaid';
 import { useTranslation } from 'react-i18next';
 import { downloadTextFile } from '@/shared/lib/clipboard';
 import {
@@ -49,6 +49,9 @@ import { mermaidSvgCache } from '../lib/renderCache';
 
 /** Lets `components.code` reliably distinguish `<pre><code>` blocks from inline `<code>`. */
 export const InsidePreContext = createContext(false);
+
+/** Lets `components.img` avoid nesting an interactive `<button>` inside a Markdown `<a>`. */
+export const InsideAnchorContext = createContext(false);
 
 const CODE_EXTENSION_MAP: Record<string, string> = {
   typescript: 'ts',
@@ -128,30 +131,34 @@ export function MarkdownAnchor({
   children,
   ...props
 }: ComponentProps<'a'>) {
+  const wrap = (content: ReactNode) => (
+    <InsideAnchorContext.Provider value={true}>{content}</InsideAnchorContext.Provider>
+  );
+
   if (href) {
     const decodedLocal = decodeFileHref(href);
     if (decodedLocal) {
       const meta = parseFilePathEntity(decodedLocal);
-      if (meta) return <ChatFilePathChip file={meta}>{children}</ChatFilePathChip>;
+      if (meta) return wrap(<ChatFilePathChip file={meta}>{children}</ChatFilePathChip>);
     }
     if (/^file:\/\//i.test(href)) {
       const meta = parseFilePathEntity(href);
-      if (meta) return <ChatFilePathChip file={meta}>{children}</ChatFilePathChip>;
+      if (meta) return wrap(<ChatFilePathChip file={meta}>{children}</ChatFilePathChip>);
     }
     const email = extractEmailFromMailto(href);
     if (email) {
-      return (
+      return wrap(
         <ChatEmailChip email={email} href={href}>
           {children}
-        </ChatEmailChip>
+        </ChatEmailChip>,
       );
     }
     if (/^https?:\/\//i.test(href)) {
-      return <ChatUrlChip href={href}>{children}</ChatUrlChip>;
+      return wrap(<ChatUrlChip href={href}>{children}</ChatUrlChip>);
     }
   }
 
-  return (
+  return wrap(
     <a
       href={safeFallbackHref(href)}
       target="_blank"
@@ -160,7 +167,7 @@ export function MarkdownAnchor({
       {...props}
     >
       {children}
-    </a>
+    </a>,
   );
 }
 
@@ -480,6 +487,25 @@ export function MarkdownBlockquote({
   return <blockquote>{children}</blockquote>;
 }
 
+type MermaidApi = typeof mermaid;
+let mermaidLoader: Promise<MermaidApi> | null = null;
+
+function loadMermaid(): Promise<MermaidApi> {
+  if (!mermaidLoader) {
+    mermaidLoader = import('mermaid')
+      .then((mod) => {
+        const instance = mod.default;
+        instance.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'neutral' });
+        return instance;
+      })
+      .catch((error) => {
+        mermaidLoader = null;
+        throw error;
+      });
+  }
+  return mermaidLoader;
+}
+
 /** Interactive Mermaid diagram with chart/source toggle, SVG export, copy, and native modal zoom. */
 export const MermaidBlock = memo(function MermaidBlock({ source }: { source: string }) {
   const { t } = useTranslation();
@@ -506,8 +532,8 @@ export const MermaidBlock = memo(function MermaidBlock({ source }: { source: str
     let active = true;
     setSvg('');
     setFailed(false);
-    mermaid
-      .render(`m-${crypto.randomUUID()}`, source)
+    void loadMermaid()
+      .then((mermaid) => mermaid.render(`m-${crypto.randomUUID()}`, source))
       .then((result) => {
         mermaidSvgCache.set(source, result.svg);
         if (active) setSvg(result.svg);
@@ -619,7 +645,7 @@ export const MermaidBlock = memo(function MermaidBlock({ source }: { source: str
         />
       )}
 
-      {typeof document !== 'undefined'
+      {modalOpen && typeof document !== 'undefined'
         ? createPortal(
             <dialog
               ref={dialogRef}

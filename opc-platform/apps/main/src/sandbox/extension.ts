@@ -32,7 +32,7 @@ export interface SandboxExtensionOptions {
 function isReadablePath(
   target: string,
   workspace: string,
-  readOnlyRoots: readonly string[],
+  getReadOnlyRoots: () => readonly string[],
 ): boolean {
   const resolved = resolveToolPath(workspace, target);
   const resolvedReal = resolveRealPathOrAncestor(resolved);
@@ -48,7 +48,7 @@ function isReadablePath(
     return false;
   }
 
-  return readOnlyRoots.some((root) => {
+  return getReadOnlyRoots().some((root) => {
     if (!root) return false;
     const rootReal = resolveRealPathOrAncestor(root);
     return isInside(root, resolved) && isInside(rootReal, resolvedReal);
@@ -98,8 +98,7 @@ export function createSandboxExtension(options: SandboxExtensionOptions = {}) {
           if (call.name === 'read') {
             const target = typeof args.path === 'string' ? args.path : '';
             if (!target) return { block: '拒绝：缺少 path 参数' };
-            const readOnlyRoots = options.readOnlyRoots?.() ?? [];
-            if (!isReadablePath(target, workspace, readOnlyRoots)) {
+            if (!isReadablePath(target, workspace, () => options.readOnlyRoots?.() ?? [])) {
               return { block: `拒绝越界访问：${target}` };
             }
             return undefined;

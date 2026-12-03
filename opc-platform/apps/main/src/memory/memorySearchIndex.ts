@@ -35,34 +35,31 @@ export class MemorySearchIndex {
 
   refresh(): void {
     this.store.ensureInitialized();
-    const docs = this.store.listDocs();
+    const files = this.store.listDocFiles();
     const activePaths = new Set<string>();
-    const rootDir = this.store.getRootDir();
 
-    for (const doc of docs) {
-      activePaths.add(doc.relPath);
-      const fullPath = path.resolve(rootDir, doc.relPath);
-      let stat: fs.Stats;
+    for (const file of files) {
+      activePaths.add(file.relPath);
+      const cached = this.cache.get(file.relPath);
+      if (cached && cached.mtimeMs === file.mtimeMs && cached.size === file.size) {
+        continue;
+      }
+      let content: string;
       try {
-        stat = fs.statSync(fullPath);
+        content = fs.readFileSync(file.fullPath, 'utf8');
       } catch {
-        this.cache.delete(doc.relPath);
+        this.cache.delete(file.relPath);
         continue;
       }
-      const cached = this.cache.get(doc.relPath);
-      if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
-        continue;
-      }
-      const content = fs.readFileSync(fullPath, 'utf8');
       const chunks = parseMarkdownChunks(
-        doc.relPath,
-        doc.category,
+        file.relPath,
+        file.category,
         content,
-        stat.mtimeMs,
+        file.mtimeMs,
       );
-      this.cache.set(doc.relPath, {
-        mtimeMs: stat.mtimeMs,
-        size: stat.size,
+      this.cache.set(file.relPath, {
+        mtimeMs: file.mtimeMs,
+        size: file.size,
         chunks,
       });
     }
@@ -79,6 +76,13 @@ export class MemorySearchIndex {
     options: { categories?: readonly MemoryDocCategory[]; limit?: number; minScore?: number } = {},
   ): MemorySearchHit[] {
     this.refresh();
+    return this.searchLoaded(query, options);
+  }
+
+  private searchLoaded(
+    query: string,
+    options: { categories?: readonly MemoryDocCategory[]; limit?: number; minScore?: number } = {},
+  ): MemorySearchHit[] {
     const cleanQuery = query.trim();
     if (!cleanQuery) return [];
 
@@ -174,8 +178,13 @@ export class MemorySearchIndex {
     playbook: MemorySearchHit[];
     snippets: MemorySearchHit[];
   } {
-    const playbook = this.matchPlaybook(query, 2);
-    const snippets = this.search(query, {
+    this.refresh();
+    const playbook = this.searchLoaded(query, {
+      categories: ['playbook'],
+      limit: 2,
+      minScore: 0.45,
+    });
+    const snippets = this.searchLoaded(query, {
       categories: ['topic', 'daily', 'user'],
       limit: 3,
       minScore: 0.45,
@@ -187,8 +196,13 @@ export class MemorySearchIndex {
     playbook: MemorySearchHit[];
     topics: MemorySearchHit[];
   } {
-    const playbook = this.matchPlaybook(query, 4);
-    const topics = this.search(query, {
+    this.refresh();
+    const playbook = this.searchLoaded(query, {
+      categories: ['playbook'],
+      limit: 4,
+      minScore: 0.45,
+    });
+    const topics = this.searchLoaded(query, {
       categories: ['topic'],
       limit: 3,
       minScore: 0.45,

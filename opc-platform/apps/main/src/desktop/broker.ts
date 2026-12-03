@@ -23,6 +23,7 @@ const execFileAsync = promisify(execFile);
 
 let applicationCatalogPromise: Promise<Map<string, string>> | undefined;
 let linuxDesktopEntriesPromise: Promise<LinuxDesktopEntry[]> | undefined;
+const MAX_ICON_CACHE_ENTRIES = 128;
 const iconCache = new Map<string, Promise<string | undefined>>();
 
 interface LinuxDesktopEntry {
@@ -197,9 +198,21 @@ async function applicationPath(bundleId: string, name: string): Promise<string |
 async function applicationIcon(bundleId: string, name: string, executablePath?: string, pid?: unknown): Promise<string | undefined> {
   const cacheKey = `${bundleId}\n${name}\n${executablePath ?? ''}\n${String(pid ?? '')}`;
   const cached = iconCache.get(cacheKey);
-  if (cached) return cached;
-  const pending = loadApplicationIcon(bundleId, name, executablePath, pid);
+  if (cached) {
+    iconCache.delete(cacheKey);
+    iconCache.set(cacheKey, cached);
+    return cached;
+  }
+  const pending = loadApplicationIcon(bundleId, name, executablePath, pid).catch(() => {
+    if (iconCache.get(cacheKey) === pending) iconCache.delete(cacheKey);
+    return undefined;
+  });
   iconCache.set(cacheKey, pending);
+  while (iconCache.size > MAX_ICON_CACHE_ENTRIES) {
+    const oldestKey = iconCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    iconCache.delete(oldestKey);
+  }
   return pending;
 }
 

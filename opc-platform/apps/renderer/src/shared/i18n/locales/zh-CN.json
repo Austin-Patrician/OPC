@@ -167,6 +167,17 @@
     "zoomIn": "放大",
     "zoomOut": "缩小",
     "zoomReset": "重置缩放",
+    "imagePreview": {
+      "defaultTitle": "图片预览",
+      "open": "放大查看图片",
+      "openNamed": "放大查看图片：{{name}}",
+      "close": "关闭预览",
+      "zoomControls": "缩放控制",
+      "zoomPercentReset": "当前缩放 {{percent}}%，点击重置为适应窗口",
+      "actualSize": "切换 1:1 原始尺寸与适应窗口",
+      "hint": "Ctrl + 滚轮局部放大 · 拖拽平移 · 双击切换",
+      "hintMac": "⌘/Ctrl + 滚轮或双指捏合缩放 · 拖拽平移 · 双击切换"
+    },
     "qr": {
       "defaultTitle": "扫码打开",
       "defaultPayTitle": "扫码支付",

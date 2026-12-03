@@ -17,17 +17,6 @@ const CLIP_SOURCES: Record<BuddyClipKey, string> = {
   error: errorClip,
 };
 
-let clipsPreloaded = false;
-
-function preloadClips() {
-  if (clipsPreloaded || typeof Image === 'undefined') return;
-  clipsPreloaded = true;
-  for (const src of Object.values(CLIP_SOURCES)) {
-    const img = new Image();
-    img.src = src;
-  }
-}
-
 function resolveClip(phase: AssistantActivityPhase, poked: boolean): BuddyClipKey {
   if (poked) return 'completed';
   switch (phase) {
@@ -111,10 +100,6 @@ export const BuddyMark = memo(function BuddyMark({
   const isAnimated = animated && !prefersReducedMotion;
   const enableLookAt = (lookAt ?? interactive) && isAnimated;
   const renderAura = showAura ?? size !== 'xs';
-
-  useEffect(() => {
-    if (isAnimated) preloadClips();
-  }, [isAnimated]);
 
   useEffect(() => {
     if (!enableLookAt) {

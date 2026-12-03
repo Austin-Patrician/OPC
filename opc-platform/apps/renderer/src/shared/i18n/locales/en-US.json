@@ -167,6 +167,17 @@
     "zoomIn": "Zoom in",
     "zoomOut": "Zoom out",
     "zoomReset": "Reset zoom",
+    "imagePreview": {
+      "defaultTitle": "Image preview",
+      "open": "Expand image",
+      "openNamed": "Expand image: {{name}}",
+      "close": "Close preview",
+      "zoomControls": "Zoom controls",
+      "zoomPercentReset": "Zoom {{percent}}%, click to fit",
+      "actualSize": "Toggle 1:1 actual size and fit",
+      "hint": "Ctrl + wheel to zoom at pointer · Drag to pan · Double-click to toggle",
+      "hintMac": "⌘/Ctrl + wheel or pinch to zoom · Drag to pan · Double-click to toggle"
+    },
     "qr": {
       "defaultTitle": "Scan to open",
       "defaultPayTitle": "Scan to pay",

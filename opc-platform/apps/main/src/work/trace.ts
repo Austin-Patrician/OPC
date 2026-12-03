@@ -149,6 +149,10 @@ export function registerTraceRecorder(
     if (recorders.get(key) === recorder) {
       recorders.delete(key);
     }
+    const prefix = `${key}:`;
+    for (const startedKey of started.keys()) {
+      if (startedKey.startsWith(prefix)) started.delete(startedKey);
+    }
   };
 }
 

@@ -64,7 +64,7 @@ export class VideoService {
     private readonly pricingMode: () => PricingMode = () => 'provider_first',
   ) {}
 
-  isAvailable = (): boolean => !('error' in this.resolveTarget());
+  isAvailable = (): boolean => !('error' in this.resolveTargetMeta());
 
   generateBytes = async (
     input: VideoGenerateBytesInput,
@@ -157,7 +157,16 @@ export class VideoService {
     }
   };
 
-  resolveTarget(override?: Partial<ModelRef>): ResolvedVideoTarget | { error: string } {
+  private resolveTargetMeta(
+    override?: Partial<ModelRef>,
+  ):
+    | {
+        providerId: string;
+        modelId: string;
+        provider: ProviderConfig;
+        model: ProviderConfig['models'][number];
+      }
+    | { error: string } {
     const providers = this.models.listProviders();
     const defaults = this.models.getDefaults();
     const isEnabledVideo = (provider: ProviderConfig) =>
@@ -232,6 +241,14 @@ export class VideoService {
     if (!hasProviderKeyForScope(provider, 'video')) {
       return { error: `请先在 Video 页配置 ${providerId} 的 API Key` };
     }
+
+    return { providerId, modelId, provider, model };
+  }
+
+  resolveTarget(override?: Partial<ModelRef>): ResolvedVideoTarget | { error: string } {
+    const meta = this.resolveTargetMeta(override);
+    if ('error' in meta) return meta;
+    const { providerId, modelId, provider, model } = meta;
 
     const apiKey = this.models.readKey(providerId, 'video');
     if (!apiKey) {

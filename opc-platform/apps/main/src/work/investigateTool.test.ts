@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { createInvestigateToolExtension, MAX_INVESTIGATIONS } from './investigateTool';
+import {
+  clearInvestigateState,
+  createInvestigateToolExtension,
+  MAX_INVESTIGATIONS,
+  registerSubagentConversation,
+} from './investigateTool';
 import type { SubagentAnswer, SubagentRequest } from './subagent';
 
 /**
@@ -78,31 +83,37 @@ describe('investigate 工具', () => {
     expect(textOf(result)).toContain('$0.0100');
   });
 
-  it('一次只能有一个在跑：串行与深度是同一个开关', async () => {
-    // 第一次故意挂着不返回；之后的调用立刻返回（否则"回来之后可以再派"永远等不到）。
+  it('支持同层并行派发子代理，同时严格拦住子代理递归派发（深度上限 1）', async () => {
     const releases: (() => void)[] = [];
-    let calls = 0;
     const { tool } = harness({
       taskId: 'task-c',
-      run: async () => {
-        calls += 1;
-        if (calls > 1) return { answer: '好的', written: [], tokens: 0, costUsd: 0 };
+      run: async (input) => {
         await new Promise<void>((resolve) => releases.push(resolve));
-        return { answer: '好的', written: [], tokens: 0, costUsd: 0 };
+        return { answer: `完成：${input.question}`, written: [], tokens: 0, costUsd: 0 };
       },
     });
 
-    const first = tool.execute({ question: '第一件事' }, {}, {});
-    const second = await tool.execute({ question: '第二件事' }, {}, {});
+    // Two sibling calls from the parent conversation run concurrently.
+    const first = tool.execute({ question: '第一件事' }, { conversationId: 'parent-1' }, {});
+    const second = tool.execute({ question: '第二件事' }, { conversationId: 'parent-1' }, {});
+    await Promise.resolve();
+    expect(releases).toHaveLength(2);
 
-    expect(second.isError).toBe(true);
-    expect(textOf(second)).toContain('已经有一个子代理在查了');
+    // Recursive call from a registered subagent conversation is blocked immediately.
+    const unregisterChild = registerSubagentConversation('child-1');
+    try {
+      const nested = await tool.execute({ question: '子代理再派' }, { conversationId: 'child-1' }, {});
+      expect(nested.isError).toBe(true);
+      expect(textOf(nested)).toContain('子代理不能再派子代理');
+    } finally {
+      unregisterChild();
+    }
 
-    releases[0]!();
-    await first;
-    // 回来之后可以再派。
-    const third = await tool.execute({ question: '第三件事' }, {}, {});
-    expect(third.isError).toBeFalsy();
+    releases.forEach((release) => release());
+    const [r1, r2] = await Promise.all([first, second]);
+    expect(r1.isError).toBeFalsy();
+    expect(r2.isError).toBeFalsy();
+    clearInvestigateState('task-c');
   });
 
   it('一个任务最多三次：第四次让它自己查', async () => {

@@ -8,22 +8,27 @@ import { EMPTY_SNAPSHOT, type ChatTransport } from './chatTransport';
  */
 export class IpcChatTransport implements ChatTransport {
   private snapshot: ChatSnapshot = EMPTY_SNAPSHOT;
+  private hydrated = false;
   private readonly listeners = new Set<() => void>();
   private unsubscribeBridge: (() => void) | null = null;
 
   constructor(private readonly bridge: OpcBridge) {
     this.unsubscribeBridge = bridge.chat.onSnapshot((snapshot) => {
       this.snapshot = snapshot;
+      this.hydrated = true;
       this.emit();
     });
 
     void bridge.chat.getSnapshot().then((snapshot) => {
       this.snapshot = snapshot;
+      this.hydrated = true;
       this.emit();
     });
   }
 
   getSnapshot = (): ChatSnapshot => this.snapshot;
+
+  isHydrated = (): boolean => this.hydrated;
 
   loadOlderMessages = (conversationId: string, beforeMessageId: string) =>
     this.bridge.chat.loadOlderMessages(conversationId, beforeMessageId);

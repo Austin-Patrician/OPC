@@ -30,7 +30,11 @@ export function ChatHeader({ activity }: ChatHeaderProps) {
         aria-live="polite"
         aria-label={statusText}
       >
-        <BuddyMark size="xs" phase={phase} />
+        <BuddyMark
+          size="xs"
+          phase={phase}
+          animated={phase !== 'idle' && phase !== 'completed' && phase !== 'error'}
+        />
         <span className="buddy-assistant-status-label truncate text-xs font-medium">{statusText}</span>
         {phase !== 'idle' && phase !== 'completed' && phase !== 'error' ? (
           <span className="buddy-assistant-status-dots inline-flex shrink-0 gap-0.5" aria-hidden>

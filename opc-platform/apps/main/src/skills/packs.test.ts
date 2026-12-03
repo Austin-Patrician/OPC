@@ -329,6 +329,34 @@ describe('SkillPackService', () => {
     }
   });
 
+  it('does not re-extract archive packs when archive mtime changes but content/size stay identical', async () => {
+    const { exec, calls } = createFakeExec();
+    const { cpSync } = await import('node:fs');
+    const tempSourceDir = path.join(path.dirname(userDataDir), 'skill-packs-copy');
+    cpSync(realSourceDir, tempSourceDir, { recursive: true });
+    const runtime = new RuntimeService(db, {
+      userDataDir,
+      searchDirs: [binDir],
+      probeVersion: async () => ({ ok: true, version: '3.12.3' }),
+    });
+    const service = new SkillPackService({
+      db,
+      userDataDir,
+      sourceDir: tempSourceDir,
+      runtime,
+      exec,
+    });
+    await service.setEnabled('office-ppt', true);
+
+    const archivePath = path.join(tempSourceDir, 'office-ppt', 'payload.zip');
+    const future = new Date(Date.now() + 60_000);
+    utimesSync(archivePath, future, future);
+
+    const callsBefore = calls.length;
+    await service.syncManagedSkills();
+    expect(calls.length).toBe(callsBefore);
+  });
+
   it('does not mark a pack enabled when environment installation fails', async () => {
     const { exec } = createFakeExec({ failPip: true });
     const { service } = createService(exec);

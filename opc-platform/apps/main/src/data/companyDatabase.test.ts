@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
-import { openCompanyDatabase } from './companyDatabase';
+import { compactIdleDatabase, openCompanyDatabase } from './companyDatabase';
 import { MIGRATIONS, SCHEMA_VERSION } from './schema';
 
 /**
@@ -178,5 +178,22 @@ describe('retireOrgOwnership', () => {
       .all();
     expect(legacyLeft).toHaveLength(0);
     upgraded.close();
+  });
+
+  it('creates composite performance indexes and supports idle WAL/memory compaction', () => {
+    const db = openCompanyDatabase(':memory:');
+    try {
+      const indexes = (
+        db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as { name: string }[]
+      ).map((row) => row.name);
+      expect(indexes).toContain('idx_report_thread_recent');
+      expect(indexes).toContain('idx_report_task');
+      expect(indexes).toContain('idx_event_thread_recent');
+      expect(indexes).toContain('idx_task_thread_recent');
+      expect(indexes).toContain('idx_worker_status');
+      expect(() => compactIdleDatabase(db)).not.toThrow();
+    } finally {
+      db.close();
+    }
   });
 });

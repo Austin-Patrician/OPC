@@ -165,7 +165,15 @@ export class BrowserInstallService {
 
   constructor(private readonly db: CompanyDatabase, private readonly userDataDir: string) {
     this.runtimeDir = path.join(userDataDir, 'browser', 'runtime', AGENT_BROWSER_VERSION);
-    this.refresh();
+    // Avoid walking ms-playwright (180+ MB) or probing browsers synchronously during app boot.
+    this.syncBinaryState();
+  }
+
+  private syncBinaryState(): void {
+    const candidate = this.findBinary();
+    this.binary = candidate;
+    this.state = candidate ? (this.settings().enabled ? 'ready' : 'disabled') : 'uninstalled';
+    this.error = undefined;
   }
 
   settings = (): BrowserSettings => {
@@ -275,10 +283,7 @@ export class BrowserInstallService {
   }
 
   refresh = (): BrowserStatus => {
-    const candidate = this.findBinary();
-    this.binary = candidate;
-    this.state = candidate ? (this.settings().enabled ? 'ready' : 'disabled') : 'uninstalled';
-    this.error = undefined;
+    this.syncBinaryState();
     return this.status();
   };
 

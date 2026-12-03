@@ -9,7 +9,11 @@ import {
 } from '@opc/shared/domain';
 import type { Context } from '@earendil-works/chord/context';
 import type { ContextEdit, Conversation, ConversationId, Harness } from '@earendil-works/pi-durable';
-import { registerSandboxAttachments, registerSandboxWorkspace } from '../sandbox/workspaces';
+import {
+  registerSandboxAttachments,
+  registerSandboxWorkspace,
+  unregisterSandboxWorkspace,
+} from '../sandbox/workspaces';
 import type { AcceptanceFeedback, TaskBrain } from './brain';
 import { runtimeIdentityFor, type RuntimeIdentity } from './runtimeIdentity';
 import { registerTraceRecorder, type TraceRecorder } from './trace';
@@ -21,7 +25,7 @@ import {
   PIVOT_COMPACT_TOKENS,
 } from './contextHygiene';
 import { calculateTokenCost, diffCostBreakdown, diffTokenDetails } from './usage';
-import { normalizeWorkspaceRelPath, stageAttachmentsToWorkspace } from './workspace';
+import { normalizeWorkspaceRelPath, stageAttachmentsToWorkspaceAsync } from './workspace';
 
 export interface HarnessBrainDeps {
   /** The runtime this task runs in (keyed by worker, not by person). */
@@ -104,10 +108,27 @@ export class HarnessBrain implements TaskBrain {
    * 这张表永远是"正在跑的"，不是缓存。
    */
   private readonly live = new Map<string, Conversation>();
-  /** Durable task id -> conversation handle within this process. */
+  /** Durable task id -> conversation handle within this process (bounded LRU). */
   private readonly conversations = new Map<string, Conversation>();
+  /** Work task id -> durable task id so task completion releases cached handles cleanly. */
+  private readonly durableIdByTask = new Map<string, string>();
+  private static readonly MAX_CACHED_CONVERSATIONS = 32;
 
   constructor(private readonly deps: HarnessBrainDeps) {}
+
+  releaseTask = (taskId: string): void => {
+    const durableId = this.durableIdByTask.get(taskId);
+    if (durableId) {
+      this.durableIdByTask.delete(taskId);
+      this.conversations.delete(durableId);
+    }
+    this.conversations.delete(taskId);
+  };
+
+  clearConversations = (): void => {
+    this.conversations.clear();
+    this.durableIdByTask.clear();
+  };
 
   /**
    * 把一句话插进正在跑的活。
@@ -318,7 +339,16 @@ export class HarnessBrain implements TaskBrain {
         this.deps.onWorkerConversation?.(task.workerId, String(conversation.id));
       }
     }
-    if (durableTaskId) this.conversations.set(durableTaskId, conversation);
+    if (durableTaskId) {
+      this.conversations.delete(durableTaskId);
+      this.conversations.set(durableTaskId, conversation);
+      this.durableIdByTask.set(task.id, durableTaskId);
+      while (this.conversations.size > HarnessBrain.MAX_CACHED_CONVERSATIONS) {
+        const oldestKey = this.conversations.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.conversations.delete(oldestKey);
+      }
+    }
 
     // Record pre-turn checkpoint entry id so a future pivot can cleanly prune this turn.
     // On warm reuse, also evict previous turns' inline tool images and compact oversized pivots.
@@ -405,7 +435,7 @@ export class HarnessBrain implements TaskBrain {
     }
 
     const sourceAttachments = task.contract?.attachments ?? [];
-    const { staged, missing } = stageAttachmentsToWorkspace(workspaceDir, sourceAttachments);
+    const { staged, missing } = await stageAttachmentsToWorkspaceAsync(workspaceDir, sourceAttachments);
     if (staged.length > 0) {
       log(`已将 ${staged.length} 个附件复制到工作区 inputs/`);
     }
@@ -601,6 +631,7 @@ export class HarnessBrain implements TaskBrain {
       this.live.delete(task.id);
       stopTrace?.();
       stopApproval?.();
+      unregisterSandboxWorkspace(conversation.id, scopeKey);
     }
   }
 }

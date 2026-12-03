@@ -97,41 +97,57 @@ export class DurableWorkRunner {
    * either continues (durable task exists) or is failed with its reservation freed.
    */
   async resumeInterrupted(): Promise<WorkTask[]> {
-    const resumed: WorkTask[] = [];
+    const pending = this.deps.repository.listPending();
+    if (pending.length === 0) return [];
 
-    for (const task of this.deps.repository.listPending()) {
-      const storedId = this.deps.repository.getDurableTaskId(task.id);
-      const durableId = storedId as TaskId<WorkTaskResult> | undefined;
-
-      if (!durableId) {
-        if (task.status === 'open') {
-          // Dispatched but never started (crash between the two calls): re-dispatch.
-          this.deps.repository.addStep(task.id, '启动恢复：任务未开始，重新派发');
-          resumed.push(await this.run(task.id));
-          continue;
-        }
-        this.deps.repository.addStep(task.id, '启动恢复：缺少 durable 记录，标记失败并释放预算');
-        this.deps.repository.setStatus(task.id, 'failed', {
-          finishedAt: Date.now(),
-          error: '中断的任务缺少 durable 记录',
-          // 起不来的一类：重跑也没有 durable 记录可续，得有人看一眼。
-          errorKind: 'blocked',
-        });
-        this.deps.onFinished(task.id, 'failed', null);
-        this.deps.onTaskChanged(task.id);
-        continue;
-      }
-
-      this.deps.onResumed?.(task.id);
-      this.deps.repository.addStep(task.id, '启动恢复：从 durable checkpoint 继续');
-      const { harness } = await this.deps.harnessFor(runtimeIdentityFor(task));
-      harness.resume();
-      // Recovery must be bounded: a task that never reaches terminal (e.g. its
-      // definition changed) would otherwise hold its reservation forever.
-      resumed.push(await this.awaitOutcome(task.id, harness, durableId, 60_000));
+    // Group by worker runtimeKey so tasks on the same worker stay sequential while
+    // independent workers resume in parallel instead of waiting behind a 60s timeout.
+    const groups = new Map<string, WorkTask[]>();
+    for (const task of pending) {
+      const key = runtimeIdentityFor(task).runtimeKey;
+      const list = groups.get(key) ?? [];
+      list.push(task);
+      groups.set(key, list);
     }
 
-    return resumed;
+    const resumeGroup = async (tasks: WorkTask[]): Promise<WorkTask[]> => {
+      const groupResumed: WorkTask[] = [];
+      for (const task of tasks) {
+        const storedId = this.deps.repository.getDurableTaskId(task.id);
+        const durableId = storedId as TaskId<WorkTaskResult> | undefined;
+
+        if (!durableId) {
+          if (task.status === 'open') {
+            // Dispatched but never started (crash between the two calls): re-dispatch.
+            this.deps.repository.addStep(task.id, '启动恢复：任务未开始，重新派发');
+            groupResumed.push(await this.run(task.id));
+            continue;
+          }
+          this.deps.repository.addStep(task.id, '启动恢复：缺少 durable 记录，标记失败并释放预算');
+          this.deps.repository.setStatus(task.id, 'failed', {
+            finishedAt: Date.now(),
+            error: '中断的任务缺少 durable 记录',
+            // 起不来的一类：重跑也没有 durable 记录可续，得有人看一眼。
+            errorKind: 'blocked',
+          });
+          this.deps.onFinished(task.id, 'failed', null);
+          this.deps.onTaskChanged(task.id);
+          continue;
+        }
+
+        this.deps.onResumed?.(task.id);
+        this.deps.repository.addStep(task.id, '启动恢复：从 durable checkpoint 继续');
+        const { harness } = await this.deps.harnessFor(runtimeIdentityFor(task));
+        harness.resume();
+        // Recovery must be bounded: a task that never reaches terminal (e.g. its
+        // definition changed) would otherwise hold its reservation forever.
+        groupResumed.push(await this.awaitOutcome(task.id, harness, durableId, 60_000));
+      }
+      return groupResumed;
+    };
+
+    const settled = await Promise.all([...groups.values()].map(resumeGroup));
+    return settled.flat();
   }
 
   private async awaitOutcome(
@@ -151,6 +167,7 @@ export class DurableWorkRunner {
       // poll until the committed state is actually terminal.
       const startedAt = Date.now();
       let record = await harness.waitForTask(durableId, context);
+      let pollDelayMs = 250;
 
       while (record.state.status !== 'terminal') {
         // 在等子任务的父，等的是**别人的算力**，不是自己的：额度按它的处境放宽。
@@ -158,11 +175,13 @@ export class DurableWorkRunner {
         const approvalWaiting = this.deps.isApprovalPending?.(taskId) ?? false;
         const limit = approvalWaiting
           ? 24 * 60 * 60_000
-          : this.deps.repository.listChildren(taskId).length > 0
+          : this.deps.repository.hasChildren(taskId)
             ? 45 * 60_000
             : timeoutMs;
         if (Date.now() - startedAt > limit) throw new Error('等待 durable 任务超时');
-        await new Promise((resolve) => setTimeout(resolve, approvalWaiting ? 1000 : 200));
+        const waitMs = approvalWaiting ? 1_500 : pollDelayMs;
+        pollDelayMs = Math.min(2_000, Math.round(pollDelayMs * 1.5));
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
         record = await harness.waitForTask(durableId, context);
       }
 

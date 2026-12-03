@@ -107,9 +107,9 @@ export function BackgroundLayer({
     isOpaqueRoute,
   });
 
-  // Release GPU video decoder pipeline after 30s hidden/minimized while keeping static poster ready.
+  // Release GPU video & animated-image decoder pipelines after 30s hidden/minimized while keeping static poster ready.
   useEffect(() => {
-    if (!asset || asset.mediaKind !== 'video') {
+    if (!asset || (asset.mediaKind !== 'video' && asset.mediaKind !== 'animated-image')) {
       setVideoReleased(false);
       return undefined;
     }
@@ -169,16 +169,18 @@ export function BackgroundLayer({
             }`}
           />
         ) : asset.mediaKind === 'animated-image' ? (
-          <AnimatedImageCanvas
-            src={assetUrl}
-            mimeType={asset.mimeType}
-            posterSrc={posterUrl}
-            paused={paused}
-            onReady={() => setMediaReady(true)}
-            className={`absolute inset-0 size-full object-cover transition-opacity duration-200 ${
-              mediaReady ? 'opacity-100' : 'opacity-0'
-            }`}
-          />
+          !videoReleased ? (
+            <AnimatedImageCanvas
+              src={assetUrl}
+              mimeType={asset.mimeType}
+              posterSrc={posterUrl}
+              paused={paused}
+              onReady={() => setMediaReady(true)}
+              className={`absolute inset-0 size-full object-cover transition-opacity duration-200 ${
+                mediaReady ? 'opacity-100' : 'opacity-0'
+              }`}
+            />
+          ) : null
         ) : !videoReleased ? (
           <video
             ref={videoRef}

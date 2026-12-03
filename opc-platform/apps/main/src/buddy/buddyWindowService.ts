@@ -500,7 +500,7 @@ export class BuddyWindowService {
     this.resetBoundsTrackingCache();
 
     if (this.buddyWindow && !this.buddyWindow.isDestroyed() && this.buddyReady) {
-      this.buddyWindow.webContents.send(IPC.buddy.stateEvent, next);
+      this.sendStateIfChanged(this.buddyWindow, next);
     }
 
     if (!next.enabled || !next.desktopFloat) {
@@ -578,6 +578,7 @@ export class BuddyWindowService {
     }
 
     if (!win.isVisible()) {
+      this.clearIdleDestroyTimer();
       win.showInactive();
     }
   }
@@ -807,11 +808,52 @@ export class BuddyWindowService {
     }
   }
 
+  private static readonly HIDDEN_IDLE_DESTROY_MS = 3 * 60_000;
+  private idleDestroyTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastBroadcastStateKey: string | null = null;
+
+  private clearIdleDestroyTimer(): void {
+    if (this.idleDestroyTimer) {
+      clearTimeout(this.idleDestroyTimer);
+      this.idleDestroyTimer = null;
+    }
+  }
+
+  private scheduleIdleDestroyIfHidden(): void {
+    this.clearIdleDestroyTimer();
+    if (!this.buddyWindow || this.buddyWindow.isDestroyed()) return;
+    const phase = this.state?.activity?.phase ?? 'idle';
+    const busy =
+      phase === 'thinking' ||
+      phase === 'delegating' ||
+      phase === 'working' ||
+      phase === 'organizing' ||
+      phase === 'typing' ||
+      phase === 'waiting_user';
+    if (busy) return;
+    this.idleDestroyTimer = setTimeout(() => {
+      this.idleDestroyTimer = null;
+      if (!this.buddyWindow || this.buddyWindow.isDestroyed()) return;
+      if (!this.isOverlayVisible(this.state)) {
+        this.destroyBuddyWindow();
+      }
+    }, BuddyWindowService.HIDDEN_IDLE_DESTROY_MS);
+    this.idleDestroyTimer.unref?.();
+  }
+
+  private sendStateIfChanged(win: BrowserWindow, next: BuddyOverlayState, force = false): void {
+    const key = JSON.stringify(next);
+    if (!force && this.lastBroadcastStateKey === key) return;
+    this.lastBroadcastStateKey = key;
+    win.webContents.send(IPC.buddy.stateEvent, next);
+  }
+
   private hideBuddyWindow(): void {
     this.cancelDragSession();
     this.setInteractive(false);
     if (this.buddyWindow && !this.buddyWindow.isDestroyed()) {
       this.buddyWindow.hide();
+      this.scheduleIdleDestroyIfHidden();
     }
   }
 
@@ -1020,9 +1062,10 @@ export class BuddyWindowService {
       return;
     }
 
-    win.webContents.send(IPC.buddy.stateEvent, adopted);
+    this.sendStateIfChanged(win, adopted);
     this.syncAnchoredBoundsToMain(true);
     if (!win.isVisible()) {
+      this.clearIdleDestroyTimer();
       win.showInactive();
     }
   }
@@ -1042,6 +1085,7 @@ export class BuddyWindowService {
   }
 
   private ensureBuddyWindow(): BrowserWindow {
+    this.clearIdleDestroyTimer();
     if (this.buddyWindow && !this.buddyWindow.isDestroyed()) {
       return this.buddyWindow;
     }
@@ -1074,7 +1118,7 @@ export class BuddyWindowService {
       show: false,
       backgroundColor: '#00000000',
       webPreferences: {
-        preload: path.join(this.options.mainDir, '../preload/index.cjs'),
+        preload: path.join(this.options.mainDir, '../preload/buddy.cjs'),
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
@@ -1092,7 +1136,7 @@ export class BuddyWindowService {
       if (this.state) {
         const adopted = this.adoptLegacyStateIfNeeded(this.state);
         this.state = adopted;
-        win.webContents.send(IPC.buddy.stateEvent, adopted);
+        this.sendStateIfChanged(win, adopted, true);
       }
       if (this.isOverlayVisible(this.state)) {
         const floatingBounds = this.resolveFloatingBounds(this.state!);
@@ -1151,6 +1195,8 @@ export class BuddyWindowService {
   }
 
   private destroyBuddyWindow(): void {
+    this.clearIdleDestroyTimer();
+    this.lastBroadcastStateKey = null;
     const win = this.buddyWindow;
     this.buddyWindow = null;
     this.buddyReady = false;

@@ -92,6 +92,9 @@ export class RuntimeService {
   /** Profile + binary → shim dir. Rewriting symlinks on every tool call would race. */
   private readonly shims = new Map<string, string>();
   private readonly skillEnvProviders: SkillEnvProvider[] = [];
+  private activeCache: { at: number; byKind: Map<RuntimeKind, ResolvedRuntime | null> } | null = null;
+  private sandboxRootsCache: { at: number; roots: string[] } | null = null;
+  private static readonly RESOLVED_CACHE_TTL_MS = 5_000;
 
   constructor(
     private readonly db: CompanyDatabase,
@@ -101,8 +104,14 @@ export class RuntimeService {
     this.probeVersion = options.probeVersion ?? defaultProbeVersion;
   }
 
+  private invalidateResolutionCache(): void {
+    this.activeCache = null;
+    this.sandboxRootsCache = null;
+  }
+
   registerSkillEnvProvider(provider: SkillEnvProvider): void {
     this.skillEnvProviders.push(provider);
+    this.invalidateResolutionCache();
   }
 
   // ── persistence ────────────────────────────────────────────────────────
@@ -224,17 +233,37 @@ export class RuntimeService {
    * falls back to the first usable built-in.
    */
   activeFor = (kind: RuntimeKind): ResolvedRuntime | null => {
-    const profiles = this.listProfiles().filter((profile) => profile.kind === kind);
-    if (profiles.length === 0) return null;
-    const activeId = this.sanitizedActive(this.listProfiles())[kind];
+    const now = Date.now();
+    if (this.activeCache && now - this.activeCache.at < RuntimeService.RESOLVED_CACHE_TTL_MS) {
+      if (this.activeCache.byKind.has(kind)) {
+        return this.activeCache.byKind.get(kind) ?? null;
+      }
+    } else {
+      this.activeCache = { at: now, byKind: new Map() };
+    }
+    const allProfiles = this.listProfiles();
+    const profiles = allProfiles.filter((profile) => profile.kind === kind);
+    if (profiles.length === 0) {
+      this.activeCache.byKind.set(kind, null);
+      return null;
+    }
+    const activeId = this.sanitizedActive(allProfiles)[kind];
     const preferred = activeId ? profiles.find((profile) => profile.id === activeId) : undefined;
 
-    if (preferred) return this.resolveProfile(preferred);
+    if (preferred) {
+      const resolved = this.resolveProfile(preferred);
+      this.activeCache.byKind.set(kind, resolved);
+      return resolved;
+    }
 
     for (const profile of profiles) {
       const resolved = this.resolveProfile(profile);
-      if (resolved.binary) return resolved;
+      if (resolved.binary) {
+        this.activeCache.byKind.set(kind, resolved);
+        return resolved;
+      }
     }
+    this.activeCache.byKind.set(kind, null);
     return null;
   };
 
@@ -295,6 +324,7 @@ export class RuntimeService {
     const active = this.rawActive();
     active[kind] = profileId || null;
     this.writeSetting(RUNTIME_ACTIVE_KEY, JSON.stringify(active));
+    this.invalidateResolutionCache();
     return { profiles, active: this.sanitizedActive(profiles) };
   };
 
@@ -318,6 +348,7 @@ export class RuntimeService {
     const active = this.rawActive();
     active[target.kind] = target.id;
     this.writeSetting(RUNTIME_ACTIVE_KEY, JSON.stringify(active));
+    this.invalidateResolutionCache();
     const profiles = this.listProfiles();
     return { profiles, active: this.sanitizedActive(profiles) };
   };
@@ -341,6 +372,7 @@ export class RuntimeService {
     removeShims(this.options.userDataDir, profileId);
     this.versions.clear();
     this.shims.clear();
+    this.invalidateResolutionCache();
     return this.getState();
   };
 
@@ -477,6 +509,13 @@ export class RuntimeService {
   };
 
   sandboxRoots = (): string[] => {
+    const now = Date.now();
+    if (
+      this.sandboxRootsCache &&
+      now - this.sandboxRootsCache.at < RuntimeService.RESOLVED_CACHE_TTL_MS
+    ) {
+      return this.sandboxRootsCache.roots;
+    }
     const roots: string[] = [];
     for (const kind of KINDS) {
       const resolved = this.activeFor(kind);
@@ -489,6 +528,8 @@ export class RuntimeService {
     for (const provider of this.skillEnvProviders) {
       roots.push(...provider.sandboxRoots());
     }
-    return uniquePaths(roots);
+    const unique = uniquePaths(roots);
+    this.sandboxRootsCache = { at: now, roots: unique };
+    return unique;
   };
 }

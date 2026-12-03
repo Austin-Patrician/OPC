@@ -24,6 +24,12 @@ export function workspaceOf(conversationId: unknown, scopeKey?: string): string 
   return workspaces.get(scopedConvKey(conversationId, scopeKey));
 }
 
+export function unregisterSandboxWorkspace(conversationId: unknown, scopeKey?: string): void {
+  const key = scopedConvKey(conversationId, scopeKey);
+  workspaces.delete(key);
+  attachments.delete(key);
+}
+
 export function registerSandboxAttachments(
   conversationId: unknown,
   values: readonly (string | Pick<ChatAttachmentRef, 'path' | 'name'>)[],

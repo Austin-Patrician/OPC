@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MarkdownMemoryStore } from './markdownMemoryStore';
 import { MemorySearchIndex } from './memorySearchIndex';
 
@@ -65,6 +65,25 @@ describe('MemorySearchIndex', () => {
     expect(found).toHaveLength(1);
     expect(found[0]?.relPath).toBe('topics/obsidian-sync.md');
     expect(found[0]?.sectionTitle).toBe('同步测试');
+  });
+
+  it('skips fs.readFileSync on refresh() when files are unchanged', () => {
+    store.addRule('保持简洁');
+    store.upsertTopicDoc('perf-cache', '性能缓存', '## 规则\n未改动文件不应重复读盘');
+    index.refresh();
+
+    const readSpy = vi.spyOn(fs, 'readFileSync');
+    try {
+      index.refresh();
+      expect(readSpy).not.toHaveBeenCalled();
+
+      // recallForRouter refreshes once and still hits cache without re-reading unchanged files
+      const recalled = index.recallForRouter('性能缓存');
+      expect(recalled.snippets.length).toBeGreaterThan(0);
+      expect(readSpy).not.toHaveBeenCalled();
+    } finally {
+      readSpy.mockRestore();
+    }
   });
 
   it('resolves memory:<relPath>#<section> references via readByRef', () => {

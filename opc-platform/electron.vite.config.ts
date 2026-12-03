@@ -33,6 +33,7 @@ export default defineConfig({
     ],
     build: {
       outDir: resolve(__dirname, 'out/main'),
+      minify: true,
       rollupOptions: {
         input: {
           index: resolve(__dirname, 'apps/main/src/index.ts'),
@@ -47,13 +48,17 @@ export default defineConfig({
     },
   },
   preload: {
-    plugins: [externalizeDepsPlugin({ exclude: ['@opc/shared'] })],
     build: {
       outDir: resolve(__dirname, 'out/preload'),
+      // Sandboxed preloads (`sandbox: true`) cannot `require("./chunks/...")`.
+      // Build each preload entry as a standalone self-contained CommonJS file.
+      isolatedEntries: true,
+      externalizeDeps: false,
       // A sandboxed preload cannot be an ES module.
       rollupOptions: {
         input: {
           index: resolve(__dirname, 'apps/main/src/preload.ts'),
+          buddy: resolve(__dirname, 'apps/main/src/buddyPreload.ts'),
           ocr: resolve(__dirname, 'apps/main/src/ocrPreload.ts'),
         },
         output: { format: 'cjs', entryFileNames: '[name].cjs' },
@@ -122,7 +127,9 @@ export default defineConfig({
             if (id.includes('echarts') || id.includes('zrender')) return 'charts';
             if (id.includes('i18next')) return 'i18n';
             if (/react(-dom|-router)?\//.test(id)) return 'react';
-            return 'vendor';
+            // Let Rollup naturally split dynamic imports (mermaid, elkjs, cytoscape,
+            // vega-embed, lazy fonts) and keep buddy.html isolated from chat vendors.
+            return undefined;
           },
         },
       },

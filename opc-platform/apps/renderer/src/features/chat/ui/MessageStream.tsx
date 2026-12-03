@@ -34,6 +34,7 @@ interface MessageStreamProps {
   hasOlderMessages: boolean;
   onLoadOlder: (beforeMessageId: string) => Promise<ChatMessagePage>;
   targetMessageId?: string;
+  onAtBottomChange?: (atBottom: boolean) => void;
 }
 
 interface StreamVirtuosoContext {
@@ -99,6 +100,7 @@ export function MessageStream({
   hasOlderMessages,
   onLoadOlder,
   targetMessageId,
+  onAtBottomChange,
 }: MessageStreamProps) {
   const { t } = useTranslation();
   const profile = useCompanyProfile();
@@ -226,7 +228,8 @@ export function MessageStream({
     if (next) {
       userScrolledUpRef.current = false;
     }
-  }, []);
+    onAtBottomChange?.(next);
+  }, [onAtBottomChange]);
 
   const loadOlder = useCallback(async () => {
     if (!hasMore || loadingRef.current) return;

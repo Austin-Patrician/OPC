@@ -100,7 +100,7 @@ async function classifyChunk(
   chunk.forEach((_, index) => {
     questions[`noise_${index}`] = {
       type: 'bool',
-      instructions: `第 ${index} 条事件是不是噪声？按下面这份策略判：${policy}`,
+      instructions: `第 ${index} 条事件是不是噪声？按上方「判噪策略」判。`,
       criteria: {
         true: '噪声：按策略，这里没有需要动手的事',
         false: '不是噪声：按策略，可能有人想要一个结果',

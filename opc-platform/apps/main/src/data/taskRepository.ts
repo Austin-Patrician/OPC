@@ -12,8 +12,21 @@ import type {
   WorkTask,
 } from '@opc/shared/domain';
 import crypto from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { createReadStream, readFileSync, statSync } from 'node:fs';
+import fs from 'node:fs/promises';
 import type { CompanyDatabase } from './companyDatabase';
+
+/** Lightweight task metadata for hot paths (trace progress, browser/desktop closures, approval checks). */
+export interface TaskSummary {
+  id: string;
+  title: string;
+  status: TaskStatus;
+  threadId?: string;
+  workerId?: string;
+  assigneeId: string;
+  workspaceRelPath: string;
+  parentTaskId?: string;
+}
 
 /** What a task needs at creation; anything else is derived or defaulted. */
 export interface CreateTaskDraft {
@@ -297,6 +310,43 @@ export class TaskRepository {
     ).get(threadId) as { id: string } | undefined;
     return row ? this.getTask(row.id) : undefined;
   };
+
+  /**
+   * Single-query lightweight task lookup without loading artifacts, steps, acceptances,
+   * links, or parsing `contract_json`. Use on hot paths that only need routing/workspace ids.
+   */
+  getTaskSummary = (taskId: string): TaskSummary | undefined => {
+    const row = this.statement(
+      `SELECT id, title, status, thread_id, worker_id, owner_id, workspace_rel_path, parent_task_id
+         FROM task WHERE id = ?`,
+    ).get(taskId) as
+      | {
+          id: string;
+          title: string;
+          status: TaskStatus;
+          thread_id: string | null;
+          worker_id: string | null;
+          owner_id: string;
+          workspace_rel_path: string;
+          parent_task_id: string | null;
+        }
+      | undefined;
+    if (!row) return undefined;
+    return {
+      id: row.id,
+      title: row.title,
+      status: row.status,
+      ...(row.thread_id ? { threadId: row.thread_id } : {}),
+      ...(row.worker_id ? { workerId: row.worker_id } : {}),
+      assigneeId: row.owner_id,
+      workspaceRelPath: row.workspace_rel_path,
+      ...(row.parent_task_id ? { parentTaskId: row.parent_task_id } : {}),
+    };
+  };
+
+  /** Fast existence check avoiding full child hydration (`listChildren`). */
+  hasChildren = (taskId: string): boolean =>
+    Boolean(this.statement('SELECT 1 FROM task WHERE parent_task_id = ? LIMIT 1').get(taskId));
 
   getTask = (taskId: string): WorkTask | undefined => {
     const row = this.statement(
@@ -715,21 +765,55 @@ export class TaskRepository {
     this.statement('DELETE FROM artifact WHERE task_id = ?').run(taskId);
   };
 
-  addArtifact = (taskId: string, relPath: string, absolutePath: string): void => {
-    const bytes = readFileSync(absolutePath);
+  private readonly artifactHashCache = new Map<string, { size: number; mtimeMs: number; sha256: string }>();
+
+  private upsertArtifactRow(taskId: string, relPath: string, bytes: number, sha256: string): void {
     this.statement(
       `INSERT INTO artifact (id, task_id, rel_path, bytes, sha256, created_at)
        VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT(task_id, rel_path) DO UPDATE SET
          bytes = excluded.bytes, sha256 = excluded.sha256`,
-    ).run(
-      `art-${crypto.randomUUID()}`,
-      taskId,
-      relPath,
-      bytes.byteLength,
-      crypto.createHash('sha256').update(bytes).digest('hex'),
-      Date.now(),
-    );
+    ).run(`art-${crypto.randomUUID()}`, taskId, relPath, bytes, sha256, Date.now());
+  }
+
+  private rememberArtifactHash(absolutePath: string, size: number, mtimeMs: number, sha256: string): void {
+    this.artifactHashCache.set(absolutePath, { size, mtimeMs, sha256 });
+    if (this.artifactHashCache.size > 256) {
+      const oldest = this.artifactHashCache.keys().next().value;
+      if (oldest !== undefined) this.artifactHashCache.delete(oldest);
+    }
+  }
+
+  addArtifact = (taskId: string, relPath: string, absolutePath: string): void => {
+    const stat = statSync(absolutePath);
+    const cached = this.artifactHashCache.get(absolutePath);
+    if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
+      this.upsertArtifactRow(taskId, relPath, stat.size, cached.sha256);
+      return;
+    }
+    const bytes = readFileSync(absolutePath);
+    const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+    this.rememberArtifactHash(absolutePath, bytes.byteLength, stat.mtimeMs, sha256);
+    this.upsertArtifactRow(taskId, relPath, bytes.byteLength, sha256);
+  };
+
+  /** Async streaming SHA-256 artifact registration so large binaries never block the main event loop. */
+  addArtifactAsync = async (taskId: string, relPath: string, absolutePath: string): Promise<void> => {
+    const stat = await fs.stat(absolutePath);
+    const cached = this.artifactHashCache.get(absolutePath);
+    if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
+      this.upsertArtifactRow(taskId, relPath, stat.size, cached.sha256);
+      return;
+    }
+    const sha256 = await new Promise<string>((resolve, reject) => {
+      const hash = crypto.createHash('sha256');
+      const stream = createReadStream(absolutePath);
+      stream.on('data', (chunk) => hash.update(chunk));
+      stream.on('error', reject);
+      stream.on('end', () => resolve(hash.digest('hex')));
+    });
+    this.rememberArtifactHash(absolutePath, stat.size, stat.mtimeMs, sha256);
+    this.upsertArtifactRow(taskId, relPath, stat.size, sha256);
   };
 
   private selectIds(sql: string, ...params: unknown[]): WorkTask[] {

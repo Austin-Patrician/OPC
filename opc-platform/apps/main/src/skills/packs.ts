@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -237,29 +238,67 @@ function copyPackContents(srcDir: string, destDir: string): void {
 
 function computeSourceSignature(manifest: SkillPackManifest): string {
   const parts: string[] = [manifest.version];
-  const statToken = (filePath: string) => {
+  const fileToken = (filePath: string, includeHash: boolean) => {
     try {
       const st = fs.statSync(filePath);
-      return `${path.basename(filePath)}:${st.size}:${Math.trunc(st.mtimeMs)}`;
+      if (!includeHash) {
+        return `${path.basename(filePath)}:${st.size}`;
+      }
+      const digest = crypto
+        .createHash('sha256')
+        .update(fs.readFileSync(filePath))
+        .digest('hex')
+        .slice(0, 16);
+      return `${path.basename(filePath)}:${st.size}:${digest}`;
     } catch {
       return `${path.basename(filePath)}:missing`;
     }
   };
 
-  parts.push(statToken(path.join(manifest.sourceDir, 'manifest.json')));
+  // Never include mtimeMs: every packaged app install/update resets file mtimes
+  // and would otherwise force a 12k-file office-ppt re-extraction on startup.
+  parts.push(fileToken(path.join(manifest.sourceDir, 'manifest.json'), true));
   if (manifest.archive) {
-    parts.push(statToken(path.join(manifest.sourceDir, manifest.archive)));
+    parts.push(fileToken(path.join(manifest.sourceDir, manifest.archive), false));
   } else {
-    parts.push(statToken(path.join(manifest.sourceDir, 'SKILL.md')));
+    parts.push(fileToken(path.join(manifest.sourceDir, 'SKILL.md'), true));
     const scriptsDir = path.join(manifest.sourceDir, 'scripts');
     if (fs.existsSync(scriptsDir)) {
       const files = fs.readdirSync(scriptsDir).sort();
       for (const name of files) {
-        parts.push(statToken(path.join(scriptsDir, name)));
+        parts.push(fileToken(path.join(scriptsDir, name), true));
       }
     }
   }
   return parts.join('|');
+}
+
+/**
+ * Recognizes legacy stamps written before mtimeMs was removed from sourceSignature
+ * (`version|manifest.json:<size>:<mtime>|payload.zip:<size>:<mtime>`), allowing an
+ * instant in-place stamp upgrade without re-extracting unchanged archives.
+ */
+function legacyArchiveStampMatches(
+  manifest: SkillPackManifest,
+  stamp: PackStamp,
+): boolean {
+  if (!manifest.archive || stamp.id !== manifest.id || stamp.version !== manifest.version) {
+    return false;
+  }
+  const archivePath = path.join(manifest.sourceDir, manifest.archive);
+  const manifestPath = path.join(manifest.sourceDir, 'manifest.json');
+  try {
+    const archiveSize = fs.statSync(archivePath).size;
+    const manifestSize = fs.statSync(manifestPath).size;
+    const parts = stamp.sourceSignature.split('|');
+    if (parts.length !== 3 || parts[0] !== manifest.version) return false;
+    return (
+      Boolean(parts[1]?.startsWith(`manifest.json:${manifestSize}:`)) &&
+      Boolean(parts[2]?.startsWith(`${manifest.archive}:${archiveSize}:`))
+    );
+  } catch {
+    return false;
+  }
 }
 
 function readStamp(destDir: string): PackStamp | null {
@@ -437,11 +476,19 @@ export class SkillPackService {
     return dirs;
   }
 
+  private settingsCache: StoredSkillPackSettings | null = null;
+
   private readSettings(): StoredSkillPackSettings {
+    if (this.settingsCache) {
+      return { enabled: { ...this.settingsCache.enabled } };
+    }
     const row = this.options.db
       .prepare('SELECT value FROM app_setting WHERE key = ?')
       .get(SETTINGS_KEY) as { value?: string } | undefined;
-    if (!row?.value) return { enabled: {} };
+    if (!row?.value) {
+      this.settingsCache = { enabled: {} };
+      return { enabled: {} };
+    }
     try {
       const parsed = JSON.parse(row.value) as { enabled?: Record<string, unknown> };
       const enabled: Record<string, boolean> = {};
@@ -450,8 +497,10 @@ export class SkillPackService {
           if (typeof value === 'boolean') enabled[key] = value;
         }
       }
-      return { enabled };
+      this.settingsCache = { enabled };
+      return { enabled: { ...enabled } };
     } catch {
+      this.settingsCache = { enabled: {} };
       return { enabled: {} };
     }
   }
@@ -463,6 +512,7 @@ export class SkillPackService {
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
       )
       .run(SETTINGS_KEY, JSON.stringify(settings), Date.now());
+    this.settingsCache = { enabled: { ...settings.enabled } };
   }
 
   onChanged(listener: (catalog: SkillPackCatalogView) => void): () => void {
@@ -505,7 +555,7 @@ export class SkillPackService {
       this.pythonVersion = undefined;
     }
     await this.syncManagedSkills();
-    return this.list();
+    return this.list({ includeDiskUsage: false });
   }
 
   async probeEnv(): Promise<boolean> {
@@ -653,15 +703,19 @@ export class SkillPackService {
   private diskUsageBytes(): number | undefined {
     if (!fs.existsSync(this.officeVenvDir)) return undefined;
     const now = Date.now();
-    if (now - this.diskUsageCache.checkedAt < 30_000) return this.diskUsageCache.bytes;
+    if (now - this.diskUsageCache.checkedAt < 300_000) return this.diskUsageCache.bytes;
     const bytes = directoryBytes(this.officeVenvDir);
     this.diskUsageCache = { checkedAt: now, bytes };
     return bytes;
   }
 
-  envStatus(): SkillPackEnvStatus {
+  envStatus(options?: { includeDiskUsage?: boolean }): SkillPackEnvStatus {
     const sandbox = detectBackend();
     const python = this.venvPythonPath();
+    const diskUsage =
+      options?.includeDiskUsage === false
+        ? (this.diskUsageCache.checkedAt > 0 ? this.diskUsageCache.bytes : undefined)
+        : this.diskUsageBytes();
     return {
       id: OFFICE_ENV_ID,
       state: this.envState,
@@ -670,16 +724,16 @@ export class SkillPackService {
       venvDir: this.officeVenvDir,
       packages: [...OFFICE_PYTHON_PACKAGES, ...PPT_PYTHON_PACKAGES],
       installedPackages: { ...this.installedPackages },
-      ...(this.diskUsageBytes() !== undefined ? { diskUsageBytes: this.diskUsageBytes() } : {}),
+      ...(diskUsage !== undefined ? { diskUsageBytes: diskUsage } : {}),
       sandboxBackend: sandbox.backend,
       sandboxDetail: sandbox.detail,
       ...(this.envError ? { error: this.envError } : {}),
     };
   }
 
-  list(): SkillPackCatalogView {
+  list(options?: { includeDiskUsage?: boolean }): SkillPackCatalogView {
     const settings = this.readSettings();
-    const env = this.envStatus();
+    const env = this.envStatus(options);
     const packs: SkillPackView[] = this.manifests.map((manifest) => {
       const enabled = settings.enabled[manifest.id] === true;
       const syncedDir = path.join(this.managedSkillsDir, manifest.id);
@@ -991,6 +1045,14 @@ export class SkillPackService {
         currentStamp.version === manifest.version &&
         currentStamp.sourceSignature === signature
       ) {
+        continue;
+      }
+      if (
+        fs.existsSync(path.join(dest, 'SKILL.md')) &&
+        currentStamp &&
+        legacyArchiveStampMatches(manifest, currentStamp)
+      ) {
+        writeStamp(dest, { id: manifest.id, version: manifest.version, sourceSignature: signature });
         continue;
       }
 

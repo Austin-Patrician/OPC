@@ -2,26 +2,45 @@ import type { CreateTaskInput, CreateTaskResult, WorkTask } from '@opc/shared/do
 import type { WorkBridge } from '@opc/shared/ipc';
 import type { WorkTransport } from './workTransport';
 
-/** Mirrors the chat transport: a cached immutable list plus a change event. */
+/**
+ * Lazy IPC-backed work transport: subscribes to task events and loads the task
+ * list ONLY while at least one UI consumer is subscribed, avoiding dead startup
+ * queries and unbounded task retention when no task view is mounted.
+ */
 export class IpcWorkTransport implements WorkTransport {
   private tasks: readonly WorkTask[] = [];
   private readonly listeners = new Set<() => void>();
   private readonly unsubscribers: (() => void)[] = [];
+  private connected = false;
 
-  constructor(private readonly bridge: WorkBridge) {
-    this.unsubscribers.push(bridge.onTaskChanged((task) => {
-      const index = this.tasks.findIndex((item) => item.id === task.id);
-      this.tasks =
-        index === -1
-          ? [task, ...this.tasks]
-          : this.tasks.map((item) => (item.id === task.id ? task : item));
-      this.emit();
-    }));
+  constructor(private readonly bridge: WorkBridge) {}
 
-    void bridge.listTasks().then((tasks) => {
+  private connect(): void {
+    if (this.connected) return;
+    this.connected = true;
+    this.unsubscribers.push(
+      this.bridge.onTaskChanged((task) => {
+        const index = this.tasks.findIndex((item) => item.id === task.id);
+        this.tasks =
+          index === -1
+            ? [task, ...this.tasks]
+            : this.tasks.map((item) => (item.id === task.id ? task : item));
+        this.emit();
+      }),
+    );
+    void this.bridge.listTasks().then((tasks) => {
+      if (!this.connected) return;
       this.tasks = tasks;
       this.emit();
     });
+  }
+
+  private disconnect(): void {
+    if (!this.connected) return;
+    this.connected = false;
+    this.unsubscribers.forEach((off) => off());
+    this.unsubscribers.length = 0;
+    this.tasks = [];
   }
 
   getTasks = (): readonly WorkTask[] => this.tasks;
@@ -30,7 +49,11 @@ export class IpcWorkTransport implements WorkTransport {
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+    if (this.listeners.size === 1) this.connect();
+    return () => {
+      this.listeners.delete(listener);
+      if (this.listeners.size === 0) this.disconnect();
+    };
   };
 
   createTask = async (input: CreateTaskInput): Promise<CreateTaskResult> => {
@@ -44,8 +67,7 @@ export class IpcWorkTransport implements WorkTransport {
   };
 
   dispose = (): void => {
-    this.unsubscribers.forEach((off) => off());
-    this.unsubscribers.length = 0;
+    this.disconnect();
     this.listeners.clear();
   };
 

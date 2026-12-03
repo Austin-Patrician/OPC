@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { ChevronDown, Download } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { WorkTask as WorkTaskModel } from '@opc/shared/domain';
 import type { TaskStatus, WorkTask } from '../model/types';
@@ -7,6 +7,7 @@ import { getWorkTransport } from '@/shared/api/workTransport';
 import { useMoney } from '@/entities/billing/model/useBilling';
 import { cn } from '@/shared/lib/cn';
 import { openDocPreview } from '@/shared/model/docPreviewStore';
+import { ImageLightboxDialog } from '@/shared/ui/ImageLightboxDialog';
 
 const STATUS_STYLE: Record<TaskStatus, string> = {
   open: 'bg-ink/5 text-ink-tertiary',
@@ -265,6 +266,7 @@ function ArtifactThumbnail({ taskId, artifact }: { taskId: string; artifact: Art
 
       {open && dataUrl ? (
         <ArtifactLightbox
+          open={open}
           dataUrl={dataUrl}
           name={artifact.relPath}
           bytes={artifact.bytes}
@@ -276,14 +278,16 @@ function ArtifactThumbnail({ taskId, artifact }: { taskId: string; artifact: Art
   );
 }
 
-/** Full-size viewer. Esc or backdrop closes; download uses a native save dialog. */
+/** Full-size viewer with local zoom/pan, Esc/backdrop dismiss, and native save dialog. */
 function ArtifactLightbox({
+  open,
   dataUrl,
   name,
   bytes,
   onDownload,
   onClose,
 }: {
+  open: boolean;
   dataUrl: string;
   name: string;
   bytes: number;
@@ -292,47 +296,30 @@ function ArtifactLightbox({
 }) {
   const { t } = useTranslation();
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
   return (
-    <div
-      data-testid="artifact-lightbox"
-      role="dialog"
-      aria-modal="true"
-      aria-label={name}
-      className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-black/70 p-6"
-      onClick={onClose}
-    >
-      <img
-        src={dataUrl}
-        alt={name}
-        className="max-h-[80vh] max-w-[90vw] rounded-lg bg-surface object-contain shadow-popover"
-        onClick={(event) => event.stopPropagation()}
-      />
-      <div
-        className="flex items-center gap-3 rounded-full bg-surface/95 px-4 py-1.5 text-xs text-ink shadow-card"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <span className="font-mono">{name}</span>
-        <span className="text-ink-quaternary">{bytes} B</span>
+    <ImageLightboxDialog
+      open={open}
+      onClose={onClose}
+      src={dataUrl}
+      alt={name}
+      title={name}
+      testId="artifact-lightbox"
+      headerActions={
         <button
           type="button"
           onClick={onDownload}
-          className="font-medium text-accent-ink hover:text-accent"
+          className="inline-flex min-h-7 items-center gap-1 rounded-md border border-line bg-surface px-2.5 py-1 text-[11.5px] font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         >
-          {t('task.download')}
+          <Download className="size-3.5" aria-hidden="true" />
+          <span>{t('task.download')}</span>
         </button>
-        <button type="button" onClick={onClose} className="text-ink-tertiary hover:text-ink">
-          {t('common.close')}
-        </button>
-      </div>
-    </div>
+      }
+      footerMeta={
+        <span className="truncate font-mono">
+          {name} · {bytes} B
+        </span>
+      }
+    />
   );
 }
 

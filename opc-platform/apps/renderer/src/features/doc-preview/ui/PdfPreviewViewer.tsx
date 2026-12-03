@@ -514,11 +514,16 @@ function PdfThumbnailCanvas({
 
     let cancelled = false;
     let renderTask: RenderTask | null = null;
+    let loadedPage: Awaited<ReturnType<PDFDocumentProxy['getPage']>> | null = null;
 
     void pdfDoc
       .getPage(pageNo)
       .then((page) => {
-        if (cancelled) return;
+        if (cancelled) {
+          page.cleanup();
+          return;
+        }
+        loadedPage = page;
         const unitVp = page.getViewport({ scale: 1 });
         const cssScale = width / Math.max(1, unitVp.width);
         const cssVp = page.getViewport({ scale: cssScale });
@@ -557,11 +562,17 @@ function PdfThumbnailCanvas({
         ) {
           return;
         }
+      })
+      .finally(() => {
+        loadedPage?.cleanup();
+        loadedPage = null;
       });
 
     return () => {
       cancelled = true;
       renderTask?.cancel();
+      loadedPage?.cleanup();
+      loadedPage = null;
       canvas.width = 0;
       canvas.height = 0;
     };

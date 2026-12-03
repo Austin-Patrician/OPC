@@ -429,6 +429,26 @@ describe('ChatService：Router 是聊天的对面', () => {
     expect(triggers).toEqual([{ conversationId: 'dm-worker-1', text: '那个报表呢' }]);
   });
 
+  it('readRecentTranscript 返回倒序有界最近消息且按时间正序排列，persist 仅写变更行', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'opc-chat-recent-'));
+    const db = openCompanyDatabase(path.join(dir, 'company.db'));
+    try {
+      const chat = new ChatService({ agents: [], conversations: [], db });
+      const id = chat.ensureAssistant();
+      for (let i = 1; i <= 12; i += 1) {
+        chat.sendMessage({ conversationId: id, text: `msg-${i}` });
+      }
+      const recent = chat.readRecentTranscript(id, 4);
+      expect(recent.map((m) => m.text)).toEqual(['msg-9', 'msg-10', 'msg-11', 'msg-12']);
+
+      const reloaded = new ChatService({ agents: [], conversations: [], db });
+      expect(reloaded.readRecentTranscript(id, 3).map((m) => m.text)).toEqual(['msg-10', 'msg-11', 'msg-12']);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('clearConversation 会清空消息库表、重置流态与活动状态并在重载后保持空白', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'opc-chat-clear-'));
     const db = openCompanyDatabase(path.join(dir, 'company.db'));

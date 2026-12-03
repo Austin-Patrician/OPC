@@ -19,7 +19,17 @@ export function ChatPage() {
   const [searchParams] = useSearchParams();
   const targetMessageId = searchParams.get('message') ?? undefined;
   const navigate = useNavigate();
-  const { conversations, agents, typingByConversation, activityByConversation, hasOlderMessagesByConversation, sendMessage, markRead, loadOlderMessages } = useChatRuntime();
+  const {
+    conversations,
+    agents,
+    typingByConversation,
+    activityByConversation,
+    hasOlderMessagesByConversation,
+    hydrated,
+    sendMessage,
+    markRead,
+    loadOlderMessages,
+  } = useChatRuntime();
 
   const active = conversations.find((item) => item.id === conversationId) ?? conversations[0];
   const activity = active ? activityByConversation[active.id] : undefined;
@@ -34,16 +44,16 @@ export function ChatPage() {
     if (!active) setWelcomeVisible(false);
   }, [active, setWelcomeVisible]);
 
-  // 没有会话就建一条：你不该先"选一个对象"才能说话。
+  // 没有会话就建一条：等首包快照到达后再判定，避免启动竞态重复调用 ensureAssistant。
   useEffect(() => {
-    if (active || resolving) return;
+    if (!hydrated || active || resolving) return;
     if (!window.opc?.chat.ensureAssistant) return;
     setResolving(true);
     void window.opc.chat
       .ensureAssistant()
       .then((id) => navigate(`/chat/${id}`, { replace: true }))
       .finally(() => setResolving(false));
-  }, [active, navigate, resolving]);
+  }, [active, hydrated, navigate, resolving]);
 
   useEffect(() => {
     if (!conversationId && active) {

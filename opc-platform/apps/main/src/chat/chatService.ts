@@ -87,6 +87,8 @@ export class ChatService {
   private readonly routerStreams = new Map<string, { messageId: string; started: boolean; generation?: number }>();
   private readonly activityGenerations = new Map<string, number>();
   private readonly activityTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Tracks last persisted serialized payload per message id so `persist()` only writes dirty/new rows. */
+  private readonly persistedMessagePayloads = new Map<string, string>();
 
   /**
    * Injected by bootstrap: 你说的话，交给调度层当成一条 Trigger（§3）。
@@ -134,12 +136,17 @@ export class ChatService {
         .all(base.id, CHAT_MESSAGE_PAGE_SIZE + 1) as { payload: string }[];
       const hasMore = messageRows.length > CHAT_MESSAGE_PAGE_SIZE;
       this.initialOlderMessagesByConversation[base.id] = hasMore;
+      const hydrated = messageRows
+        .slice(0, CHAT_MESSAGE_PAGE_SIZE)
+        .reverse()
+        .map((message) => {
+          const parsed = JSON.parse(message.payload) as Message;
+          this.persistedMessagePayloads.set(parsed.id, JSON.stringify(parsed));
+          return parsed;
+        });
       return withVisibleMessages({
         ...base,
-        messages: messageRows
-          .slice(0, CHAT_MESSAGE_PAGE_SIZE)
-          .reverse()
-          .map((message) => JSON.parse(message.payload) as Message),
+        messages: hydrated,
       } as Conversation);
     });
   }
@@ -287,7 +294,7 @@ export class ChatService {
     });
   };
 
-  /** Conversation metadata and the current hot message window are durable. */
+  /** Conversation metadata and the current hot message window are durable (single transaction, dirty rows only). */
   private persist(conversationId: string): void {
     if (!this.db) return;
     const conversation = this.snapshot.conversations.find((item) => item.id === conversationId);
@@ -296,23 +303,45 @@ export class ChatService {
     const latest = messages.filter((message) => message.kind !== 'task' && message.kind !== 'deliverable').at(-1);
     const { messages: _transientMessages, ...rest } = conversation;
     const now = Date.now();
-    this.db
-      .prepare(
-        `INSERT INTO conversation (id, payload, created_at, updated_at) VALUES (?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`,
-      )
-      .run(conversation.id, JSON.stringify({
-        ...rest,
-        lastMessage: latest ? previewOf(latest) : '还没有对话',
-        ...(latest ? { timestamp: latest.timestamp } : {}),
-      }), now, now);
+    const convPayload = JSON.stringify({
+      ...rest,
+      lastMessage: latest ? previewOf(latest) : '还没有对话',
+      ...(latest ? { timestamp: latest.timestamp } : {}),
+    });
 
-    const insert = this.db.prepare(
+    const upsertConv = this.db.prepare(
+      `INSERT INTO conversation (id, payload, created_at, updated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`,
+    );
+    const upsertMsg = this.db.prepare(
       `INSERT INTO message (id, conversation_id, payload, created_at) VALUES (?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET payload = excluded.payload`,
     );
+
+    const dirtyRows: Array<{ id: string; serialized: string }> = [];
     for (const message of messages) {
-      insert.run(message.id, conversation.id, JSON.stringify(message), now);
+      const serialized = JSON.stringify(message);
+      if (this.persistedMessagePayloads.get(message.id) === serialized) continue;
+      dirtyRows.push({ id: message.id, serialized });
+    }
+
+    this.db.transaction(() => {
+      upsertConv.run(conversation.id, convPayload, now, now);
+      for (const row of dirtyRows) {
+        upsertMsg.run(row.id, conversation.id, row.serialized, now);
+      }
+    })();
+
+    for (const row of dirtyRows) {
+      this.persistedMessagePayloads.set(row.id, row.serialized);
+    }
+    if (this.persistedMessagePayloads.size > CHAT_MESSAGE_PAGE_SIZE * 4) {
+      const activeIds = new Set(
+        this.snapshot.conversations.flatMap((conv) => conv.messages.map((msg) => msg.id)),
+      );
+      for (const id of this.persistedMessagePayloads.keys()) {
+        if (!activeIds.has(id)) this.persistedMessagePayloads.delete(id);
+      }
     }
   }
 
@@ -589,6 +618,32 @@ export class ChatService {
       .filter((message) => message.kind !== 'task' && message.kind !== 'deliverable').slice() ?? [];
   };
 
+  /**
+   * Reads only the most recent `limit` messages for a conversation in chronological order,
+   * avoiding full-history SQLite scans on hot paths (user send, memory reflection).
+   */
+  readRecentTranscript = (conversationId: string, limit = 50): Message[] => {
+    const safeLimit = Math.max(1, Math.min(limit, 500));
+    if (this.db) {
+      const rows = this.db
+        .prepare(
+          'SELECT payload FROM message WHERE conversation_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?',
+        )
+        .all(conversationId, safeLimit) as { payload: string }[];
+      if (rows.length > 0) {
+        return rows
+          .reverse()
+          .map((row) => JSON.parse(row.payload) as Message)
+          .filter((message) => message.kind !== 'task' && message.kind !== 'deliverable');
+      }
+    }
+    const messages =
+      this.snapshot.conversations
+        .find((item) => item.id === conversationId)
+        ?.messages.filter((message) => message.kind !== 'task' && message.kind !== 'deliverable') ?? [];
+    return messages.slice(-safeLimit);
+  };
+
   /** Archives one conversation once. */
   archiveConversation = async (conversationId: string): Promise<{ archived: boolean; written: number }> => {
     const conversation = this.snapshot.conversations.find((item) => item.id === conversationId);
@@ -668,6 +723,9 @@ export class ChatService {
       (this.activityGenerations.get(conversationId) ?? 0) + 1,
     );
 
+    for (const message of conversation.messages) {
+      this.persistedMessagePayloads.delete(message.id);
+    }
     let cleared = conversation.messages.length;
     if (this.db) {
       const info = this.db

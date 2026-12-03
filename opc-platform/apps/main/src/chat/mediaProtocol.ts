@@ -39,49 +39,93 @@ export function handleChatMediaProtocol(session: Session, _workspaceRoot: string
       let response: Response;
       if (item.url) {
         let remote = new URL(item.url);
+        const rangeHeader = item.kind !== 'image' ? request.headers.get('range') : null;
         for (let i = 0; i < 6; i++) {
           if (remote.protocol !== 'https:' || await isPrivateHost(remote.hostname)) return new Response('forbidden', { status: 403 });
-          response = await fetch(remote, {
-            redirect: 'manual',
-            signal: AbortSignal.timeout(15000),
-            headers: {
-              accept: `${item.kind}/*,*/*;q=0.8`,
-              'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-            },
-          });
+          const headerController = new AbortController();
+          const headerTimer = setTimeout(() => headerController.abort(), 15_000);
+          const onClientAbort = () => headerController.abort();
+          request.signal.addEventListener('abort', onClientAbort, { once: true });
+          const upstreamHeaders: Record<string, string> = {
+            accept: `${item.kind}/*,*/*;q=0.8`,
+            'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          };
+          if (rangeHeader && /^bytes=\d*-\d*$/.test(rangeHeader)) {
+            upstreamHeaders.range = rangeHeader;
+          }
+          try {
+            response = await fetch(remote, {
+              redirect: 'manual',
+              signal: headerController.signal,
+              headers: upstreamHeaders,
+            });
+          } finally {
+            clearTimeout(headerTimer);
+          }
           if ([301,302,303,307,308].includes(response.status)) {
+            request.signal.removeEventListener('abort', onClientAbort);
+            void response.body?.cancel().catch(() => undefined);
             const location = response.headers.get('location');
             if (!location) return new Response('bad redirect', { status: 502 });
             remote = new URL(location, remote); continue;
           }
-          if (!response.ok) return new Response('upstream failed', { status: 502 });
-          const mime = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? '';
-          if (!mime.startsWith(`${item.kind}/`) || mime === 'image/svg+xml') return new Response('unsupported media type', { status: 415 });
-          const max = item.kind === 'image' ? MAX_IMAGE : MAX_AV;
-          const length = Number(response.headers.get('content-length') ?? 0);
-          if (length > max) return new Response('too large', { status: 413 });
-          const reader = response.body?.getReader();
-          if (!reader) return new Response('empty response', { status: 502 });
-          const chunks: Uint8Array[] = [];
-          let total = 0;
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            total += value.byteLength;
-            if (total > max) { await reader.cancel(); return new Response('too large', { status: 413 }); }
-            chunks.push(value);
+          if (!response.ok) {
+            request.signal.removeEventListener('abort', onClientAbort);
+            void response.body?.cancel().catch(() => undefined);
+            return new Response('upstream failed', { status: response.status === 416 ? 416 : 502 });
           }
-          const bytes = new Uint8Array(total);
-          let offset = 0;
-          for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-          const rangeHeader = request.headers.get('range');
-          const range = rangeHeader && /^bytes=(\d*)-(\d*)$/.exec(rangeHeader);
-          if (!range) return new Response(bytes, { headers: { 'Content-Type': mime, 'Content-Length': String(bytes.byteLength), 'Cache-Control': 'no-store', 'Accept-Ranges': 'bytes' } });
-          const start = range[1] ? Number(range[1]) : 0;
-          const end = range[2] ? Math.min(Number(range[2]), bytes.byteLength - 1) : bytes.byteLength - 1;
-          if (start > end || start >= bytes.byteLength) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${bytes.byteLength}` } });
-          const headers = new Headers({ 'Content-Type': mime, 'Content-Length': String(end - start + 1), 'Cache-Control': 'no-store', 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${end}/${bytes.byteLength}` });
-          return new Response(bytes.slice(start, end + 1), { status: 206, headers });
+          const mime = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? '';
+          if (!mime.startsWith(`${item.kind}/`) || mime === 'image/svg+xml') {
+            request.signal.removeEventListener('abort', onClientAbort);
+            void response.body?.cancel().catch(() => undefined);
+            return new Response('unsupported media type', { status: 415 });
+          }
+          const max = item.kind === 'image' ? MAX_IMAGE : MAX_AV;
+          const lengthHeader = response.headers.get('content-length');
+          const length = Number(lengthHeader ?? 0);
+          if (length > max) {
+            request.signal.removeEventListener('abort', onClientAbort);
+            void response.body?.cancel().catch(() => undefined);
+            return new Response('too large', { status: 413 });
+          }
+          if (!response.body) {
+            request.signal.removeEventListener('abort', onClientAbort);
+            return new Response('empty response', { status: 502 });
+          }
+          // Stream directly through a byte-capped transform instead of buffering up to 200 MB in RAM.
+          let streamedBytes = 0;
+          const cappedStream = response.body.pipeThrough(
+            new TransformStream<Uint8Array, Uint8Array>({
+              transform(chunk, controller) {
+                streamedBytes += chunk.byteLength;
+                if (streamedBytes > max) {
+                  controller.error(new Error('media exceeds size limit'));
+                  return;
+                }
+                controller.enqueue(chunk);
+              },
+              flush() {
+                request.signal.removeEventListener('abort', onClientAbort);
+              },
+            }),
+          );
+          const outHeaders = new Headers({
+            'Content-Type': mime,
+            'Cache-Control': 'no-store',
+          });
+          if (lengthHeader && Number.isFinite(length) && length > 0) {
+            outHeaders.set('Content-Length', String(length));
+          }
+          const acceptRanges = response.headers.get('accept-ranges');
+          if (acceptRanges) outHeaders.set('Accept-Ranges', acceptRanges);
+          const contentRange = response.headers.get('content-range');
+          if (response.status === 206 && contentRange) {
+            outHeaders.set('Content-Range', contentRange);
+          }
+          return new Response(cappedStream, {
+            status: response.status === 206 ? 206 : 200,
+            headers: outHeaders,
+          });
         }
         return new Response('too many redirects', { status: 502 });
       }

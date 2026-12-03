@@ -48,7 +48,7 @@ import type { AppPaths } from '../env';
 import type { McpServerConfig } from '../mcp/contract';
 import { exposureOf, isEnabled as isMcpServerEnabled, mcpToolName } from '../mcp/contract';
 import { mountMcp, type McpMount } from '../mcp/extension';
-import { sharedMcpConnection } from '../mcp/connection';
+import { peekSharedMcpConnection, sharedMcpConnection } from '../mcp/connection';
 import { toView as toMcpServerView } from '../mcp/settings';
 import { findMcpConnectorById } from '@opc/shared/mcpCatalog';
 import type { DecisionService } from '../models/decisionService';
@@ -65,7 +65,11 @@ import type { ModelConfigService } from '../models/modelConfigService';
 import { scriptedBrain, type TaskBrain } from './brain';
 import { DurableWorkRunner } from './durableWorkRunner';
 import { HarnessBrain } from './harnessBrain';
-import { buildWorkerCompactionSettings, createWorkerContextHygieneExtension } from './contextHygiene';
+import {
+  buildWorkerCompactionSettings,
+  capWorkerThinkingLevel,
+  createWorkerContextHygieneExtension,
+} from './contextHygiene';
 import { createWorkerImageProcessor } from './imageProcessor';
 import { resolveChargedCost } from './usage';
 import { OwnerQueue } from './ownerQueue';
@@ -82,7 +86,11 @@ import { createSpeechToolExtension } from './speechTool';
 import { createRememberToolExtension } from '../memory/rememberTool';
 import { buildRecords, type RecordSource } from './records';
 import { ensureDir, listWorkspaceFiles, stageAttachmentsToWorkspace } from './workspace';
-import { createInvestigateToolExtension } from './investigateTool';
+import {
+  clearInvestigateState,
+  createInvestigateToolExtension,
+  registerSubagentConversation,
+} from './investigateTool';
 import { AssistantEntry, configure } from '@earendil-works/pi-durable';
 import {
   countEscalations,
@@ -95,11 +103,16 @@ import { buildSubagentPrompt, type SubagentAnswer, type SubagentToolApi } from '
 import { createTraceExtension } from './trace';
 import { registerApprovalBridge } from '../mcp/approval';
 import { priceUsage } from './usage';
-import { registerSandboxWorkspace, workspaceOf } from '../sandbox/workspaces';
+import { registerSandboxWorkspace, unregisterSandboxWorkspace, workspaceOf } from '../sandbox/workspaces';
 import { createRecallToolExtension, type RecallOutcome } from './recallTool';
 import { bodyOf } from '../router/triage';
 import { recallView } from '../router/inline';
-import { setWorkTaskServices, WorkTaskDefinition } from './workTaskDefinition';
+import {
+  notifyApprovalResolved,
+  notifyChildSettled,
+  setWorkTaskServices,
+  WorkTaskDefinition,
+} from './workTaskDefinition';
 import {
   EMPTY_TOOL_POLICY,
   filterExtensionTools,
@@ -189,6 +202,7 @@ interface EmployeeHarness {
   root: Conversation;
   /** Several runtimes can belong to one person once workers exist. */
   ownerId: string;
+  lastUsedAt: number;
 }
 
 
@@ -300,6 +314,22 @@ export class WorkService {
   private readonly listeners = new Set<(task: WorkTask) => void>();
   private readonly progressListeners = new Set<(event: WorkerProgressEvent) => void>();
   private readonly harnesses = new Map<string, EmployeeHarness>();
+  private readonly harnessesInFlight = new Map<string, Promise<EmployeeHarness>>();
+  private harnessSweepTimer: ReturnType<typeof setInterval> | null = null;
+  private workerCompactionCache: {
+    version: number;
+    value: ReturnType<typeof buildWorkerCompactionSettings>;
+  } | null = null;
+  private routerCapabilitiesCache: {
+    fingerprint: string;
+    expiresAt: number;
+    value: RouterWorkerCapability[];
+  } | null = null;
+  private static readonly ROUTER_CAPABILITIES_TTL_MS = 5_000;
+  private static readonly HARNESS_IDLE_TTL_MS = 10 * 60_000;
+  private static readonly HARNESS_SWEEP_INTERVAL_MS = 2 * 60_000;
+  private static readonly MAX_IDLE_HARNESSES = 6;
+  private static readonly MAX_TRACKED_THREAD_ENTRIES = 500;
   /** Employees whose stack changed while a task was running; evicted when it ends. */
   private readonly dirtyHarnesses = new Set<string>();
   /** Last status each task reported to its thread, so one outcome is not announced twice. */
@@ -367,7 +397,7 @@ export class WorkService {
   constructor(private readonly deps: WorkServiceDeps) {
     this.repository = new TaskRepository(deps.db);
     const registerTaskArtifact = (taskId: string, absolutePath: string, label: string) => {
-      const task = this.repository.getTask(taskId);
+      const task = this.repository.getTaskSummary(taskId);
       if (!task) return;
       const root = path.resolve(this.deps.paths.workspaceDir, task.workspaceRelPath);
       const resolved = path.resolve(absolutePath);
@@ -377,7 +407,7 @@ export class WorkService {
       this.repository.addArtifact(taskId, relPath, resolved);
     };
     const resolveTaskWorkspace = (taskId: string) => {
-      const task = this.repository.getTask(taskId);
+      const task = this.repository.getTaskSummary(taskId);
       return task ? path.resolve(this.deps.paths.workspaceDir, task.workspaceRelPath) : undefined;
     };
     deps.browser?.setTaskWorkspaceResolver(resolveTaskWorkspace);
@@ -537,7 +567,7 @@ export class WorkService {
         }
       },
       isApprovalPending: (taskId) => {
-        const task = this.repository.getTask(taskId);
+        const task = this.repository.getTaskSummary(taskId);
         return task?.threadId
           ? this.threads.listReportsOf(task.threadId, 50)
               .some((report) => report.taskId === taskId && report.kind === 'approval' && report.readAt === null)
@@ -564,8 +594,12 @@ export class WorkService {
         // A stack change made while this task was running is applied now: the next
         // task must open a harness with the new registry, not keep the old one.
         for (const runtimeKey of finishedWorkers) {
+          const cachedHarness = this.harnesses.get(runtimeKey);
+          if (cachedHarness) cachedHarness.lastUsedAt = Date.now();
           if (this.dirtyHarnesses.delete(runtimeKey)) void this.evictRuntime(runtimeKey);
         }
+        clearInvestigateState(taskId);
+        this.modelBrain?.releaseTask(taskId);
         const task = this.repository.getTask(taskId);
         if (task && ['delivered', 'accepted', 'rejected', 'cancelled', 'failed'].includes(task.status)) {
           this.setWorkerRuntimeStatus(task, 'idle');
@@ -597,7 +631,7 @@ export class WorkService {
         // A session that failed at the storage layer is closed for good; keeping it
         // cached would make every later run of this employee fail with "Harness is closed".
         if (outcome === 'faulted' && task) {
-          this.harnesses.delete(runtimeIdentityFor(task).runtimeKey);
+          void this.evictRuntime(runtimeIdentityFor(task).runtimeKey, { force: true });
         }
         const passed = outcome === 'completed' && result?.verdict === 'pass';
 
@@ -639,6 +673,8 @@ export class WorkService {
 
         // Last thing, so the status the thread hears about is the settled one.
         this.reportToThread(taskId);
+        this.taskResultBlocks.delete(taskId);
+        if (task?.parentTaskId) notifyChildSettled(task.parentTaskId);
         if (task?.reviewOfTaskId) this.reportToThread(task.reviewOfTaskId);
         this.deps.wakeRouter?.();
       },
@@ -693,7 +729,7 @@ export class WorkService {
       repository: this.repository,
       recordDurableStep: (taskId, text) => this.recordDurableStep(taskId, text),
       approvalReport: (taskId) => {
-        const task = this.repository.getTask(taskId);
+        const task = this.repository.getTaskSummary(taskId);
         if (!task?.threadId) return null;
         return this.threads.listReportsOf(task.threadId, 50).find(
           (report) => report.taskId === taskId && report.kind === 'approval' && report.readAt === null,
@@ -704,7 +740,7 @@ export class WorkService {
           const report = this.threads.getReport(reportId);
           return report?.kind === 'approval' && report.readAt === null;
         }
-        const task = this.repository.getTask(taskId);
+        const task = this.repository.getTaskSummary(taskId);
         return task?.threadId
           ? this.threads.listReportsOf(task.threadId, 50)
               .some((report) => report.taskId === taskId && report.kind === 'approval' && report.readAt === null)
@@ -795,6 +831,10 @@ export class WorkService {
         });
       },
     });
+    this.harnessSweepTimer = setInterval(() => {
+      void this.sweepIdleHarnesses();
+    }, WorkService.HARNESS_SWEEP_INTERVAL_MS);
+    this.harnessSweepTimer.unref?.();
   }
 
   listTasks = (limit?: number): WorkTask[] => this.repository.listTasks(limit);
@@ -1829,6 +1869,7 @@ export class WorkService {
 
     grantApprovalPermit(task.id);
     this.threads.markReportRead(report.id);
+    notifyApprovalResolved(task.id);
     this.deps.onApprovalResolved?.(report.id, allow ? 'allowed' : 'denied');
 
     const note = allow
@@ -2186,7 +2227,19 @@ export class WorkService {
   };
 
   dispose = async (): Promise<void> => {
+    if (this.harnessSweepTimer) {
+      clearInterval(this.harnessSweepTimer);
+      this.harnessSweepTimer = null;
+    }
     this.listeners.clear();
+    this.progressListeners.clear();
+    this.modelBrain?.clearConversations();
+    this.taskResultBlocks.clear();
+    this.reportedThreads.clear();
+    this.warnedThreads.clear();
+    this.handedBack.clear();
+    this.harnessesInFlight.clear();
+    this.routerCapabilitiesCache = null;
     for (const [reportId, takeover] of [...this.pendingTakeovers.entries()]) {
       clearTimeout(takeover.timer);
       takeover.cleanupAbort?.();
@@ -2223,11 +2276,14 @@ export class WorkService {
    * subordinates) cannot appear here. `skills` rides along as metadata: it is an
    * archive tag and is never injected into the prompt.
    */
-  capabilities = async (workersOverride?: readonly Worker[]): Promise<CapabilityCatalog> => {
+  capabilities = async (
+    workersOverride?: readonly Worker[],
+    options?: { connectMcp?: boolean },
+  ): Promise<CapabilityCatalog> => {
     const agents: AgentCapability[] = [];
     const targetWorkers = workersOverride ?? this.threads.listAllWorkers();
     for (const worker of targetWorkers) {
-      const snapshot = (await this.buildRegistry(subjectOfWorker(worker))).snapshot();
+      const snapshot = (await this.buildRegistry(subjectOfWorker(worker), options)).snapshot();
       const model = resolveWorkerModelRef({ worker, modelConfig: this.deps.modelConfig });
       agents.push({
         workerId: worker.id,
@@ -2259,15 +2315,37 @@ export class WorkService {
   /**
    * Small, read-only capability metadata for Router decisions. The complete
    * Worker registry remains private and is never installed in Router.
+   *
+   * Never cold-spawns stdio MCP servers during Router turns: inspects config and
+   * already-connected shared MCP handles, and caches the directory for 5s keyed
+   * by worker/model/MCP/capability fingerprint.
    */
   routerCapabilities = async (): Promise<RouterWorkerCapability[]> => {
     const templates = this.threads.listTemplateWorkers();
     const targetWorkers = templates.length > 0 ? templates : this.threads.listAllWorkers();
-    const workerById = new Map(targetWorkers.map((worker) => [worker.id, worker]));
-    const catalog = await this.capabilities(targetWorkers);
     const configuredMcp = [...(this.deps.mcp?.() ?? [])].filter(
       (config) => isMcpServerEnabled(config) && exposureOf(config) !== 'hidden',
     );
+    const now = Date.now();
+    const fingerprint = [
+      targetWorkers.map((w) => `${w.id}:${w.name}:${w.status}:${w.template}:${w.policyJson ?? ''}`).join(','),
+      configuredMcp.map((c) => `${c.name}:${peekSharedMcpConnection(c)?.tools.length ?? -1}`).join(','),
+      this.deps.modelConfig?.configVersion ?? 0,
+      this.deps.browser?.settings().enabled ? 1 : 0,
+      this.deps.desktop?.settings().enabled ? 1 : 0,
+      this.deps.skillPacks?.enabledSummaries().map((p) => p.id).join(',') ?? '',
+      this.deps.piSkills?.enabled().map((s) => s.name).join(',') ?? '',
+    ].join('|');
+    if (
+      this.routerCapabilitiesCache &&
+      this.routerCapabilitiesCache.fingerprint === fingerprint &&
+      this.routerCapabilitiesCache.expiresAt > now
+    ) {
+      return this.routerCapabilitiesCache.value;
+    }
+
+    const workerById = new Map(targetWorkers.map((worker) => [worker.id, worker]));
+    const catalog = await this.capabilities(targetWorkers, { connectMcp: false });
     const packSkills =
       this.deps.skillPacks?.enabledSummaries().map((pack) => ({
         name: pack.title,
@@ -2281,7 +2359,7 @@ export class WorkService {
           name: skill.name,
           summary: skill.description,
         })) ?? [];
-    return catalog.agents
+    const computed = catalog.agents
       .filter((agent) => agent.status !== 'retired')
       .map((agent) => {
         const hasDesktop = agent.tools.some((tool) => tool.name.startsWith('desktop_'));
@@ -2307,18 +2385,20 @@ export class WorkService {
               const view = toMcpServerView(config, this.deps.paths.userData);
               const preset = findMcpConnectorById(view.connectorId);
               const live = liveStatuses.find((status) => status.name === config.name);
-              const toolPrefix = mcpToolName(config.name, '');
-              const visibleToolCount = agent.tools.filter((tool) =>
-                tool.name.startsWith(toolPrefix),
-              ).length;
+              const connected = peekSharedMcpConnection(config);
+              const visibleToolCount = connected
+                ? connected.tools.filter((tool) =>
+                    isToolEnabled(workerPolicy, mcpToolName(config.name, tool.name)),
+                  ).length
+                : 0;
               // If the server connected with tools, but worker policy denied all of them, omit it for this worker.
-              if (live && !live.error && live.tools > 0 && visibleToolCount === 0) {
+              if (connected && connected.tools.length > 0 && visibleToolCount === 0) {
                 return [];
               }
 
               let status: RouterMcpServerCapability['status'] = 'ready';
               let error: string | undefined;
-              if (live && !live.error) {
+              if (connected || (live && !live.error)) {
                 status = 'ready';
               } else if (view.authStatus === 'needs-reauth' || view.authStatus === 'signed-out') {
                 status = 'needs-auth';
@@ -2331,8 +2411,11 @@ export class WorkService {
 
               const summary =
                 config.description?.trim() || preset?.agentDescription || preset?.summaryZh;
-              const toolCount =
-                live && !live.error ? (visibleToolCount > 0 ? visibleToolCount : live.tools) : undefined;
+              const toolCount = connected
+                ? visibleToolCount
+                : live && !live.error
+                  ? live.tools
+                  : undefined;
               return [
                 {
                   name: config.name,
@@ -2355,6 +2438,12 @@ export class WorkService {
           ...(mcpServers.length > 0 ? { mcpServers } : {}),
         };
       });
+    this.routerCapabilitiesCache = {
+      fingerprint,
+      expiresAt: now + WorkService.ROUTER_CAPABILITIES_TTL_MS,
+      value: computed,
+    };
+    return computed;
   };
 
   // ── internals ──────────────────────────────────────────────────────────
@@ -2379,6 +2468,9 @@ export class WorkService {
       userDataDir: this.deps.paths.userData,
       scopeKey: workerId,
       connectServer: (config) => sharedMcpConnection(config),
+      // Connections are process-wide shared via `sharedMcpConnection`; evicting one worker
+      // must only unsubscribe its mount listeners, never tear down shared MCP servers.
+      shouldCloseConnection: () => false,
       onResultBlock: (block) => {
         const taskId = currentTaskIdFor(workerId, fallbackOwnerId);
         if (!taskId) return;
@@ -2421,6 +2513,13 @@ export class WorkService {
   }
 
   private async toolSlots(subject: RegistrySubject): Promise<ToolSlot[]> {
+    return (await this.buildToolSlots(subject, { connectMcp: true })).slots;
+  }
+
+  private async buildToolSlots(
+    subject: RegistrySubject,
+    options: { connectMcp?: boolean } = {},
+  ): Promise<{ slots: ToolSlot[]; mcpMount: McpMount | null }> {
     const personId = subject.ownerId ?? subject.id;
     const workerKey = subject.id;
     const currentTask = () => currentTaskIdFor(workerKey, personId);
@@ -2598,6 +2697,7 @@ export class WorkService {
             available: true,
             extension: createInvestigateToolExtension({
               taskId: currentTask,
+              scopeKey: workerKey,
               run: (input, api, context) => this.runSubagent(input, api, context),
               log: (taskId, text) => {
                 this.repository.addStep(taskId, text);
@@ -2724,7 +2824,7 @@ export class WorkService {
 
     // 外部能力（MCP）：和别的扩展**一样是一个槽**，所以它能被按执行体关掉，
     // 也能用 `mcp__github__*` 这样一条规则关掉一个服务器的全部工具。
-    const mcp = await this.mcpMountFor(subject.id, subject.ownerId);
+    const mcp = options.connectMcp === false ? null : await this.mcpMountFor(subject.id, subject.ownerId);
     slots.push(
       mcp?.extension
         ? { name: 'opc.mcp', essential: false, available: true, extension: mcp.extension }
@@ -2744,13 +2844,13 @@ export class WorkService {
               taskId: currentTask,
               threadId: () => {
                 const taskId = currentTask();
-                return taskId ? this.repository.getTask(taskId)?.threadId : undefined;
+                return taskId ? this.repository.getTaskSummary(taskId)?.threadId : undefined;
               },
               workerId: subject.id,
               userId: personId,
               workspace: () => {
                 const taskId = currentTask();
-                const task = taskId ? this.repository.getTask(taskId) : undefined;
+                const task = taskId ? this.repository.getTaskSummary(taskId) : undefined;
                 return task ? path.resolve(this.deps.paths.workspaceDir, task.workspaceRelPath) : undefined;
               },
               imageProcessor: this.imageProcessor,
@@ -2797,7 +2897,7 @@ export class WorkService {
         : { name: 'opc.desktop', essential: false, available: false, reason: 'desktop-not-installed-or-disabled' },
     );
 
-    return slots;
+    return { slots, mcpMount: mcp };
   }
 
   /**
@@ -2808,8 +2908,11 @@ export class WorkService {
    * Conditions and the employee's deny-list live here on purpose, so no page can
    * describe a tool the model does not get.
    */
-  private async buildRegistry(subject: RegistrySubject): Promise<Registry> {
-    const slots = await this.toolSlots(subject);
+  private async buildRegistry(
+    subject: RegistrySubject,
+    options?: { connectMcp?: boolean },
+  ): Promise<Registry> {
+    const { slots, mcpMount } = await this.buildToolSlots(subject, options);
     const policy = subject.policy ?? EMPTY_TOOL_POLICY;
 
     // The registry carries our durable task definition: without it a resumed
@@ -2829,14 +2932,13 @@ export class WorkService {
     registry.install(createWorkerContextHygieneExtension());
 
     /*
-     * 外部能力（MCP）走槽位装（见 `toolSlots`），所以策略对它一样生效。
+     * 外部能力（MCP）走槽位装（见 `buildToolSlots`），所以策略对它一样生效。
      *
      * 这里只做一件额外的事：把"服务器换了工具"的热更新指向**这一个**注册表——
-     * 注册表会重建（换栈、改配置），而挂载是复用的。
+     * 注册表会重建（换栈、改配置），而挂载是复用的（不再二次调用 `mcpMountFor`）。
      */
-    const mcp = await this.mcpMountFor(subject.id, subject.ownerId);
-    if (mcp) {
-      mcp.refreshTarget = (extension) => registry.install(filterExtensionTools(extension, policy));
+    if (mcpMount) {
+      mcpMount.refreshTarget = (extension) => registry.install(filterExtensionTools(extension, policy));
     }
 
     const hasManagedPacks = (this.deps.skillPacks?.enabledSummaries().length ?? 0) > 0;
@@ -2994,8 +3096,34 @@ export class WorkService {
     return this.stack(workerId);
   };
 
+  /** Public hook so Router (`close_line`) can release retired worker SQLite/MCP handles promptly. */
+  evictWorkerRuntime = (workerId: string): Promise<void> => this.evictRuntime(workerId);
+
+  /** Evicts idle worker harnesses beyond TTL or the idle LRU cap to reclaim SQLite page cache & RAM. */
+  private async sweepIdleHarnesses(): Promise<void> {
+    const now = Date.now();
+    const idleEntries: Array<[string, EmployeeHarness]> = [];
+    for (const [key, entry] of this.harnesses) {
+      if (runningTaskByWorker.has(key) || this.queue.activeTask(key)) continue;
+      if (now - entry.lastUsedAt >= WorkService.HARNESS_IDLE_TTL_MS) {
+        await this.evictRuntime(key);
+      } else {
+        idleEntries.push([key, entry]);
+      }
+    }
+    if (idleEntries.length > WorkService.MAX_IDLE_HARNESSES) {
+      idleEntries.sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt);
+      const excess = idleEntries.length - WorkService.MAX_IDLE_HARNESSES;
+      for (let i = 0; i < excess; i += 1) {
+        const pair = idleEntries[i];
+        if (pair) await this.evictRuntime(pair[0]);
+      }
+    }
+  }
+
   /** 关掉一个执行体的运行时。若它此刻正在跑任务，先记为 dirty，等当前任务收敛后立刻重建，避免半路关闭导致 Harness is closed。 */
   private async evictRuntime(workerId: string, options?: { force?: boolean }): Promise<void> {
+    this.routerCapabilitiesCache = null;
     if (!options?.force && (runningTaskByWorker.has(workerId) || this.queue.activeTask(workerId))) {
       this.dirtyHarnesses.add(workerId);
       return;
@@ -3033,6 +3161,7 @@ export class WorkService {
    * time, so without this the change would only apply after a restart.
    */
   invalidateAllHarnesses = async (): Promise<void> => {
+    this.routerCapabilitiesCache = null;
     // A mount can be created by the capability/stack pages before any harness
     // exists.  Include mount-only keys and close every mount so a newly saved
     // server cannot reuse a stale directory or listener until restart.
@@ -3069,7 +3198,7 @@ export class WorkService {
     at: number = Date.now(),
   ): void {
     if (this.progressListeners.size === 0) return;
-    const task = this.repository.getTask(taskId);
+    const task = this.repository.getTaskSummary(taskId);
     if (!task?.threadId) return;
     this.emitProgress({
       threadId: task.threadId,
@@ -3248,10 +3377,14 @@ export class WorkService {
         ownership: { kind: 'task', taskId: api.taskId },
       });
       // 子会话**继承父的 agent**（同一套工具、同一个模型），这里只改三样：
-      // 模型（执行体可能pinned 了自己的）、思考档位、和它的世界（临时目录）。
+      // 模型（执行体可能pinned 了自己的）、思考档位（同 Worker 受 `capWorkerThinkingLevel` 封顶）、和它的世界（临时目录）。
+      const subagentThinking = capWorkerThinkingLevel(
+        this.deps.modelConfig!.getThinking() ?? 'medium',
+        { uncap: process.env.OPC_WORKER_THINKING_UNCAP === '1' },
+      );
       await configure(tx, created.id, {
         model: { provider: model.providerId, modelId: model.modelId },
-        thinkingLevel: (this.deps.modelConfig!.getThinking() ?? 'medium') as never,
+        thinkingLevel: subagentThinking as never,
         cwd: scratchDir,
       });
       return created.id;
@@ -3260,50 +3393,57 @@ export class WorkService {
     // 沙箱只放行一个可写根。父任务的工作目录不在里面，所以"写不进去"是执行出来的，
     // 不是叮嘱出来的（读仍然放行）。
     registerSandboxWorkspace(childId, scratchDir, identity.runtimeKey);
-    // UI 顺着这条 details 找得到子会话：不写它，界面上就只有一个"查了一下"的黑盒。
-    await api.details({ conversationId: String(childId) }, ctx);
+    const unregisterSubagent = registerSubagentConversation(childId, identity.runtimeKey);
+    try {
+      // UI 顺着这条 details 找得到子会话：不写它，界面上就只有一个"查了一下"的黑盒。
+      await api.details({ conversationId: String(childId) }, ctx);
 
-    const handle = await api.conversation(childId, ctx);
-    if (!handle) throw new Error('拿不到子会话的句柄');
+      const handle = await api.conversation(childId, ctx);
+      if (!handle) throw new Error('拿不到子会话的句柄');
 
-    const submission = await handle.submit(
-      {
-        type: 'input',
-        content: buildSubagentPrompt({
-          ...request,
-          deliverableSpec: task.deliverableSpec,
-          workspaceDir,
-          scratchDir,
-          constraints: this.constraintsFor(task),
-        }),
-        // 重启之后同一个 requestId 找得到同一次提交，不会问第二遍。
-        requestId: `subagent:${api.taskId}`,
-      },
-      ctx,
-    );
-    const settled = await submission.wait(ctx);
+      const submission = await handle.submit(
+        {
+          type: 'input',
+          content: buildSubagentPrompt({
+            ...request,
+            deliverableSpec: task.deliverableSpec,
+            workspaceDir,
+            scratchDir,
+            constraints: this.constraintsFor(task),
+          }),
+          // 重启之后同一个 requestId 找得到同一次提交，不会问第二遍。
+          requestId: `subagent:${api.taskId}`,
+        },
+        ctx,
+      );
+      const settled = await submission.wait(ctx);
 
-    const after = await harness.usage(ctx);
-    const price = this.pricingFor(model);
-    const { tokens, costUsd } = priceUsage(before, after, price);
-    if (tokens > 0) this.repository.addTokens(task.id, tokens);
-    if (costUsd > 0) this.repository.addCost(task.id, costUsd);
+      // Compute subagent usage slice for display only; because childId shares the parent
+      // worker's `harness`, `HarnessBrain.execute()` already bills the full `harness.usage()`
+      // delta to the task ledger (avoiding double-counting tokens & cost).
+      const after = await harness.usage(ctx);
+      const price = this.pricingFor(model);
+      const { tokens, costUsd } = priceUsage(before, after, price);
 
-    if (settled.type !== 'input' || settled.status !== 'done') {
-      throw new Error(`子代理未完成（${settled.type === 'input' ? settled.status : settled.type}）`);
+      if (settled.type !== 'input' || settled.status !== 'done') {
+        throw new Error(`子代理未完成（${settled.type === 'input' ? settled.status : settled.type}）`);
+      }
+
+      // 答案是它这一轮的**结果条目**，不是"最后一条消息"：`settled.answer` 是具体
+      // 那一条的 id，所以这里没有猜。以前约定 `answer.md`，那是在用一个文件协议补
+      // 一件平台本来就给了的事。
+      const answerEntry = await api.commit((tx) => tx.entry(AssistantEntry, settled.answer), ctx);
+
+      return {
+        answer: textOfEntry(answerEntry),
+        written: listWorkspaceFiles(scratchDir).map((file) => file.relPath),
+        tokens,
+        costUsd,
+      };
+    } finally {
+      unregisterSubagent();
+      unregisterSandboxWorkspace(childId, identity.runtimeKey);
     }
-
-    // 答案是它这一轮的**结果条目**，不是"最后一条消息"：`settled.answer` 是具体
-    // 那一条的 id，所以这里没有猜。以前约定 `answer.md`，那是在用一个文件协议补
-    // 一件平台本来就给了的事。
-    const answerEntry = await api.commit((tx) => tx.entry(AssistantEntry, settled.answer), ctx);
-
-    return {
-      answer: textOfEntry(answerEntry),
-      written: listWorkspaceFiles(scratchDir).map((file) => file.relPath),
-      tokens,
-      costUsd,
-    };
   }
 
   /**
@@ -3444,6 +3584,11 @@ export class WorkService {
     if (!outcome) return;
     if (this.reportedThreads.get(task.id) === task.status) return;
     this.reportedThreads.set(task.id, task.status);
+    while (this.reportedThreads.size > WorkService.MAX_TRACKED_THREAD_ENTRIES) {
+      const oldestKey = this.reportedThreads.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.reportedThreads.delete(oldestKey);
+    }
 
     const threadId = task.threadId;
     if (!threadId) return;
@@ -3582,57 +3727,90 @@ export class WorkService {
    * the tool registry and model. They are the same value until a task carries a
    * worker id, which is why old data keeps its existing `agents/<employee>.sqlite`.
    */
+  private getCachedWorkerCompaction(): ReturnType<typeof buildWorkerCompactionSettings> | undefined {
+    const modelConfig = this.deps.modelConfig;
+    if (!modelConfig) return undefined;
+    const version = modelConfig.configVersion;
+    if (this.workerCompactionCache && this.workerCompactionCache.version === version) {
+      return this.workerCompactionCache.value;
+    }
+    const value = buildWorkerCompactionSettings(
+      modelConfig.getCompaction(),
+      modelConfig.listProviders(),
+    );
+    this.workerCompactionCache = { version, value };
+    return value;
+  }
+
   private async harnessFor(identity: RuntimeIdentity): Promise<EmployeeHarness> {
     if (this.deps.modelConfig) {
       await this.deps.modelConfig.ensureLiveModels();
     }
     const cacheKey = identity.runtimeKey;
     const cached = this.harnesses.get(cacheKey);
-    if (cached) return cached;
+    if (cached) {
+      cached.lastUsedAt = Date.now();
+      return cached;
+    }
+    const pending = this.harnessesInFlight.get(cacheKey);
+    if (pending) return pending;
 
-    const { Harness } = await import('@earendil-works/pi-durable');
-    const { openNodeSqliteStorage } = await import('@earendil-works/pi-durable/storage/sqlite/node');
+    const opening = (async (): Promise<EmployeeHarness> => {
+      const { Harness } = await import('@earendil-works/pi-durable');
+      const { openNodeSqliteStorage } = await import('@earendil-works/pi-durable/storage/sqlite/node');
 
-    const context = await getBackgroundContext();
-    const storagePath = path.join(this.deps.paths.agentsDir, `${cacheKey}.sqlite`);
+      const context = await getBackgroundContext();
+      const storagePath = path.join(this.deps.paths.agentsDir, `${cacheKey}.sqlite`);
 
-    const subject = this.subjectFor(identity);
-    const registry = await this.buildRegistry(subject);
+      const subject = this.subjectFor(identity);
+      const registry = await this.buildRegistry(subject);
 
-    const models = this.deps.modelConfig
-      ? () => this.deps.modelConfig!.getLiveModelsSync()
-      : (await import('@earendil-works/pi-ai/models')).createModels();
+      const models = this.deps.modelConfig
+        ? () => this.deps.modelConfig!.getLiveModelsSync()
+        : (await import('@earendil-works/pi-ai/models')).createModels();
 
-    const harness = await Harness.open(
-      await openNodeSqliteStorage(storagePath),
-      {
-        models,
-        registry,
-        // Compaction thresholds come from Settings → 工作区与压缩, augmented with per-model
-        // safety margin overrides for >128K windows so large models reserve safe headroom.
-        settings: () =>
-          this.deps.modelConfig
-            ? {
-                compaction: buildWorkerCompactionSettings(
-                  this.deps.modelConfig.getCompaction(),
-                  this.deps.modelConfig.listProviders(),
-                ),
-              }
-            : undefined,
-        // Every tool call runs with the conversation's cwd as the workspace root
-        // and the company base environment on its PATH.
-        env: ({ cwd }) =>
-          new OpcExecutionEnv({
-            cwd: cwd ?? this.deps.paths.workspaceDir,
-            shellEnv: this.runtime.envFor(),
-          }),
-      },
-      context,
-    );
-    const root = await harness.root(context);
-    const entry = { harness, root, ownerId: identity.ownerId };
-    this.harnesses.set(cacheKey, entry);
-    return entry;
+      const harness = await Harness.open(
+        await openNodeSqliteStorage(storagePath),
+        {
+          models,
+          registry,
+          // Compaction thresholds come from Settings → 工作区与压缩, augmented with per-model
+          // safety margin overrides for >128K windows so large models reserve safe headroom.
+          settings: () => {
+            const compaction = this.getCachedWorkerCompaction();
+            return compaction ? { compaction } : undefined;
+          },
+          // Every tool call runs with the conversation's cwd as the workspace root
+          // and the company base environment on its PATH.
+          env: ({ cwd }) =>
+            new OpcExecutionEnv({
+              cwd: cwd ?? this.deps.paths.workspaceDir,
+              shellEnv: this.runtime.envFor(),
+            }),
+        },
+        context,
+      );
+      const root = await harness.root(context);
+      const entry: EmployeeHarness = {
+        harness,
+        root,
+        ownerId: identity.ownerId,
+        lastUsedAt: Date.now(),
+      };
+      this.harnesses.set(cacheKey, entry);
+      if (this.harnesses.size > WorkService.MAX_IDLE_HARNESSES + 2) {
+        void this.sweepIdleHarnesses();
+      }
+      return entry;
+    })();
+    this.harnessesInFlight.set(cacheKey, opening);
+    try {
+      return await opening;
+    } finally {
+      if (this.harnessesInFlight.get(cacheKey) === opening) {
+        this.harnessesInFlight.delete(cacheKey);
+      }
+    }
   }
 }
 

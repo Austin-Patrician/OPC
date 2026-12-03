@@ -33,6 +33,8 @@ import { createNetworkClient, type NetworkClient, type NetworkFetch } from './ne
 
 /** The config currently in force; `null` only before the first successful apply. */
 let active: ResolvedProxy | null = null;
+/** Tracks an in-flight `applyProxy()` so outbound fetches wait without blocking window paint. */
+let pendingApply: Promise<void> | null = null;
 /** Set while the settings page probes an unsaved draft, so auth uses those credentials. */
 let authOverride: { username: string; password: string } | null = null;
 let installed = false;
@@ -57,7 +59,10 @@ const SYSTEM_PROXY_PROBE_URL = 'https://example.com/';
  */
 let nodeFetch: NetworkFetch = (input, init) => globalThis.fetch(input, init);
 
-export const networkFetch: NetworkFetch = (input, init) => {
+export const networkFetch: NetworkFetch = async (input, init) => {
+  if (pendingApply) {
+    await pendingApply.catch(() => undefined);
+  }
   if (!active || active.mode === 'direct') return nodeFetch(input, init);
   return net.fetch(input as never, init as never) as unknown as Promise<Response>;
 };
@@ -109,7 +114,15 @@ export function connectProxyRuntime(): void {
  * `active` and the environment move only after Chromium accepted the config, so
  * a failed apply cannot leave fetch/env pointing at a route Chromium never took.
  */
-export async function applyProxy(config: ResolvedProxy): Promise<void> {
+export function applyProxy(config: ResolvedProxy): Promise<void> {
+  const run = applyProxyInner(config);
+  pendingApply = run.finally(() => {
+    if (pendingApply === run) pendingApply = null;
+  });
+  return run;
+}
+
+async function applyProxyInner(config: ResolvedProxy): Promise<void> {
   const ses = session.defaultSession;
   // Apply first: `resolveProxy` answers from the session's *current* settings, so
   // resolving before switching would report the previously configured proxy when

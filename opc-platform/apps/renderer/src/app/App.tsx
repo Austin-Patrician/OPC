@@ -1,20 +1,31 @@
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { installScrollReveal } from '@/shared/lib/scrollReveal';
+import { useOnboardingOpen } from '@/features/onboarding/model/onboardingStore';
 import { AppShell } from './AppShell';
 import { ThemeSync } from './ThemeSync';
-import { OnboardingGuide } from '@/features/onboarding/ui/OnboardingGuide';
 import { ChatPage } from '@/pages/chat/ChatPage';
 import { NotFoundPage } from '@/pages/not-found/NotFoundPage';
-import { SettingsPage } from '@/pages/settings/SettingsPage';
-import { SchedulesPage } from '@/pages/schedules/SchedulesPage';
+
+const LazySettingsPage = lazy(() =>
+  import('@/pages/settings/SettingsPage').then((mod) => ({ default: mod.SettingsPage })),
+);
+const LazySchedulesPage = lazy(() =>
+  import('@/pages/schedules/SchedulesPage').then((mod) => ({ default: mod.SchedulesPage })),
+);
+const LazyOnboardingGuide = lazy(() =>
+  import('@/features/onboarding/ui/OnboardingGuide').then((mod) => ({
+    default: mod.OnboardingGuide,
+  })),
+);
 
 /**
  * Hash routing keeps deep links working from `file://` inside the packaged app
  * (and from the dev server) without any server-side rewrites.
  */
 export function App() {
+  const onboardingOpen = useOnboardingOpen();
   useEffect(() => installScrollReveal(), []);
 
   // Electron-only by design: without the preload bridge there is no data layer.
@@ -34,13 +45,31 @@ export function App() {
           <Route path="tasks" element={<Navigate to="/chat" replace />} />
           {/* 技能与工具已并入设置：旧深链接重定向到对应的设置子页。 */}
           <Route path="skills" element={<Navigate to="/settings?page=capabilitiesSkills" replace />} />
-          <Route path="schedules" element={<SchedulesPage />} />
-          <Route path="settings" element={<SettingsPage />} />
+          <Route
+            path="schedules"
+            element={
+              <Suspense fallback={null}>
+                <LazySchedulesPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="settings"
+            element={
+              <Suspense fallback={null}>
+                <LazySettingsPage />
+              </Suspense>
+            }
+          />
           <Route path="*" element={<NotFoundPage />} />
         </Route>
       </Routes>
-      {/* First-run guide: overlays the shell until the install has completed it. */}
-      <OnboardingGuide />
+      {/* First-run guide: load chunk only while onboarding is open. */}
+      {onboardingOpen ? (
+        <Suspense fallback={null}>
+          <LazyOnboardingGuide />
+        </Suspense>
+      ) : null}
     </HashRouter>
   );
 }

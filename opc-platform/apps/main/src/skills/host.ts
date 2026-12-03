@@ -36,8 +36,8 @@ export interface PiSkillHostOptions {
   scan?: typeof scanSkills;
 }
 
-/** A scan reads ~16 small files; cheap, but not free on every registry build. */
-const SCAN_TTL_MS = 2_000;
+/** A scan reads ~16 small files; 30s TTL avoids redundant disk scans across LLM rounds (mutations explicitly invalidate). */
+const SCAN_TTL_MS = 30_000;
 
 /** Prompt budget per skill: enough to recognize the skill, not enough to bloat. */
 const DESCRIPTION_LIMIT = 300;

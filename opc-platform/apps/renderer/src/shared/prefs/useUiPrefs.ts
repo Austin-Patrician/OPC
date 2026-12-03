@@ -16,7 +16,7 @@ const DEFAULT_BUDDY_COMPANION: BuddyCompanionPref = {
   size: 'md',
   dock: 'floating',
   bubbles: true,
-  desktopFloat: true,
+  desktopFloat: false,
   alwaysOnTop: true,
   position: null,
   screenPosition: null,

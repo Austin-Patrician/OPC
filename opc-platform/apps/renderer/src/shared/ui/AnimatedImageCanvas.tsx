@@ -222,6 +222,7 @@ export function AnimatedImageCanvas({
       }
     })();
 
+    const canvas = canvasRef.current;
     return () => {
       canceled = true;
       resumeLoopRef.current = null;
@@ -233,6 +234,10 @@ export function AnimatedImageCanvas({
         // Ignore close errors after abort.
       }
       decoder = null;
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
     };
   }, [mimeType, src]);
 

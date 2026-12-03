@@ -233,12 +233,83 @@ export async function connectMcp(
   }
 }
 
+interface SharedMcpEntry {
+  promise: Promise<McpConnection>;
+  resolved?: McpConnection;
+  isStdio: boolean;
+  lastUsedAt: number;
+  inFlight: number;
+}
+
+interface FailedConnectRecord {
+  error: Error;
+  expiresAt: number;
+}
+
 /**
  * 服务器配置 → 连接。同一份配置在一个进程里只连一次。
  *
  * 键取名字 + 模板配置本身：改了命令、URL 或认证配置就是另一个服务器。
  */
-const shared = new Map<string, Promise<McpConnection>>();
+const shared = new Map<string, SharedMcpEntry>();
+const failedBackoff = new Map<string, FailedConnectRecord>();
+
+const STDIO_IDLE_TTL_MS = 12 * 60_000;
+const STDIO_SWEEP_INTERVAL_MS = 2 * 60_000;
+const FAILED_CONNECT_BACKOFF_MS = 45_000;
+
+let idleSweepTimer: ReturnType<typeof setInterval> | null = null;
+
+function ensureIdleSweepTimer(): void {
+  if (idleSweepTimer) return;
+  idleSweepTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [key, entry] of [...shared.entries()]) {
+      if (!entry.isStdio || entry.inFlight > 0) continue;
+      if (now - entry.lastUsedAt < STDIO_IDLE_TTL_MS) continue;
+      shared.delete(key);
+      void entry.promise
+        .then((connection) => connection.close())
+        .catch(() => undefined);
+    }
+    if (shared.size === 0 && idleSweepTimer) {
+      clearInterval(idleSweepTimer);
+      idleSweepTimer = null;
+    }
+  }, STDIO_SWEEP_INTERVAL_MS);
+  idleSweepTimer.unref?.();
+}
+
+function wrapTrackedConnection(
+  connection: McpConnection,
+  entry: SharedMcpEntry,
+): McpConnection {
+  const track = async <T>(fn: () => Promise<T>): Promise<T> => {
+    entry.inFlight += 1;
+    entry.lastUsedAt = Date.now();
+    try {
+      return await fn();
+    } finally {
+      entry.inFlight = Math.max(0, entry.inFlight - 1);
+      entry.lastUsedAt = Date.now();
+    }
+  };
+  return {
+    config: connection.config,
+    serverInfo: connection.serverInfo,
+    get tools() {
+      return connection.tools;
+    },
+    resources: connection.resources,
+    refreshTools: () => track(() => connection.refreshTools()),
+    onToolsChanged: connection.onToolsChanged,
+    onClose: connection.onClose,
+    callTool: (name, args) => track(() => connection.callTool(name, args)),
+    readResource: (uri) => track(() => connection.readResource(uri)),
+    listResourceTemplates: () => track(() => connection.listResourceTemplates()),
+    close: () => connection.close(),
+  };
+}
 
 const keyOf = (config: McpServerConfig): string =>
   `${config.name}:${
@@ -247,41 +318,93 @@ const keyOf = (config: McpServerConfig): string =>
       : `${config.url}|${config.authMode ?? ''}|${config.oauth?.clientId ?? ''}|${Object.keys(config.headers ?? {}).sort().join(',')}`
   }`;
 
+/** Returns an already-established shared connection without triggering cold connect or spawning stdio. */
+export function peekSharedMcpConnection(config: McpServerConfig): McpConnection | undefined {
+  return shared.get(keyOf(config))?.resolved;
+}
+
+export function clearMcpFailureBackoff(serverName?: string): void {
+  if (!serverName) {
+    failedBackoff.clear();
+    return;
+  }
+  const prefix = `${serverName}:`;
+  for (const key of failedBackoff.keys()) {
+    if (key.startsWith(prefix)) failedBackoff.delete(key);
+  }
+}
+
 export function sharedMcpConnection(config: McpServerConfig): Promise<McpConnection> {
   const key = keyOf(config);
   const existing = shared.get(key);
-  if (existing) return existing;
+  if (existing) {
+    existing.lastUsedAt = Date.now();
+    return existing.promise;
+  }
 
-  const opened = connectMcp(config);
-  shared.set(key, opened);
-  opened.then(
-    (connection) => {
-      connection.onClose?.(() => {
-        if (shared.get(key) === opened) shared.delete(key);
-      });
-    },
-    () => {
-      if (shared.get(key) === opened) shared.delete(key);
-    },
-  );
+  const failed = failedBackoff.get(key);
+  if (failed && failed.expiresAt > Date.now()) {
+    return Promise.reject(failed.error);
+  }
+  if (failed) failedBackoff.delete(key);
+
+  const entry: SharedMcpEntry = {
+    promise: undefined as unknown as Promise<McpConnection>,
+    isStdio: isStdioServer(config),
+    lastUsedAt: Date.now(),
+    inFlight: 0,
+  };
+  const opened = connectMcp(config).then((connection) => {
+    failedBackoff.delete(key);
+    entry.lastUsedAt = Date.now();
+    const tracked = wrapTrackedConnection(connection, entry);
+    entry.resolved = tracked;
+    connection.onClose?.(() => {
+      if (shared.get(key) === entry) shared.delete(key);
+    });
+    return tracked;
+  });
+  entry.promise = opened;
+  shared.set(key, entry);
+  if (entry.isStdio) ensureIdleSweepTimer();
+
+  opened.catch((error: unknown) => {
+    if (shared.get(key) === entry) shared.delete(key);
+    failedBackoff.set(key, {
+      error: error instanceof Error ? error : new Error(String(error)),
+      expiresAt: Date.now() + FAILED_CONNECT_BACKOFF_MS,
+    });
+  });
   return opened;
 }
 
 /** 关掉所有共享连接（退出时调；测试里也用）。 */
 export async function closeAllMcpConnections(): Promise<void> {
-  const opening = [...shared.values()];
-  shared.clear();
-  for (const pending of opening) {
-    try {
-      const connection = await pending;
-      await connection.close();
-    } catch {
-      // 本来就没连上：没有要关的。
-    }
+  if (idleSweepTimer) {
+    clearInterval(idleSweepTimer);
+    idleSweepTimer = null;
   }
+  const opening = [...shared.values()].map((entry) => entry.promise);
+  shared.clear();
+  failedBackoff.clear();
+  await Promise.allSettled(
+    opening.map(async (pending) => {
+      try {
+        const connection = await pending;
+        await connection.close();
+      } catch {
+        // 本来就没连上：没有要关的。
+      }
+    }),
+  );
 }
 
 /** 只为用例：清空共享连接缓存。 */
 export function resetMcpConnectionsForTests(): void {
+  if (idleSweepTimer) {
+    clearInterval(idleSweepTimer);
+    idleSweepTimer = null;
+  }
   shared.clear();
+  failedBackoff.clear();
 }

@@ -9,6 +9,7 @@ import type { ChatMessagePage, ChatSearchInput, ChatSearchPage, ChatSnapshot, Se
  */
 export interface ChatTransport {
   getSnapshot(): ChatSnapshot;
+  isHydrated?(): boolean;
   subscribe(listener: () => void): () => void;
   loadOlderMessages(conversationId: string, beforeMessageId: string): Promise<ChatMessagePage>;
   searchMessages(input: ChatSearchInput): Promise<ChatSearchPage>;

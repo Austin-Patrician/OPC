@@ -96,6 +96,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
     signal?: AbortSignal,
   ): Promise<boolean> => (await deps.authorize?.(tool, title, metadata, signal)) ?? true;
 
+  const MAX_AUTO_TAKEOVER_TASKS = 16;
   const autoTakeoverState = new Map<
     string,
     {
@@ -106,9 +107,17 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
   >();
   const getAutoState = (taskKey: string) => {
     let state = autoTakeoverState.get(taskKey);
-    if (!state) {
-      state = { declinedOrigins: new Set<string>(), autoTriggerCountByOrigin: new Map<string, number>() };
+    if (state) {
+      autoTakeoverState.delete(taskKey);
       autoTakeoverState.set(taskKey, state);
+      return state;
+    }
+    state = { declinedOrigins: new Set<string>(), autoTriggerCountByOrigin: new Map<string, number>() };
+    autoTakeoverState.set(taskKey, state);
+    while (autoTakeoverState.size > MAX_AUTO_TAKEOVER_TASKS) {
+      const oldestKey = autoTakeoverState.keys().next().value;
+      if (oldestKey === undefined) break;
+      autoTakeoverState.delete(oldestKey);
     }
     return state;
   };

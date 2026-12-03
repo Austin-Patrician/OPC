@@ -142,6 +142,115 @@ export function stageAttachmentsToWorkspace(
 }
 
 /**
+ * Async variant of `stageAttachmentsToWorkspace` using non-blocking `fs.promises.copyFile`
+ * so copying large (up to 100 MB) user attachments never freezes the Electron main thread.
+ */
+export async function stageAttachmentsToWorkspaceAsync(
+  workspaceDir: string,
+  attachments: readonly ChatAttachmentRef[],
+): Promise<StagedAttachmentsResult> {
+  if (attachments.length === 0) return { staged: [], missing: [] };
+
+  const workspaceRoot = path.resolve(workspaceDir);
+  const inputsDir = path.join(workspaceRoot, WORKSPACE_INPUTS_DIR);
+  const staged: ChatAttachmentRef[] = [];
+  const missing: Array<{ name: string; path: string; reason: string }> = [];
+  const usedRelPaths = new Set<string>();
+  let inputsDirCreated = false;
+
+  for (const attachment of attachments) {
+    const rawPath = attachment.path?.trim();
+    if (!rawPath) {
+      missing.push({ name: attachment.name || 'attachment', path: '', reason: '附件路径为空' });
+      continue;
+    }
+
+    const sourcePath = path.resolve(rawPath);
+    let stat: fs.Stats;
+    try {
+      stat = await fs.promises.stat(sourcePath);
+    } catch {
+      missing.push({ name: attachment.name || path.basename(sourcePath), path: rawPath, reason: '文件不存在或无法访问' });
+      continue;
+    }
+
+    if (!stat.isFile()) {
+      missing.push({ name: attachment.name || path.basename(sourcePath), path: rawPath, reason: '附件不是普通文件' });
+      continue;
+    }
+    if (stat.size > MAX_CHAT_ATTACHMENT_BYTES) {
+      missing.push({ name: attachment.name || path.basename(sourcePath), path: rawPath, reason: '单个附件超过 100MB 上限' });
+      continue;
+    }
+
+    if (!inputsDirCreated) {
+      await fs.promises.mkdir(inputsDir, { recursive: true });
+      inputsDirCreated = true;
+    }
+
+    if (isWithinDir(inputsDir, sourcePath)) {
+      const existingRel = path.relative(workspaceRoot, sourcePath).replaceAll('\\', '/');
+      if (!usedRelPaths.has(existingRel.toLowerCase())) {
+        usedRelPaths.add(existingRel.toLowerCase());
+        staged.push({
+          ...attachment,
+          path: sourcePath,
+          size: stat.size,
+          availability: 'available',
+        });
+        continue;
+      }
+    }
+
+    const sanitized = sanitizeInputFilename(attachment.name || path.basename(sourcePath));
+    const ext = path.extname(sanitized);
+    const stem = ext ? sanitized.slice(0, -ext.length) : sanitized;
+    let candidateName = sanitized;
+    let suffix = 2;
+
+    while (true) {
+      const relKey = `${WORKSPACE_INPUTS_DIR}/${candidateName}`.toLowerCase();
+      if (!usedRelPaths.has(relKey)) {
+        const destPath = path.join(inputsDir, candidateName);
+        let destStat: fs.Stats | null;
+        try {
+          destStat = await fs.promises.stat(destPath);
+        } catch {
+          destStat = null;
+        }
+        if (!destStat) {
+          await fs.promises.copyFile(sourcePath, destPath);
+          usedRelPaths.add(relKey);
+          staged.push({
+            ...attachment,
+            name: candidateName,
+            path: destPath,
+            size: stat.size,
+            availability: 'available',
+          });
+          break;
+        }
+        if (destStat.isFile() && destStat.size === stat.size) {
+          usedRelPaths.add(relKey);
+          staged.push({
+            ...attachment,
+            name: candidateName,
+            path: destPath,
+            size: stat.size,
+            availability: 'available',
+          });
+          break;
+        }
+      }
+      candidateName = `${stem}-${suffix}${ext}`;
+      suffix += 1;
+    }
+  }
+
+  return { staged, missing };
+}
+
+/**
  * Filesystem guard for agent work.
  *
  * Every read/write goes through `resolveWithin`, so a path that escapes the
