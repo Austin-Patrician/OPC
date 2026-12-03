@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Context } from '@earendil-works/chord/context';
 import type { ToolExecutionApi } from '@earendil-works/pi-durable';
-import type { VideoGenerateBytesInput } from '../models/videoService';
+import type { VideoGenerateBytesInput, VideoGenerateBytesResult } from '../models/videoService';
 import { createVideoToolExtension } from './videoTool';
 
 let workspace: string;
@@ -17,7 +17,7 @@ afterEach(() => {
   rmSync(workspace, { recursive: true, force: true });
 });
 
-function toolOf(generate: (input: VideoGenerateBytesInput) => ReturnType<typeof createMockResult>) {
+function toolOf(generate: (input: VideoGenerateBytesInput) => Promise<VideoGenerateBytesResult>) {
   const ext = createVideoToolExtension({ generate, defaultRoot: workspace });
   return ext.tools![0]!;
 }
@@ -136,5 +136,31 @@ describe('generate_video tool', () => {
       {} as Context,
     );
     expect(badOutput.isError).toBe(true);
+  });
+
+  it('adds a no-retry guardrail with taskId and downloadUrl when download fails after billing', async () => {
+    const written = new Map<string, Uint8Array>();
+    const generate = vi.fn(async (): Promise<VideoGenerateBytesResult> => ({
+      ok: false,
+      error: '下载生成的视频失败: HTTP 400: bad request · https://plcdn.meaicc.com/ssp/task_1/content [taskId=task_1]',
+      stage: 'download',
+      taskId: 'task_1',
+      downloadUrl: 'https://plcdn.meaicc.com/ssp/task_1/content',
+      mayBeBilled: true,
+    }));
+    const tool = toolOf(generate);
+
+    const result = await tool.execute(
+      { prompt: 'Rural scene', filename: 'output/scene.mp4' },
+      makeApi(written, new Map()),
+      {} as Context,
+    );
+
+    expect(result.isError).toBe(true);
+    const firstBlock = result.output?.[0];
+    const text = firstBlock?.type === 'text' ? firstBlock.text : '';
+    expect(text).toContain('task_1');
+    expect(text).toContain('https://plcdn.meaicc.com/ssp/task_1/content');
+    expect(text).toContain('禁止自动重试 generate_video');
   });
 });

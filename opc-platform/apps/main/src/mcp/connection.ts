@@ -11,7 +11,7 @@ import {
   type Tool,
 } from '@earendil-works/pi-mcp';
 import { McpOAuthAuthorizationRequiredError } from '@earendil-works/pi-mcp/oauth';
-import { runtimeSearchDirs } from '../runtime/detect';
+import { findExecutable, runtimeSearchDirs } from '../runtime/detect';
 import { isStdioServer, type McpServerConfig, type McpStdioServer } from './contract';
 import {
   McpAuthStore,
@@ -72,6 +72,11 @@ function buildStdioEnv(customEnv?: Record<string, string>): Record<string, strin
     Object.assign(merged, customEnv);
   }
   return merged;
+}
+
+/** Checks without spawning whether `npx` resolves inside the runtime search directories. */
+export function isSystemNpxAvailable(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(findExecutable('npx', runtimeSearchDirs(env)));
 }
 
 function formatStdioSpawnError(config: McpStdioServer, error: unknown): Error | null {

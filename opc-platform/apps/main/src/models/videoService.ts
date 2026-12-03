@@ -14,6 +14,8 @@ import {
   defaultVideoBaseUrl,
   generateVideo,
   inferVideoProtocol,
+  VideoGenerationError,
+  type VideoGenerationFailureStage,
   type VideoImageInput,
 } from './videoGeneration';
 
@@ -49,7 +51,14 @@ export type VideoGenerateBytesResult =
       model: string;
       durationSeconds?: number;
     }
-  | { ok: false; error: string };
+  | {
+      ok: false;
+      error: string;
+      stage?: VideoGenerationFailureStage;
+      taskId?: string;
+      downloadUrl?: string;
+      mayBeBilled?: boolean;
+    };
 
 /**
  * Video generation for the agent tool (`generateBytes`); settings only
@@ -136,6 +145,7 @@ export class VideoService {
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      const videoErr = error instanceof VideoGenerationError ? error : undefined;
       this.usage?.recordSafely({
         idempotencyKey: `video:${crypto.randomUUID()}`,
         startedAt,
@@ -153,7 +163,18 @@ export class VideoService {
         costSource: 'unpriced',
         error: message,
       });
-      return { ok: false, error: message };
+      return {
+        ok: false,
+        error: message,
+        ...(videoErr
+          ? {
+              stage: videoErr.stage,
+              ...(videoErr.taskId ? { taskId: videoErr.taskId } : {}),
+              ...(videoErr.downloadUrl ? { downloadUrl: videoErr.downloadUrl } : {}),
+              mayBeBilled: videoErr.mayBeBilled,
+            }
+          : {}),
+      };
     }
   };
 

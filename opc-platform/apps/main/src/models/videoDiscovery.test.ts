@@ -150,6 +150,59 @@ describe('discoverVideoModels', () => {
     expect(gateway.ok).toBe(true);
     expect(gateway.models.map((m) => m.id)).toEqual(['kling-v4-0']);
   });
+
+  it('fetches OpenRouter video catalog from /videos/models with pricing metadata', async () => {
+    const network: NetworkClient = {
+      childEnv: (base = process.env) => ({ ...base }),
+      fetch: async (input) => {
+        expect(String(input)).toBe('https://openrouter.ai/api/v1/videos/models');
+        return json({
+          data: [
+            { id: 'bytedance/seedance-2.5', name: 'Seedance 2.5', pricing: { per_second: '0.22' } },
+            { id: 'google/veo-3.1-fast', name: 'Veo 3.1 Fast' },
+          ],
+        });
+      },
+    };
+
+    const result = await discoverVideoModels(
+      providerRow({ id: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1', api: 'openrouter-videos' }),
+      'sk-or',
+      network,
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.models).toEqual([
+      { id: 'bytedance/seedance-2.5', name: 'Seedance 2.5', api: 'openrouter-videos', usdPerSecond: 0.22 },
+      { id: 'google/veo-3.1-fast', name: 'Veo 3.1 Fast', api: 'openrouter-videos', usdPerSecond: 0.15 },
+    ]);
+  });
+
+  it('recognizes common New-API relay video model slugs such as cc-sd2 and sd-2-c4', async () => {
+    const network: NetworkClient = {
+      childEnv: (base = process.env) => ({ ...base }),
+      fetch: async () =>
+        json({
+          data: [
+            { id: 'cc-sd2-mini-480' },
+            { id: 'sd-2-c4' },
+            { id: 'cc-kling4' },
+            { id: 'mx-h3' },
+            { id: 'gpt-4o' },
+          ],
+        }),
+    };
+
+    const result = await discoverVideoModels(
+      providerRow({ id: 'new-api-video', baseUrl: 'https://api.meaicc.com/v1', api: 'new-api-videos' }),
+      'sk-relay',
+      network,
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.models.map((m) => m.id)).toEqual(['cc-kling4', 'cc-sd2-mini-480', 'mx-h3', 'sd-2-c4']);
+    expect(result.models.every((m) => m.api === 'new-api-videos')).toBe(true);
+  });
 });
 
 describe('ModelConfigService.refreshModels video scope', () => {

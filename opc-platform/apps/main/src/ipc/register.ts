@@ -80,7 +80,7 @@ import { readImageArtifact } from "../work/artifacts";
 import { registerArtifactMedia, registerRemoteMedia } from "../chat/mediaProtocol";
 import type { DocPreviewService } from "../preview/docPreviewService";
 import { appPaths } from "../paths";
-import { clearMcpFailureBackoff, closeAllMcpConnections } from "../mcp/connection";
+import { clearMcpFailureBackoff, closeAllMcpConnections, isSystemNpxAvailable } from "../mcp/connection";
 import {
   connectPresetServer,
   importServersFromJson,
@@ -1444,7 +1444,10 @@ export function registerIpc({
     await work.invalidateAllHarnesses();
   };
 
-  ipcMain.handle(IPC.mcp.list, () => listServers(mcpOptions()));
+  ipcMain.handle(IPC.mcp.list, () => ({
+    ...listServers(mcpOptions()),
+    npxAvailable: isSystemNpxAvailable(),
+  }));
   ipcMain.handle(IPC.mcp.save, async (_event, raw: unknown) => {
     const { config, secrets } = draftToMcpConfig(raw);
     const result = saveServer(mcpOptions(), config, secrets);

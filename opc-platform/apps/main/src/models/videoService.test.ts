@@ -168,4 +168,73 @@ describe('VideoService pricing & usage recording', () => {
       costSource: 'configured',
     });
   });
+
+  it('propagates taskId, downloadUrl, and mayBeBilled when video download fails after generation', async () => {
+    const models = createModelsStub(
+      [
+        {
+          id: 'custom-meaicc',
+          name: 'meaicc',
+          baseUrl: 'https://api.meaicc.com/v1',
+          api: 'new-api-videos',
+          isCustom: true,
+          hasKey: true,
+          models: [
+            {
+              id: 'cc-sd2-mini-480',
+              name: 'cc-sd2-mini-480',
+              capability: 'video',
+              api: 'new-api-videos',
+              videoEnabled: true,
+            },
+          ],
+          updatedAt: 0,
+        },
+      ],
+      {
+        llm: null,
+        router: null,
+        image: null,
+        video: { providerId: 'custom-meaicc', modelId: 'cc-sd2-mini-480' },
+        asr: null,
+        tts: null,
+        decision: null,
+      },
+    );
+
+    const cdnUrl = 'https://plcdn.meaicc.com/ssp/task_xyz/artifacts/video/content';
+    const failDownloadNetwork: NetworkClient = {
+      childEnv: (base = process.env) => ({ ...base }),
+      fetch: async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url === 'https://api.meaicc.com/v1/videos') {
+          return new Response(JSON.stringify({ id: 'task_xyz', status: 'queued' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (url === 'https://api.meaicc.com/v1/videos/task_xyz') {
+          return new Response(JSON.stringify({ id: 'task_xyz', status: 'SUCCEEDED', object: cdnUrl }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response('Bad Request: storage rejected', { status: 400 });
+      },
+    };
+
+    const service = new VideoService(models, failDownloadNetwork, usage, () => 'provider_first');
+    const result = await service.generateBytes({ prompt: 'Test failure metadata', duration: 5 });
+    expect(result).toMatchObject({
+      ok: false,
+      stage: 'download',
+      taskId: 'task_xyz',
+      downloadUrl: cdnUrl,
+      mayBeBilled: true,
+    });
+    if (!result.ok) {
+      expect(result.error).toContain('HTTP 400');
+      expect(result.error).toContain('Bad Request: storage rejected');
+    }
+  });
 });

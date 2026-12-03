@@ -47,6 +47,7 @@ export function VideoPage() {
   const [keyDraft, setKeyDraft] = useState('');
   const [savedKey, setSavedKey] = useState('');
   const [baseUrlDraft, setBaseUrlDraft] = useState('');
+  const [protocolDraft, setProtocolDraft] = useState<string>(VIDEO_PROTOCOLS[0]);
   const [rateDraft, setRateDraft] = useState<Record<string, number>>({});
   const [customOpen, setCustomOpen] = useState(false);
   const [customModel, setCustomModel] = useState(EMPTY_VIDEO_MODEL_DRAFT);
@@ -115,12 +116,15 @@ export function VideoPage() {
   useEffect(() => setBaseUrlDraft(selectedBaseUrl ?? ''), [activeProviderId, selectedBaseUrl]);
 
   useEffect(() => {
+    const resolvedApi =
+      selected?.api && VIDEO_PROTOCOLS.includes(selected.api as (typeof VIDEO_PROTOCOLS)[number])
+        ? selected.api
+        : VIDEO_PROTOCOLS[0];
+    setProtocolDraft(resolvedApi);
     setCustomOpen(false);
     setCustomModel({
       ...EMPTY_VIDEO_MODEL_DRAFT,
-      api: selected?.api && VIDEO_PROTOCOLS.includes(selected.api as (typeof VIDEO_PROTOCOLS)[number])
-        ? selected.api
-        : VIDEO_PROTOCOLS[0],
+      api: resolvedApi,
     });
     setCustomError(null);
     setRateDraft({});
@@ -227,16 +231,19 @@ export function VideoPage() {
   );
   const keyDirty = Boolean(selected) && keyDraft !== savedKey;
   const baseUrlDirty = baseUrlDraft.trim() !== (selectedBaseUrl ?? '').trim();
+  const protocolDirty = Boolean(selected?.config?.isCustom) && protocolDraft !== (selected?.api ?? '');
   const pricesDirty = Object.keys(rateDraft).length > 0;
-  const dirty = keyDirty || baseUrlDirty || pricesDirty || (customOpen && customRowFilled);
+  const dirty = keyDirty || baseUrlDirty || protocolDirty || pricesDirty || (customOpen && customRowFilled);
 
   const cancelCustomModel = () => {
     setCustomOpen(false);
     setCustomModel({
       ...EMPTY_VIDEO_MODEL_DRAFT,
-      api: selected?.api && VIDEO_PROTOCOLS.includes(selected.api as (typeof VIDEO_PROTOCOLS)[number])
-        ? selected.api
-        : VIDEO_PROTOCOLS[0],
+      api: selected?.config?.isCustom
+        ? protocolDraft
+        : selected?.api && VIDEO_PROTOCOLS.includes(selected.api as (typeof VIDEO_PROTOCOLS)[number])
+          ? selected.api
+          : VIDEO_PROTOCOLS[0],
     });
     setCustomError(null);
   };
@@ -244,6 +251,11 @@ export function VideoPage() {
   const discardChanges = () => {
     setKeyDraft(savedKey);
     setBaseUrlDraft(selectedBaseUrl ?? '');
+    setProtocolDraft(
+      selected?.api && VIDEO_PROTOCOLS.includes(selected.api as (typeof VIDEO_PROTOCOLS)[number])
+        ? selected.api
+        : VIDEO_PROTOCOLS[0],
+    );
     setRateDraft({});
     cancelCustomModel();
     setModelNotice(null);
@@ -263,12 +275,16 @@ export function VideoPage() {
         await bridge.setKey(entry.id, keyDraft, 'video');
         setSavedKey(keyDraft);
       }
-      if (baseUrlDraft.trim() !== (entry.baseUrl ?? '').trim()) {
+      const nextApi = entry.config?.isCustom ? protocolDraft : (entry.config?.api ?? entry.api);
+      if (
+        baseUrlDraft.trim() !== (entry.baseUrl ?? '').trim() ||
+        (entry.config?.isCustom && protocolDraft !== entry.api)
+      ) {
         await bridge.saveProvider({
           id: entry.id,
           name: entry.name,
           baseUrl: baseUrlDraft.trim() || entry.baseUrl,
-          api: entry.config?.api ?? entry.api,
+          api: nextApi,
           isCustom: entry.config?.isCustom ?? false,
           scope: entry.config?.scope,
           icon: entry.config?.icon,
@@ -329,20 +345,28 @@ export function VideoPage() {
         await bridge.setKey(selected.id, keyDraft, 'video');
         setSavedKey(keyDraft);
       }
-      if (baseUrlDirty) {
+      if (baseUrlDirty || protocolDirty) {
         await bridge.saveProvider({
           id: selected.id,
           name: selected.name,
           baseUrl: baseUrlDraft.trim() || selected.baseUrl,
-          api: selectedConfig?.api ?? selected.api,
+          api: selectedConfig?.isCustom ? protocolDraft : (selectedConfig?.api ?? selected.api),
           isCustom: selectedConfig?.isCustom ?? false,
           scope: selectedConfig?.scope,
           icon: selectedConfig?.icon,
         });
       }
 
-      if (pricesDirty) {
+      if (pricesDirty || protocolDirty) {
         let nextModels = [...storedModels];
+        if (protocolDirty) {
+          const previousApi = selectedConfig?.api ?? selected.api;
+          nextModels = nextModels.map((model) =>
+            model.capability === 'video' && (!model.api || model.api === previousApi)
+              ? { ...model, api: protocolDraft }
+              : model,
+          );
+        }
         for (const [modelId, rate] of Object.entries(rateDraft)) {
           const cleanRate = Math.max(0, Number.isFinite(rate) ? rate : 0);
           if (nextModels.some((model) => model.id === modelId)) {
@@ -597,9 +621,37 @@ export function VideoPage() {
                     <p className="mt-1 text-2xs text-ink-quaternary">
                       {baseUrlDirty
                         ? t('settings.video.currentBaseUrl', { url: selected.baseUrl || '—' })
-                        : t('settings.llm.baseUrlHint')}
+                        : selected.id === 'new-api-video'
+                          ? t('settings.video.newApiHint')
+                          : selected.id === 'openrouter'
+                            ? t('settings.video.openRouterHint')
+                            : selected.id === 'openai-video'
+                              ? t('settings.video.openaiHint')
+                              : t('settings.llm.baseUrlHint')}
                     </p>
                   </div>
+
+                  {selected.config?.isCustom ? (
+                    <div>
+                      <div className="mb-1.5 text-sm font-medium text-ink-secondary">
+                        {t('settings.video.protocol')}
+                      </div>
+                      <Select
+                        ariaLabel={t('settings.video.protocol')}
+                        value={protocolDraft}
+                        onValueChange={(next) => {
+                          setProtocolDraft(next);
+                          setCustomModel((current) => ({ ...current, api: next }));
+                          setSavedNotice(false);
+                        }}
+                        className="font-mono text-xs"
+                        options={VIDEO_PROTOCOLS.map((protocol) => ({ value: protocol, label: protocol }))}
+                      />
+                      <p className="mt-1 text-2xs text-ink-quaternary">
+                        {t('settings.video.protocolSwitchHint')}
+                      </p>
+                    </div>
+                  ) : null}
 
                   <div>
                     <div className="mb-1.5 flex items-center justify-between">

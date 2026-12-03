@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { AppInfo, AssistantToolsSettings } from '@opc/shared/ipc';
+import type { AppInfo, AssistantToolsSettings, McpServerView } from '@opc/shared/ipc';
 import type { ModelDefaults, ProviderConfig } from '@opc/shared/domain';
 
 export interface OnboardingData {
@@ -8,6 +8,7 @@ export interface OnboardingData {
   thinking: string;
   info: AppInfo | null;
   searchSettings: AssistantToolsSettings | null;
+  mcpServers: McpServerView[];
 }
 
 const EMPTY: OnboardingData = {
@@ -16,6 +17,7 @@ const EMPTY: OnboardingData = {
   thinking: 'medium',
   info: null,
   searchSettings: null,
+  mcpServers: [],
 };
 
 /** Live model & app metadata used by the onboarding welcome stage and completion summary. */
@@ -31,14 +33,22 @@ export function useOnboardingData() {
       return;
     }
     try {
-      const [providers, defaults, thinking, info, searchSettings] = await Promise.all([
+      const [providers, defaults, thinking, info, searchSettings, mcpListed] = await Promise.all([
         bridge.models.list(),
         bridge.models.getDefaults(),
         bridge.models.getThinking(),
         bridge.app.getInfo(),
         bridge.assistantTools.getSettings().catch(() => null),
+        bridge.mcp.list().catch(() => null),
       ]);
-      setData({ providers, defaults, thinking, info, searchSettings });
+      setData({
+        providers,
+        defaults,
+        thinking,
+        info,
+        searchSettings,
+        mcpServers: mcpListed?.servers ?? [],
+      });
       setError(null);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));

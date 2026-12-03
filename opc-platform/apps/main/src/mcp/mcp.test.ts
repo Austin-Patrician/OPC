@@ -16,9 +16,9 @@ import {
   toOutput,
 } from './extension';
 import { createToolSearchExtension } from '@earendil-works/pi-durable/tool-search';
-import type { McpConnection } from './connection';
+import { isSystemNpxAvailable, type McpConnection } from './connection';
 import { normalize, readFile } from './config';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setToolApproval } from './policy';
@@ -495,5 +495,18 @@ describe('配置文件', () => {
     expect(normalize('x', { type: 'sse', url: 'https://x/sse' })).toBeNull();
     expect(normalize('y', {})).toBeNull();
     expect(normalize('z', { command: 'node', enabled: false })).toMatchObject({ enabled: false });
+  });
+
+  it('isSystemNpxAvailable 可按 PATH 准确识别本机 npx 可执行文件', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'opc-npx-detect-'));
+    try {
+      const binName = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+      const binPath = path.join(dir, binName);
+      writeFileSync(binPath, '@echo off\r\n');
+      if (process.platform !== 'win32') chmodSync(binPath, 0o755);
+      expect(isSystemNpxAvailable({ PATH: dir, Path: dir })).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -22,7 +22,7 @@ const SCALE_PREVIEW_CLASS: Record<FontScaleId, string> = {
 };
 
 /**
- * Step 4: Theme, embedded typography, interface scale, and Buddy desktop companion switches.
+ * Step 5: Theme, embedded typography, interface scale, and Buddy desktop companion switches.
  * Writes directly to `useUiPrefs`, matching Settings → 外观与语言.
  */
 export function StepGeneral() {

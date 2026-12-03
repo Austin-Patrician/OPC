@@ -4,6 +4,7 @@ import {
   MCP_CONNECTOR_CATEGORIES,
   findMcpConnectorById,
   findMcpConnectorByUrl,
+  getOnboardingLifestylePresets,
   getPresetTarget,
   getPresetTransport,
   isCommunityPreset,
@@ -129,5 +130,38 @@ describe('MCP_CONNECTOR_CATALOG', () => {
     expect(matchesConnectorApprovalGuard('amap', 'maps_geo')).toBe(false);
     expect(matchesConnectorApprovalGuard('howtocook', 'get_recipe')).toBe(false);
     expect(matchesConnectorApprovalGuard('12306', 'get_tickets')).toBe(false);
+  });
+
+  it('returns curated locale-aware onboarding lifestyle recommendations without RollingGo or keys in quick list', () => {
+    const zh = getOnboardingLifestylePresets('zh-CN');
+    expect(zh.quickPresets.map((p) => p.id)).toEqual([
+      'trends-hub',
+      'howtocook',
+      '12306',
+      'variflight',
+      'dida365',
+      'notion',
+    ]);
+    expect(zh.quickPresets.every((p) => p.auth.kind !== 'secret')).toBe(true);
+    expect(zh.keyPresets.map((p) => p.id)).toEqual([
+      'amap',
+      'mcdonalds',
+      'luckin',
+      'didi',
+      'fliggy',
+    ]);
+    expect(zh.keyPresets.some((p) => p.id === 'rollinggo')).toBe(false);
+
+    const en = getOnboardingLifestylePresets('en-US');
+    expect(en.quickPresets.map((p) => p.id)).toEqual([
+      'todoist',
+      'ticktick',
+      'notion',
+      'readwise',
+      'trends-hub',
+      'variflight',
+    ]);
+    expect(en.quickPresets.every((p) => p.auth.kind !== 'secret')).toBe(true);
+    expect(en.keyPresets).toHaveLength(0);
   });
 });

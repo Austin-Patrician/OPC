@@ -636,6 +636,20 @@ export interface BundledRuntime {
 
 export type ModelCapability = 'chat' | 'image' | 'classifier' | 'asr' | 'tts' | 'video';
 
+/** Wire protocols supported by the video generation engine. Mirrors `ModelOption.api`. */
+export const VIDEO_PROTOCOLS = [
+  'fal-queue',
+  'openrouter-videos',
+  'volcengine-ark-video',
+  'kling-video',
+  'minimax-video',
+  'google-veo',
+  'openai-videos',
+  'new-api-videos',
+] as const;
+
+export type VideoProtocol = (typeof VIDEO_PROTOCOLS)[number];
+
 /** Normalized controls exposed by the image tool. Provider adapters translate them to wire fields. */
 export type ImageParameterName =
   | 'size'

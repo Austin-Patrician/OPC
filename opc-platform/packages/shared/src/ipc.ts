@@ -1875,8 +1875,8 @@ export interface McpApprovalPolicyView {
 }
 
 export interface McpBridge {
-  /** 当前生效的服务器清单，以及它读自哪几个文件。 */
-  list(): Promise<{ servers: McpServerView[]; sources: string[] }>;
+  /** 当前生效的服务器清单，以及它读自哪几个文件；`npxAvailable` 指示本机是否有 npx。 */
+  list(): Promise<{ servers: McpServerView[]; sources: string[]; npxAvailable?: boolean }>;
   /** 写入或改一台。返回写入后的清单。 */
   save(
     draft: McpServerDraft,

@@ -18,6 +18,9 @@ export interface VideoDiscoveryResult {
 
 const VIDEO_ID_PATTERNS = [
   /seedance/i,
+  /\bsd[-_]?2(?:\.\d)?(?:[-_]|$)/i,
+  /\bcc[-_](?:sd|kling|vidu|wan)/i,
+  /\bmx[-_]h3\b/i,
   /kling/i,
   /\bveo[-_]/i,
   /^veo/i,
@@ -73,6 +76,10 @@ export async function discoverVideoModels(
 
   if (protocol === 'google-veo') {
     return discoverGoogleVeoModels(baseUrl, apiKey, config.id, network);
+  }
+
+  if (protocol === 'openrouter-videos') {
+    return discoverOpenRouterVideoModels(baseUrl, apiKey, config.id, network);
   }
 
   const headers: Record<string, string> = {
@@ -252,6 +259,75 @@ async function discoverGoogleVeoModels(
       return { ok: false, message: 'Google 模型列表未返回可用的 Veo 模型', models: [] };
     }
     return { ok: true, message: `拉取到 ${models.length} 个视频模型`, models };
+  } catch (error) {
+    return {
+      ok: false,
+      message: error instanceof Error ? error.message : String(error),
+      models: [],
+    };
+  }
+}
+
+async function discoverOpenRouterVideoModels(
+  baseUrl: string,
+  apiKey: string,
+  providerId: string,
+  network: NetworkClient,
+): Promise<VideoDiscoveryResult> {
+  const headers: Record<string, string> = apiKey.trim()
+    ? { authorization: `Bearer ${apiKey.trim()}` }
+    : {};
+  try {
+    const response = await network.fetch(
+      `${baseUrl}/videos/models`,
+      { method: 'GET', headers, signal: AbortSignal.timeout(15_000) },
+      { purpose: 'video', providerId },
+    );
+    if (!response.ok) {
+      return {
+        ok: false,
+        message: `OpenRouter 视频模型列表查询失败：HTTP ${response.status}`,
+        models: [],
+      };
+    }
+
+    const payload = (await response.json()) as Record<string, unknown>;
+    const rawItems = Array.isArray(payload.data)
+      ? payload.data
+      : Array.isArray(payload.models)
+        ? payload.models
+        : [];
+    const seen = new Map<string, DiscoveredVideoModel>();
+    for (const raw of rawItems) {
+      if (typeof raw !== 'object' || raw === null) continue;
+      const item = raw as Record<string, unknown>;
+      const id = typeof item.id === 'string' ? item.id.trim() : '';
+      if (!id || seen.has(id)) continue;
+      const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : id;
+      const pricing = typeof item.pricing === 'object' && item.pricing !== null
+        ? (item.pricing as Record<string, unknown>)
+        : undefined;
+      const rawPerSec = pricing?.per_second ?? pricing?.second ?? item.usd_per_second;
+      const parsedPerSec = typeof rawPerSec === 'number'
+        ? rawPerSec
+        : typeof rawPerSec === 'string' && rawPerSec.trim()
+          ? Number(rawPerSec)
+          : undefined;
+      const usdPerSecond =
+        parsedPerSec !== undefined && Number.isFinite(parsedPerSec) && parsedPerSec > 0
+          ? parsedPerSec
+          : matchKnownVideoPrice(providerId, id);
+      seen.set(id, { id, name, api: 'openrouter-videos', usdPerSecond });
+    }
+    const models = [...seen.values()].sort((a, b) => a.id.localeCompare(b.id));
+    if (models.length === 0) {
+      return { ok: false, message: 'OpenRouter 视频模型目录返回为空', models: [] };
+    }
+    return {
+      ok: true,
+      message: `拉取到 ${models.length} 个视频模型`,
+      models,
+    };
   } catch (error) {
     return {
       ok: false,

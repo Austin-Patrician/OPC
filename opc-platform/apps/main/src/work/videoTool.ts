@@ -34,7 +34,7 @@ export function createVideoToolExtension(deps: VideoToolDeps) {
       defineTool({
         name: 'generate_video',
         description:
-          'Generate a video clip (MP4/WebM) from a prompt and optional start/end reference images in the workspace. Supports text-to-video and image-to-video across configured video providers. Returns the saved workspace file path.',
+          'Generate a video clip (MP4/WebM) from a prompt and optional start/end reference images in the workspace. Supports text-to-video and image-to-video across configured video providers. Returns the saved workspace file path. IMPORTANT: Video generation is expensive; if a call fails after creating a remote task or while downloading the generated file, DO NOT automatically retry generate_video.',
         parameters: Type.Object({
           prompt: Type.String({
             description:
@@ -132,7 +132,23 @@ export function createVideoToolExtension(deps: VideoToolDeps) {
           });
 
           if (!generated.ok) {
-            return fail(`视频生成失败：${generated.error}`);
+            const parts = [`视频生成失败：${generated.error}`];
+            if (generated.mayBeBilled) {
+              const stageHint =
+                generated.stage === 'download'
+                  ? '服务端视频已生成完成但下载失败'
+                  : generated.stage === 'submit'
+                    ? '提交视频任务请求超时或连接中断，服务端可能已收到并建单'
+                    : '服务端任务已创建并可能仍在执行';
+              const linkHint = generated.downloadUrl
+                ? `（可让用户直接访问或从服务商后台取回：${generated.downloadUrl}）`
+                : '';
+              const idHint = generated.taskId ? `任务 ID：${generated.taskId}。` : '';
+              parts.push(
+                `【止损提示】${stageHint}，服务商可能已扣费。${idHint}${linkHint}禁止自动重试 generate_video 以免重复扣费；请直接向用户汇报上述报错与任务信息。`,
+              );
+            }
+            return fail(parts.join('\n'));
           }
 
           const extension = generated.mimeType === 'video/webm' ? 'webm' : 'mp4';

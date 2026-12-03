@@ -940,7 +940,7 @@
     },
     "video": {
       "title": "Video models",
-      "descProvider": "Includes 6 popular built-in video providers plus OpenAI-compatible gateways, with customizable Base URL, API Key, and custom models.",
+      "descProvider": "Includes 8 isolated video protocols (fal, OpenRouter, Volcengine Ark, Kling, MiniMax, Google Veo, OpenAI Sora, and New-API relays) with customizable Base URL, API Key, and models.",
       "defaultTitle": "Default video model",
       "noDefault": "No default video model",
       "noneEnabled": "No video model enabled yet",
@@ -957,6 +957,10 @@
       "enableNeedsKey": "Add an API key before enabling models",
       "keyPlaceholder": "Paste API key",
       "klingKeyHint": "Accepts a relay Bearer Token or official Kling AccessKey:SecretKey (JWT is signed automatically).",
+      "openRouterHint": "Uses OpenRouter's native /api/v1/videos protocol with start/end frame support and live /videos/models discovery.",
+      "openaiHint": "Strictly follows OpenAI's official /v1/videos (Sora) protocol. Use New-API / Relay for third-party gateways.",
+      "newApiHint": "Dedicated protocol for New-API / One-API and third-party video relays (lenient URL parsing & start/end frame adapters). Enter your relay Base URL (e.g. https://api.example.com/v1).",
+      "protocolSwitchHint": "Saving a new protocol also updates video models under this custom provider that inherited its previous protocol.",
       "currentBaseUrl": "In effect now: {{url}}",
       "protocol": "Protocol",
       "pricePerSecond": "Rate ($/s)",
@@ -2209,7 +2213,7 @@
       "image": "Image",
       "imageHint": "pi's image model type; the default is used for visual deliverables.",
       "video": "Video",
-      "videoHint": "Multi-protocol video generation (Seedance / Kling / MiniMax H3 / Veo 3.1 / fal / compatible gateways) for delivering video assets."
+      "videoHint": "Multi-protocol video generation (OpenRouter / fal / Seedance / Kling / MiniMax H3 / Veo 3.1 / Sora / New-API relays) for delivering video assets."
     },
     "picker": {
       "search": "Search models",
@@ -2732,6 +2736,7 @@
       "profile": "About you",
       "model": "AI model",
       "search": "Web search",
+      "mcp": "Lifestyle",
       "general": "Look & Buddy",
       "done": "Ready"
     },
@@ -2849,8 +2854,30 @@
         "unconfigured": "Not configured"
       }
     },
+    "mcp": {
+      "eyebrow": "Step 4 · Lifestyle MCPs",
+      "title": "Connect recommended lifestyle services",
+      "description": "Enable helpful everyday and lifestyle tools in one click. You can add, remove, or manage all services anytime in Settings › Capabilities › MCP.",
+      "statusSummary": "Service status",
+      "enabledSummary": "{{count}} active",
+      "notConfiguredYet": "None enabled",
+      "recommendedCount": "{{count}} recommended",
+      "npxMissingBanner": "Node.js (npx) was not detected on this device. Community local tools marked \"Needs Node.js\" stay unavailable until installed, while OAuth services still work.",
+      "installNodeLink": "Get Node.js 18+",
+      "requiresNode": "Needs Node.js",
+      "quickTitle": "Zero-key & one-click OAuth",
+      "quickHint": "No API keys needed · instant or browser sign-in",
+      "enableAllZeroKey": "Enable all zero-key",
+      "batchProgress": "Starting {{name}} ({{current}}/{{total}})…",
+      "batchDone": "Enabled {{count}} zero-key lifestyle services.",
+      "batchPartialError": "Enabled {{ok}} services; failed to start: {{failed}}.",
+      "keySectionTitle": "More lifestyle services (personal key)",
+      "keySectionBadge": "{{count}} optional",
+      "keySectionHint": "Includes Amap, McDonald's, Luckin Coffee, DiDi, and Fliggy with step-by-step setup guides",
+      "safetyTip": "Privacy & safety: keys and grants stay encrypted on this device, and ordering or booking actions always require your explicit confirmation."
+    },
     "general": {
-      "eyebrow": "Step 4 · Look & Buddy",
+      "eyebrow": "Step 5 · Look & Buddy",
       "title": "Tune typography and your desktop companion",
       "description": "Theme, embedded fonts, interface scale and Buddy update live and save automatically.",
       "theme": "Theme",
@@ -2882,6 +2909,10 @@
       "searchFallback": "Configure any time in Settings › Assistant tools",
       "buddyOn": "Buddy companion enabled",
       "buddyOff": "Buddy companion hidden",
+      "mcpCard": "Lifestyle & MCP services",
+      "mcpLine": "{{count}} ready",
+      "noMcp": "None connected",
+      "mcpFallback": "Connect anytime in Settings › Capabilities › MCP",
       "actionChat": "Start your first chat",
       "actionChatSub": "Ask anything or hand over a multi-step goal directly in chat",
       "actionSettings": "Open model & tool settings",

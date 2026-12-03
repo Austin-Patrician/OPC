@@ -1,43 +1,55 @@
 import crypto from 'node:crypto';
 import { defaultNetworkClient, type NetworkClient } from '../network/networkClient';
 import { DIRECT_VIDEO_BASE_URLS, VIDEO_PROTOCOLS, type VideoProtocol } from './videoCatalog';
+import {
+  extractNewApiFailureReason,
+  extractNewApiVideoUrl,
+  generateNewApiVideos,
+  isMeaiccBaseUrl,
+} from './video/newApiVideos';
+import { generateOpenAiVideos, resolveOpenAiVideoSize } from './video/openAiVideos';
+import {
+  extractOpenRouterDownloadCandidates,
+  generateOpenRouterVideos,
+} from './video/openRouterVideos';
+import {
+  asNumber,
+  asRecord,
+  asString,
+  base64Url,
+  downloadVideo,
+  normalizeVideoMime,
+  POLL_PENDING,
+  pollUntil,
+  requestJson,
+  shouldAttachAuthHeaders,
+  toDataUrl,
+  trimBase,
+} from './video/videoTransport';
+import {
+  VideoGenerationError,
+  type VideoGenerationFailureStage,
+  type VideoGenerationRequest,
+  type VideoGenerationResult,
+  type VideoImageInput,
+} from './video/videoTypes';
 
-const DEFAULT_POLL_INTERVAL_MS = 4_000;
-const DEFAULT_TIMEOUT_MS = 600_000;
-const REQUEST_TIMEOUT_MS = 60_000;
-const DOWNLOAD_TIMEOUT_MS = 180_000;
-const MAX_VIDEO_BYTES = 200 * 1024 * 1024;
+export {
+  extractNewApiFailureReason,
+  extractNewApiVideoUrl,
+  extractOpenRouterDownloadCandidates,
+  isMeaiccBaseUrl,
+  resolveOpenAiVideoSize,
+  shouldAttachAuthHeaders,
+  VideoGenerationError,
+};
 
-export interface VideoImageInput {
-  bytes: Uint8Array;
-  mimeType: string;
-}
-
-export interface VideoGenerationRequest {
-  baseUrl: string;
-  apiKey: string;
-  model: string;
-  prompt: string;
-  protocol?: string;
-  providerId?: string;
-  startImage?: VideoImageInput;
-  endImage?: VideoImageInput;
-  duration?: number;
-  aspectRatio?: string;
-  resolution?: string;
-  generateAudio?: boolean;
-  negativePrompt?: string;
-  signal?: AbortSignal;
-  pollIntervalMs?: number;
-  timeoutMs?: number;
-}
-
-export interface VideoGenerationResult {
-  bytes: Uint8Array;
-  mimeType: string;
-  durationSeconds?: number;
-  taskId?: string;
-}
+export type {
+  VideoGenerationFailureStage,
+  VideoGenerationRequest,
+  VideoGenerationResult,
+  VideoImageInput,
+};
 
 /** Infers the wire protocol from explicit model api, provider api, or provider id. */
 export function inferVideoProtocol(
@@ -53,6 +65,8 @@ export function inferVideoProtocol(
   switch (providerId) {
     case 'fal':
       return 'fal-queue';
+    case 'openrouter':
+      return 'openrouter-videos';
     case 'volcengine-ark':
       return 'volcengine-ark-video';
     case 'kling':
@@ -61,6 +75,9 @@ export function inferVideoProtocol(
       return 'minimax-video';
     case 'google':
       return 'google-veo';
+    case 'new-api':
+    case 'new-api-video':
+      return 'new-api-videos';
     default:
       return 'openai-videos';
   }
@@ -72,6 +89,8 @@ export function defaultVideoBaseUrl(providerId: string, protocol: VideoProtocol)
   switch (protocol) {
     case 'fal-queue':
       return DIRECT_VIDEO_BASE_URLS.fal!;
+    case 'openrouter-videos':
+      return DIRECT_VIDEO_BASE_URLS.openrouter!;
     case 'volcengine-ark-video':
       return DIRECT_VIDEO_BASE_URLS['volcengine-ark']!;
     case 'kling-video':
@@ -80,6 +99,8 @@ export function defaultVideoBaseUrl(providerId: string, protocol: VideoProtocol)
       return DIRECT_VIDEO_BASE_URLS.minimax!;
     case 'google-veo':
       return DIRECT_VIDEO_BASE_URLS.google!;
+    case 'new-api-videos':
+      return DIRECT_VIDEO_BASE_URLS['new-api-video'] ?? '';
     default:
       return DIRECT_VIDEO_BASE_URLS['openai-video']!;
   }
@@ -94,6 +115,8 @@ export async function generateVideo(
   switch (protocol) {
     case 'fal-queue':
       return generateFalQueue(request, network);
+    case 'openrouter-videos':
+      return generateOpenRouterVideos(request, network);
     case 'volcengine-ark-video':
       return generateVolcengineArk(request, network);
     case 'kling-video':
@@ -102,6 +125,8 @@ export async function generateVideo(
       return generateMinimax(request, network);
     case 'google-veo':
       return generateGoogleVeo(request, network);
+    case 'new-api-videos':
+      return generateNewApiVideos(request, network);
     default:
       return generateOpenAiVideos(request, network);
   }
@@ -150,36 +175,53 @@ async function generateFalQueue(
     (requestId ? `${baseUrl}/${modelPath}/requests/${requestId}` : undefined);
 
   if (!statusUrl || !responseUrl) {
-    throw new Error('fal 视频接口未返回 request_id 或轮询地址');
+    throw new VideoGenerationError('fal 视频接口未返回 request_id 或轮询地址', {
+      stage: 'submit',
+      mayBeBilled: false,
+    });
   }
 
-  const videoUrl = await pollUntil(req, async () => {
-    const statusPayload = await requestJson(network, statusUrl, {
-      method: 'GET',
-      headers,
-      signal: req.signal,
-      providerId: req.providerId,
-    });
-    const inlineUrl = extractFalVideoUrl(statusPayload);
-    if (inlineUrl) return inlineUrl;
-
-    const state = (asString(statusPayload.status) ?? '').toUpperCase();
-    if (state === 'COMPLETED') {
-      const resp = await requestJson(network, responseUrl, {
+  const videoUrl = await pollUntil(
+    req,
+    async () => {
+      const statusPayload = await requestJson(network, statusUrl, {
         method: 'GET',
         headers,
         signal: req.signal,
         providerId: req.providerId,
       });
-      const url = extractFalVideoUrl(resp);
-      if (!url) throw new Error('fal 任务已完成但未返回 video.url');
-      return url;
-    }
-    if (state === 'FAILED' || state === 'ERROR' || state === 'CANCELLED') {
-      throw new Error(`fal 视频生成失败：${asString(statusPayload.error) ?? state}`);
-    }
-    return POLL_PENDING;
-  });
+      const inlineUrl = extractFalVideoUrl(statusPayload);
+      if (inlineUrl) return inlineUrl;
+
+      const state = (asString(statusPayload.status) ?? '').toUpperCase();
+      if (state === 'COMPLETED') {
+        const resp = await requestJson(network, responseUrl, {
+          method: 'GET',
+          headers,
+          signal: req.signal,
+          providerId: req.providerId,
+        });
+        const url = extractFalVideoUrl(resp);
+        if (!url) {
+          throw new VideoGenerationError('fal 任务已完成但未返回 video.url', {
+            stage: 'download',
+            taskId: requestId,
+            mayBeBilled: true,
+          });
+        }
+        return url;
+      }
+      if (state === 'FAILED' || state === 'ERROR' || state === 'CANCELLED') {
+        throw new VideoGenerationError(`fal 视频生成失败：${asString(statusPayload.error) ?? state}`, {
+          stage: 'poll',
+          taskId: requestId,
+          mayBeBilled: false,
+        });
+      }
+      return POLL_PENDING;
+    },
+    requestId,
+  );
 
   return downloadVideo(network, videoUrl, {
     signal: req.signal,
@@ -236,37 +278,55 @@ async function generateVolcengineArk(
   });
 
   const taskId = asString(submit.id) ?? asString(asRecord(submit.data)?.id);
-  if (!taskId) throw new Error('火山引擎方舟视频接口未返回任务 id');
+  if (!taskId) {
+    throw new VideoGenerationError('火山引擎方舟视频接口未返回任务 id', {
+      stage: 'submit',
+      mayBeBilled: false,
+    });
+  }
 
-  const result = await pollUntil(req, async () => {
-    const statusPayload = await requestJson(
-      network,
-      `${baseUrl}/contents/generations/tasks/${encodeURIComponent(taskId)}`,
-      {
-        method: 'GET',
-        headers,
-        signal: req.signal,
-        providerId: req.providerId,
-      },
-    );
-    const state = (asString(statusPayload.status) ?? '').toLowerCase();
-    if (state === 'succeeded') {
-      const url =
-        asString(asRecord(statusPayload.content)?.video_url) ??
-        asString(asRecord(statusPayload.output)?.video_url) ??
-        asString(statusPayload.video_url);
-      if (!url) throw new Error('火山引擎方舟视频任务完成但未返回 video_url');
-      return {
-        url,
-        duration: asNumber(statusPayload.duration) ?? req.duration,
-      };
-    }
-    if (state === 'failed' || state === 'expired' || state === 'cancelled') {
-      const errObj = asRecord(statusPayload.error);
-      throw new Error(`火山引擎方舟视频生成失败：${asString(errObj?.message) ?? asString(statusPayload.error) ?? state}`);
-    }
-    return POLL_PENDING;
-  });
+  const result = await pollUntil(
+    req,
+    async () => {
+      const statusPayload = await requestJson(
+        network,
+        `${baseUrl}/contents/generations/tasks/${encodeURIComponent(taskId)}`,
+        {
+          method: 'GET',
+          headers,
+          signal: req.signal,
+          providerId: req.providerId,
+        },
+      );
+      const state = (asString(statusPayload.status) ?? '').toLowerCase();
+      if (state === 'succeeded') {
+        const url =
+          asString(asRecord(statusPayload.content)?.video_url) ??
+          asString(asRecord(statusPayload.output)?.video_url) ??
+          asString(statusPayload.video_url);
+        if (!url) {
+          throw new VideoGenerationError('火山引擎方舟视频任务完成但未返回 video_url', {
+            stage: 'download',
+            taskId,
+            mayBeBilled: true,
+          });
+        }
+        return {
+          url,
+          duration: asNumber(statusPayload.duration) ?? req.duration,
+        };
+      }
+      if (state === 'failed' || state === 'expired' || state === 'cancelled') {
+        const errObj = asRecord(statusPayload.error);
+        throw new VideoGenerationError(
+          `火山引擎方舟视频生成失败：${asString(errObj?.message) ?? asString(statusPayload.error) ?? state}`,
+          { stage: 'poll', taskId, mayBeBilled: false },
+        );
+      }
+      return POLL_PENDING;
+    },
+    taskId,
+  );
 
   return downloadVideo(network, result.url, {
     signal: req.signal,
@@ -322,40 +382,62 @@ async function generateKling(
   });
 
   if (typeof submit.code === 'number' && submit.code !== 0) {
-    throw new Error(`可灵视频接口返回错误(${submit.code})：${asString(submit.message) ?? '未知错误'}`);
+    throw new VideoGenerationError(
+      `可灵视频接口返回错误(${submit.code})：${asString(submit.message) ?? '未知错误'}`,
+      { stage: 'submit', mayBeBilled: false },
+    );
   }
   const taskId = asString(asRecord(submit.data)?.task_id) ?? asString(submit.task_id);
-  if (!taskId) throw new Error('可灵视频接口未返回 task_id');
+  if (!taskId) {
+    throw new VideoGenerationError('可灵视频接口未返回 task_id', {
+      stage: 'submit',
+      mayBeBilled: false,
+    });
+  }
 
-  const result = await pollUntil(req, async () => {
-    const statusPayload = await requestJson(
-      network,
-      `${baseUrl}/v1/videos/${endpoint}/${encodeURIComponent(taskId)}`,
-      {
-        method: 'GET',
-        headers: authHeader(),
-        signal: req.signal,
-        providerId: req.providerId,
-      },
-    );
-    const data = asRecord(statusPayload.data) ?? statusPayload;
-    const state = (asString(data.task_status) ?? '').toLowerCase();
-    if (state === 'succeed') {
-      const taskResult = asRecord(data.task_result);
-      const videos = Array.isArray(taskResult?.videos) ? taskResult.videos : [];
-      const first = asRecord(videos[0]);
-      const url = asString(first?.url);
-      if (!url) throw new Error('可灵视频任务完成但未返回 videos[0].url');
-      return {
-        url,
-        duration: asNumber(first?.duration) ?? req.duration,
-      };
-    }
-    if (state === 'failed') {
-      throw new Error(`可灵视频生成失败：${asString(data.task_status_msg) ?? 'failed'}`);
-    }
-    return POLL_PENDING;
-  });
+  const result = await pollUntil(
+    req,
+    async () => {
+      const statusPayload = await requestJson(
+        network,
+        `${baseUrl}/v1/videos/${endpoint}/${encodeURIComponent(taskId)}`,
+        {
+          method: 'GET',
+          headers: authHeader(),
+          signal: req.signal,
+          providerId: req.providerId,
+        },
+      );
+      const data = asRecord(statusPayload.data) ?? statusPayload;
+      const state = (asString(data.task_status) ?? '').toLowerCase();
+      if (state === 'succeed') {
+        const taskResult = asRecord(data.task_result);
+        const videos = Array.isArray(taskResult?.videos) ? taskResult.videos : [];
+        const first = asRecord(videos[0]);
+        const url = asString(first?.url);
+        if (!url) {
+          throw new VideoGenerationError('可灵视频任务完成但未返回 videos[0].url', {
+            stage: 'download',
+            taskId,
+            mayBeBilled: true,
+          });
+        }
+        return {
+          url,
+          duration: asNumber(first?.duration) ?? req.duration,
+        };
+      }
+      if (state === 'failed') {
+        throw new VideoGenerationError(`可灵视频生成失败：${asString(data.task_status_msg) ?? 'failed'}`, {
+          stage: 'poll',
+          taskId,
+          mayBeBilled: false,
+        });
+      }
+      return POLL_PENDING;
+    },
+    taskId,
+  );
 
   return downloadVideo(network, result.url, {
     signal: req.signal,
@@ -388,12 +470,57 @@ async function generateMinimax(
 
   assertMinimaxOk(submit);
   const taskId = asString(submit.task_id);
-  if (!taskId) throw new Error('MiniMax 视频接口未返回 task_id');
+  if (!taskId) {
+    throw new VideoGenerationError('MiniMax 视频接口未返回 task_id', {
+      stage: 'submit',
+      mayBeBilled: false,
+    });
+  }
 
-  const fileId = await pollUntil(req, async () => {
-    const statusPayload = await requestJson(
+  const fileId = await pollUntil(
+    req,
+    async () => {
+      const statusPayload = await requestJson(
+        network,
+        `${baseUrl}/query/video_generation?task_id=${encodeURIComponent(taskId)}`,
+        {
+          method: 'GET',
+          headers,
+          signal: req.signal,
+          providerId: req.providerId,
+        },
+      );
+      assertMinimaxOk(statusPayload);
+      const state = asString(statusPayload.status) ?? '';
+      if (state === 'Success') {
+        const id = asString(statusPayload.file_id);
+        if (!id) {
+          throw new VideoGenerationError('MiniMax 视频任务完成但未返回 file_id', {
+            stage: 'download',
+            taskId,
+            mayBeBilled: true,
+          });
+        }
+        return id;
+      }
+      if (state === 'Fail') {
+        const baseResp = asRecord(statusPayload.base_resp);
+        throw new VideoGenerationError(`MiniMax 视频生成失败：${asString(baseResp?.status_msg) ?? state}`, {
+          stage: 'poll',
+          taskId,
+          mayBeBilled: false,
+        });
+      }
+      return POLL_PENDING;
+    },
+    taskId,
+  );
+
+  let downloadUrl: string | undefined;
+  try {
+    const filePayload = await requestJson(
       network,
-      `${baseUrl}/query/video_generation?task_id=${encodeURIComponent(taskId)}`,
+      `${baseUrl}/files/retrieve?file_id=${encodeURIComponent(fileId)}`,
       {
         method: 'GET',
         headers,
@@ -401,33 +528,25 @@ async function generateMinimax(
         providerId: req.providerId,
       },
     );
-    assertMinimaxOk(statusPayload);
-    const state = asString(statusPayload.status) ?? '';
-    if (state === 'Success') {
-      const id = asString(statusPayload.file_id);
-      if (!id) throw new Error('MiniMax 视频任务完成但未返回 file_id');
-      return id;
-    }
-    if (state === 'Fail') {
-      const baseResp = asRecord(statusPayload.base_resp);
-      throw new Error(`MiniMax 视频生成失败：${asString(baseResp?.status_msg) ?? state}`);
-    }
-    return POLL_PENDING;
-  });
-
-  const filePayload = await requestJson(
-    network,
-    `${baseUrl}/files/retrieve?file_id=${encodeURIComponent(fileId)}`,
-    {
-      method: 'GET',
-      headers,
-      signal: req.signal,
-      providerId: req.providerId,
-    },
-  );
-  assertMinimaxOk(filePayload);
-  const downloadUrl = asString(asRecord(filePayload.file)?.download_url) ?? asString(filePayload.download_url);
-  if (!downloadUrl) throw new Error('MiniMax files/retrieve 未返回 download_url');
+    assertMinimaxOk(filePayload);
+    downloadUrl = asString(asRecord(filePayload.file)?.download_url) ?? asString(filePayload.download_url);
+  } catch (error) {
+    if (error instanceof VideoGenerationError) throw error;
+    const msg = error instanceof Error ? error.message : String(error);
+    throw new VideoGenerationError(`${msg} [taskId=${taskId}]`, {
+      stage: 'download',
+      taskId,
+      mayBeBilled: true,
+      cause: error,
+    });
+  }
+  if (!downloadUrl) {
+    throw new VideoGenerationError(`MiniMax files/retrieve 未返回 download_url [taskId=${taskId}]`, {
+      stage: 'download',
+      taskId,
+      mayBeBilled: true,
+    });
+  }
 
   return downloadVideo(network, downloadUrl, {
     signal: req.signal,
@@ -491,24 +610,36 @@ async function generateGoogleVeo(
   const resolvedOp =
     operation.done === true
       ? operation
-      : await pollUntil(req, async () => {
-          if (!opName) throw new Error('Google Veo 未返回 operation name');
-          const pollUrl = /^https?:\/\//.test(opName)
-            ? opName
-            : `${baseUrl}/${opName.replace(/^\/+/, '')}`;
-          const next = await requestJson(network, pollUrl, {
-            method: 'GET',
-            headers,
-            signal: req.signal,
-            providerId: req.providerId,
-          });
-          if (next.done === true) return next;
-          return POLL_PENDING;
-        });
+      : await pollUntil(
+          req,
+          async () => {
+            if (!opName) {
+              throw new VideoGenerationError('Google Veo 未返回 operation name', {
+                stage: 'submit',
+                mayBeBilled: false,
+              });
+            }
+            const pollUrl = /^https?:\/\//.test(opName)
+              ? opName
+              : `${baseUrl}/${opName.replace(/^\/+/, '')}`;
+            const next = await requestJson(network, pollUrl, {
+              method: 'GET',
+              headers,
+              signal: req.signal,
+              providerId: req.providerId,
+            });
+            if (next.done === true) return next;
+            return POLL_PENDING;
+          },
+          opName,
+        );
 
   if (resolvedOp.error) {
     const err = asRecord(resolvedOp.error);
-    throw new Error(`Google Veo 视频生成失败：${asString(err?.message) ?? JSON.stringify(resolvedOp.error)}`);
+    throw new VideoGenerationError(
+      `Google Veo 视频生成失败：${asString(err?.message) ?? JSON.stringify(resolvedOp.error)}`,
+      { stage: 'poll', taskId: opName, mayBeBilled: false },
+    );
   }
 
   const response = asRecord(resolvedOp.response);
@@ -530,255 +661,20 @@ async function generateGoogleVeo(
     };
   }
   const uri = asString(videoObj?.uri);
-  if (!uri) throw new Error('Google Veo 操作完成但未返回视频 uri 或内嵌数据');
+  if (!uri) {
+    throw new VideoGenerationError('Google Veo 操作完成但未返回视频 uri 或内嵌数据', {
+      stage: 'download',
+      taskId: opName,
+      mayBeBilled: true,
+    });
+  }
 
   return downloadVideo(network, uri, {
     headers,
+    authBaseUrl: baseUrl,
     signal: req.signal,
     providerId: req.providerId,
     durationSeconds: req.duration,
     taskId: opName,
   });
-}
-
-async function generateOpenAiVideos(
-  req: VideoGenerationRequest,
-  network: NetworkClient,
-): Promise<VideoGenerationResult> {
-  const baseUrl = trimBase(req.baseUrl || DIRECT_VIDEO_BASE_URLS['openai-video']!);
-  const headers = { authorization: `Bearer ${req.apiKey}` };
-  const submit = await requestJson(network, `${baseUrl}/videos`, {
-    method: 'POST',
-    headers,
-    body: {
-      model: req.model,
-      prompt: req.prompt,
-      ...(req.duration ? { seconds: String(req.duration) } : {}),
-      ...(req.aspectRatio ? { aspect_ratio: req.aspectRatio } : {}),
-      ...(req.resolution ? { resolution: req.resolution } : {}),
-      ...(req.startImage ? { input_reference: toDataUrl(req.startImage) } : {}),
-    },
-    signal: req.signal,
-    providerId: req.providerId,
-  });
-
-  const taskId = asString(submit.id);
-  const directUrl = extractOpenAiVideoUrl(submit);
-  if (directUrl) {
-    return downloadVideo(network, directUrl, {
-      headers,
-      signal: req.signal,
-      providerId: req.providerId,
-      durationSeconds: req.duration,
-      taskId,
-    });
-  }
-  if (!taskId) throw new Error('OpenAI 兼容视频接口既未返回 id 也未返回视频 URL');
-
-  const resolvedUrl = await pollUntil(req, async () => {
-    const statusPayload = await requestJson(
-      network,
-      `${baseUrl}/videos/${encodeURIComponent(taskId)}`,
-      {
-        method: 'GET',
-        headers,
-        signal: req.signal,
-        providerId: req.providerId,
-      },
-    );
-    const state = (asString(statusPayload.status) ?? '').toLowerCase();
-    if (state === 'completed' || state === 'succeeded') {
-      return extractOpenAiVideoUrl(statusPayload) ?? `${baseUrl}/videos/${encodeURIComponent(taskId)}/content`;
-    }
-    if (state === 'failed' || state === 'cancelled' || state === 'error') {
-      const err = asRecord(statusPayload.error);
-      throw new Error(`视频生成失败：${asString(err?.message) ?? asString(statusPayload.error) ?? state}`);
-    }
-    return POLL_PENDING;
-  });
-
-  return downloadVideo(network, resolvedUrl, {
-    headers,
-    signal: req.signal,
-    providerId: req.providerId,
-    durationSeconds: req.duration,
-    taskId,
-  });
-}
-
-function extractOpenAiVideoUrl(payload: Record<string, unknown>): string | undefined {
-  const dataList = Array.isArray(payload.data) ? payload.data : [];
-  const firstData = asRecord(dataList[0]);
-  return (
-    asString(payload.url) ??
-    asString(payload.video_url) ??
-    asString(firstData?.url) ??
-    asString(firstData?.video_url)
-  );
-}
-
-const POLL_PENDING = Symbol('poll-pending');
-
-async function pollUntil<T>(
-  req: VideoGenerationRequest,
-  step: () => Promise<T | typeof POLL_PENDING>,
-): Promise<T> {
-  const intervalMs = req.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
-  const timeoutMs = req.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const deadline = Date.now() + timeoutMs;
-
-  while (true) {
-    if (req.signal?.aborted) {
-      throw new Error('视频生成已取消');
-    }
-    if (Date.now() > deadline) {
-      throw new Error(`视频生成超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`);
-    }
-    const outcome = await step();
-    if (outcome !== POLL_PENDING) return outcome;
-    await sleepWithAbort(intervalMs, req.signal);
-  }
-}
-
-async function requestJson(
-  network: NetworkClient,
-  url: string,
-  options: {
-    method: 'GET' | 'POST';
-    headers: Record<string, string>;
-    body?: Record<string, unknown>;
-    signal?: AbortSignal;
-    providerId?: string;
-  },
-): Promise<Record<string, unknown>> {
-  const signal = combineSignal(options.signal, REQUEST_TIMEOUT_MS);
-  const response = await network.fetch(
-    url,
-    {
-      method: options.method,
-      headers: {
-        ...(options.body ? { 'content-type': 'application/json' } : {}),
-        ...options.headers,
-      },
-      ...(options.body ? { body: JSON.stringify(options.body) } : {}),
-      signal,
-    },
-    { purpose: 'video', providerId: options.providerId },
-  );
-  const text = await response.text();
-  if (!response.ok) {
-    throw new Error(`视频接口 HTTP ${response.status}: ${text.slice(0, 300)}`);
-  }
-  try {
-    const parsed = JSON.parse(text) as unknown;
-    return asRecord(parsed) ?? {};
-  } catch {
-    throw new Error(`视频接口返回的不是 JSON: ${text.slice(0, 200)}`);
-  }
-}
-
-async function downloadVideo(
-  network: NetworkClient,
-  url: string,
-  options: {
-    headers?: Record<string, string>;
-    signal?: AbortSignal;
-    providerId?: string;
-    durationSeconds?: number;
-    taskId?: string;
-  },
-): Promise<VideoGenerationResult> {
-  const response = await network.fetch(
-    url,
-    {
-      ...(options.headers ? { headers: options.headers } : {}),
-      signal: combineSignal(options.signal, DOWNLOAD_TIMEOUT_MS),
-    },
-    { purpose: 'video', providerId: options.providerId },
-  );
-  if (!response.ok) {
-    throw new Error(`下载生成的视频失败: HTTP ${response.status}`);
-  }
-  const contentLength = Number(response.headers.get('content-length') ?? 0);
-  if (Number.isFinite(contentLength) && contentLength > MAX_VIDEO_BYTES) {
-    throw new Error(`生成的视频体积过大（${Math.round(contentLength / (1024 * 1024))} MB），超出 200 MB 上限`);
-  }
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.byteLength === 0) {
-    throw new Error('下载的视频内容为空');
-  }
-  if (bytes.byteLength > MAX_VIDEO_BYTES) {
-    throw new Error(`生成的视频体积过大（${Math.round(bytes.byteLength / (1024 * 1024))} MB），超出 200 MB 上限`);
-  }
-  return {
-    bytes,
-    mimeType: normalizeVideoMime(response.headers.get('content-type')),
-    durationSeconds: options.durationSeconds,
-    taskId: options.taskId,
-  };
-}
-
-function normalizeVideoMime(raw: string | null | undefined): string {
-  const lower = (raw ?? '').toLowerCase();
-  if (lower.includes('webm')) return 'video/webm';
-  return 'video/mp4';
-}
-
-function combineSignal(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
-  const timeout = AbortSignal.timeout(timeoutMs);
-  return signal ? AbortSignal.any([signal, timeout]) : timeout;
-}
-
-function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
-  if (ms <= 0) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new Error('视频生成已取消'));
-      return;
-    }
-    const timer = setTimeout(() => {
-      cleanup();
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      cleanup();
-      reject(new Error('视频生成已取消'));
-    };
-    const cleanup = () => {
-      signal?.removeEventListener('abort', onAbort);
-    };
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
-}
-
-function trimBase(baseUrl: string): string {
-  return baseUrl.replace(/\/+$/, '');
-}
-
-function toDataUrl(image: VideoImageInput): string {
-  return `data:${image.mimeType};base64,${Buffer.from(image.bytes).toString('base64')}`;
-}
-
-function base64Url(input: string): string {
-  return Buffer.from(input, 'utf8').toString('base64url');
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
-function asString(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim().length > 0 ? value : undefined;
-}
-
-function asNumber(value: unknown): number | undefined {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string' && value.trim().length > 0) {
-    const num = Number(value);
-    if (Number.isFinite(num)) return num;
-  }
-  return undefined;
 }

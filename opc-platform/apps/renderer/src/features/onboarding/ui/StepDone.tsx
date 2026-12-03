@@ -1,13 +1,16 @@
 import type { ReactNode } from 'react';
-import { ArrowRight, Globe, MessagesSquare, Palette, Settings2, UserRound } from 'lucide-react';
+import { ArrowRight, Globe, MessagesSquare, Palette, Plug, Settings2, UserRound } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { AssistantToolsSettings } from '@opc/shared/ipc';
+import type { AssistantToolsSettings, McpServerView } from '@opc/shared/ipc';
 import type { ModelDefaults, ProviderConfig } from '@opc/shared/domain';
 import { useCompanyProfile } from '@/entities/company/model/useCompany';
+import { McpConnectorIcon } from '@/features/settings/ui/pages/McpConnectorIcon';
 import {
   SEARCH_PROVIDERS,
   SEARCH_PROVIDER_ORDER,
 } from '@/shared/assistant/searchProviders';
+import { cn } from '@/shared/lib/cn';
+import { isServerAuthReady, matchPresetForServer } from '@/shared/mcp/mcpServiceHelpers';
 import { useUiPrefs } from '@/shared/prefs/useUiPrefs';
 import { THINKING_LEVELS, findProvider } from '@/shared/providers/catalog';
 import { FONT_FAMILIES } from '@/shared/theme/presets';
@@ -36,18 +39,21 @@ interface StepDoneProps {
   defaults: ModelDefaults;
   thinking: string;
   searchSettings: AssistantToolsSettings | null;
+  mcpServers?: McpServerView[];
   onAction: (target: DoneTarget) => void;
 }
 
-/** Live summary of profile, model engine, web search, appearance, and desktop companion. */
+/** Live summary of profile, model engine, web search, lifestyle MCPs, appearance, and companion. */
 export function StepDone({
   providers,
   defaults,
   thinking,
   searchSettings,
+  mcpServers = [],
   onAction,
 }: StepDoneProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const isZh = i18n.language.toLowerCase().startsWith('zh');
   const profile = useCompanyProfile();
   const prefs = useUiPrefs();
 
@@ -70,6 +76,12 @@ export function StepDone({
     searchSettings.enabled[searchSettings.defaultSearch]
       ? searchSettings.defaultSearch
       : enabledSearchProviders[0];
+
+  const readyMcpServers = mcpServers.filter(
+    (server) => server.enabled && isServerAuthReady(server) && !server.error,
+  );
+  const previewMcpServers = readyMcpServers.slice(0, 4);
+  const extraMcpCount = Math.max(0, readyMcpServers.length - previewMcpServers.length);
 
   return (
     <div className="relative">
@@ -176,6 +188,56 @@ export function StepDone({
             </div>
           </div>
         </SummaryCard>
+
+        <SummaryCard label={t('onboarding.done.mcpCard')} delay={0.44} className="sm:col-span-2">
+          {readyMcpServers.length > 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {previewMcpServers.map((server) => {
+                  const preset = matchPresetForServer(server);
+                  const label = preset ? (isZh ? preset.nameZh : preset.nameEn) : server.name;
+                  return (
+                    <span
+                      key={server.name}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface-muted/60 px-2.5 py-1 text-xs font-medium text-ink"
+                    >
+                      <McpConnectorIcon
+                        iconId={preset?.iconId}
+                        serverName={server.name}
+                        target={server.target}
+                        transport={server.transport}
+                        size="sm"
+                      />
+                      <span className="max-w-[9rem] truncate">{label}</span>
+                    </span>
+                  );
+                })}
+                {extraMcpCount > 0 ? (
+                  <span className="rounded-lg bg-surface-muted px-2 py-1 text-xs font-medium text-ink-tertiary">
+                    +{extraMcpCount}
+                  </span>
+                ) : null}
+              </div>
+              <span className="text-xs text-ink-tertiary">
+                {t('onboarding.done.mcpLine', { count: readyMcpServers.length })}
+              </span>
+            </div>
+          ) : (
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-dashed border-line-strong bg-surface-muted text-ink-quaternary">
+                <Plug className="size-4" />
+              </span>
+              <div className="min-w-0">
+                <div className="truncate text-sm-plus font-semibold text-ink">
+                  {t('onboarding.done.noMcp')}
+                </div>
+                <div className="truncate text-xs text-ink-tertiary">
+                  {t('onboarding.done.mcpFallback')}
+                </div>
+              </div>
+            </div>
+          )}
+        </SummaryCard>
       </div>
 
       <div
@@ -212,15 +274,17 @@ const cnRow = (index: number) =>
 function SummaryCard({
   label,
   delay,
+  className,
   children,
 }: {
   label: string;
   delay: number;
+  className?: string;
   children: ReactNode;
 }) {
   return (
     <div
-      className="onb-fade-up rounded-xl border border-line bg-surface px-4 py-3.5"
+      className={cn('onb-fade-up rounded-xl border border-line bg-surface px-4 py-3.5', className)}
       style={{ animationDelay: `${delay}s` }}
     >
       <div className="mb-2 text-xs font-medium text-ink-tertiary">{label}</div>

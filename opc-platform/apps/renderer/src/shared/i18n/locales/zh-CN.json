@@ -940,7 +940,7 @@
     },
     "video": {
       "title": "Video 视频模型",
-      "descProvider": "支持内置 6 家主流视频生成提供商与通用网关，可自定义 Base URL、API Key 并添加自定义模型。",
+      "descProvider": "支持内置 8 套独立视频协议（fal / OpenRouter / 火山方舟 / 可灵 / MiniMax / Google Veo / OpenAI Sora / New-API 中转站），互不干扰。",
       "defaultTitle": "默认视频模型",
       "noDefault": "未选择默认视频模型",
       "noneEnabled": "还没有启用的视频模型",
@@ -957,6 +957,10 @@
       "enableNeedsKey": "先填写 API Key，模型才能启用",
       "keyPlaceholder": "粘贴 API Key",
       "klingKeyHint": "支持填写中转 Bearer Token，或可灵官方 AccessKey:SecretKey（系统自动签发 JWT）。",
+      "openRouterHint": "走 OpenRouter 标准 /api/v1/videos 协议，原生支持首尾帧与在线拉取视频模型目录。",
+      "openaiHint": "严格对齐 OpenAI 官方 /v1/videos（Sora）协议；国内中转站请改用 New-API / 兼容中转站。",
+      "newApiHint": "面向 New-API / One-API 及国内视频聚合中转站（支持多种直链格式与首尾帧适配），请填写中转站 Base URL（如 https://api.example.com/v1）。",
+      "protocolSwitchHint": "切换协议并保存后，会同步更新该自定义服务商下沿用默认协议的视频模型。",
       "currentBaseUrl": "当前生效：{{url}}",
       "protocol": "协议",
       "pricePerSecond": "单价 ($/秒)",
@@ -2209,7 +2213,7 @@
       "image": "Image（图片）",
       "imageHint": "pi 的 image 模型类型；选为默认后用于交付视觉产物。",
       "video": "Video（视频）",
-      "videoHint": "接入多协议视频生成模型（Seedance / Kling / MiniMax H3 / Veo 3.1 / fal / 兼容网关），用于交付视频产物。"
+      "videoHint": "接入多协议视频生成模型（OpenRouter / fal / Seedance / Kling / MiniMax H3 / Veo 3.1 / Sora / New-API 中转），用于交付视频产物。"
     },
     "picker": {
       "search": "搜索模型",
@@ -2732,6 +2736,7 @@
       "profile": "认识你",
       "model": "接入模型",
       "search": "联网搜索",
+      "mcp": "生活服务",
       "general": "外观与伙伴",
       "done": "就绪"
     },
@@ -2849,8 +2854,30 @@
         "unconfigured": "未配置"
       }
     },
+    "mcp": {
+      "eyebrow": "第四步 · 生活扩展",
+      "title": "开启推荐的生活与日常服务",
+      "description": "挑选常用生活与日程服务一键启用，随时可在「设置 › 能力 › 外部服务（MCP）」中增减或管理；暂不需要也可以先跳过。",
+      "statusSummary": "扩展状态",
+      "enabledSummary": "已启用 {{count}} 项",
+      "notConfiguredYet": "暂未启用",
+      "recommendedCount": "共推荐 {{count}} 项生活服务",
+      "npxMissingBanner": "检测到本机尚未安装 Node.js（npx），标注「需 Node.js」的开源工具暂不可启动；OAuth 账号授权服务仍可正常连接。",
+      "installNodeLink": "安装 Node.js 18+",
+      "requiresNode": "需 Node.js",
+      "quickTitle": "免 Key 与一键授权服务",
+      "quickHint": "无需开放平台 Key · 即开即用或浏览器登录",
+      "enableAllZeroKey": "一键启用全部免 Key 工具",
+      "batchProgress": "正在依次启动 {{name}}（{{current}}/{{total}}）…",
+      "batchDone": "已成功启用 {{count}} 项免 Key 生活工具。",
+      "batchPartialError": "已成功启用 {{ok}} 项，以下服务启动失败：{{failed}}（可在「设置 › 外部服务」重试）。",
+      "keySectionTitle": "更多热门生活服务（需填入个人 Key/Token）",
+      "keySectionBadge": "{{count}} 项可选",
+      "keySectionHint": "包含高德地图、麦当劳、瑞幸咖啡、滴滴出行、飞猪，点击卡片附带官方获取指引",
+      "safetyTip": "隐私与安全：所有密钥与授权仅在本机加密保存；涉及下单、领券、叫车等操作默认强制弹窗由你亲自确认后执行。"
+    },
     "general": {
-      "eyebrow": "第四步 · 外观与伙伴",
+      "eyebrow": "第五步 · 外观与伙伴",
       "title": "调整阅读手感与桌面伙伴",
       "description": "主题、内嵌高清字体、字号和桌面伙伴 Buddy 均可实时预览并保存。",
       "theme": "界面主题",
@@ -2882,6 +2909,10 @@
       "searchFallback": "可在「设置 › 联网与常用工具」随时开启",
       "buddyOn": "桌面伙伴 Buddy 已开启",
       "buddyOff": "桌面伙伴 Buddy 已隐藏",
+      "mcpCard": "生活与扩展服务（MCP）",
+      "mcpLine": "已就绪 {{count}} 项服务",
+      "noMcp": "暂未接入",
+      "mcpFallback": "可在「设置 › 能力 › 外部服务（MCP）」按需启用",
       "actionChat": "开始第一次对话",
       "actionChatSub": "直接丢出问题或目标，简单问题秒答、复杂事后台推进",
       "actionSettings": "前往模型与能力设置",

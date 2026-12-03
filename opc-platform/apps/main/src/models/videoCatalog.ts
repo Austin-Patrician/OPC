@@ -1,28 +1,20 @@
-import type { CatalogModel } from '@opc/shared/domain';
+import { VIDEO_PROTOCOLS, type CatalogModel, type VideoProtocol } from '@opc/shared/domain';
 
-/** Wire protocols supported by the video generation engine. Mirrors `ModelOption.api`. */
-export const VIDEO_PROTOCOLS = [
-  'fal-queue',
-  'volcengine-ark-video',
-  'kling-video',
-  'minimax-video',
-  'google-veo',
-  'openai-videos',
-] as const;
-
-export type VideoProtocol = (typeof VIDEO_PROTOCOLS)[number];
+export { VIDEO_PROTOCOLS, type VideoProtocol };
 
 /**
- * First-party & gateway video providers shipped out of the box with verified November 2026
+ * First-party & gateway video providers shipped out of the box with verified
  * model IDs and official per-second USD reference pricing.
  */
 export const DIRECT_VIDEO_BASE_URLS: Record<string, string> = {
   fal: 'https://queue.fal.run',
+  openrouter: 'https://openrouter.ai/api/v1',
   'volcengine-ark': 'https://ark.cn-beijing.volces.com/api/v3',
   kling: 'https://api.klingai.com',
   minimax: 'https://api.minimaxi.com/v1',
   google: 'https://generativelanguage.googleapis.com/v1beta',
   'openai-video': 'https://api.openai.com/v1',
+  'new-api-video': '',
 };
 
 export const DIRECT_VIDEO_MODELS: Record<string, CatalogModel[]> = {
@@ -267,6 +259,57 @@ export const DIRECT_VIDEO_MODELS: Record<string, CatalogModel[]> = {
       type: 'video',
       api: 'openai-videos',
       usdPerSecond: 0.3,
+    },
+  ],
+  openrouter: [
+    {
+      id: 'bytedance/seedance-2.5',
+      name: 'Seedance 2.5 (OpenRouter)',
+      type: 'video',
+      api: 'openrouter-videos',
+      usdPerSecond: 0.216,
+    },
+    {
+      id: 'bytedance/seedance-2.0',
+      name: 'Seedance 2.0 (OpenRouter)',
+      type: 'video',
+      api: 'openrouter-videos',
+      usdPerSecond: 0.142,
+    },
+    {
+      id: 'bytedance/seedance-2.0-fast',
+      name: 'Seedance 2.0 Fast (OpenRouter)',
+      type: 'video',
+      api: 'openrouter-videos',
+      usdPerSecond: 0.114,
+    },
+    {
+      id: 'bytedance/seedance-2.0-mini',
+      name: 'Seedance 2.0 Mini (OpenRouter)',
+      type: 'video',
+      api: 'openrouter-videos',
+      usdPerSecond: 0.071,
+    },
+    {
+      id: 'google/veo-3.1',
+      name: 'Google Veo 3.1 (OpenRouter)',
+      type: 'video',
+      api: 'openrouter-videos',
+      usdPerSecond: 0.4,
+    },
+    {
+      id: 'google/veo-3.1-fast',
+      name: 'Google Veo 3.1 Fast (OpenRouter)',
+      type: 'video',
+      api: 'openrouter-videos',
+      usdPerSecond: 0.15,
+    },
+    {
+      id: 'google/veo-3.1-lite',
+      name: 'Google Veo 3.1 Lite (OpenRouter)',
+      type: 'video',
+      api: 'openrouter-videos',
+      usdPerSecond: 0.05,
     },
   ],
 };

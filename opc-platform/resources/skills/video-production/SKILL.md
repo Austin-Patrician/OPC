@@ -57,6 +57,7 @@ Key execution rules:
 - Use **`endImagePath`** when a controlled morph or start-to-end camera reveal is required (for supported models like Veo 3.1 First-Last Frame, Kling, Seedance).
 - Use `generateAudio: true` only for shots needing environmental SFX/dialogue; otherwise keep `generateAudio: false` and layer clean voiceover + BGM in Stage 5.
 - Write each raw shot to `./shots/shot-01.mp4`, `./shots/shot-02.mp4`, etc.
+- **Never auto-retry after remote task creation or download failure**: if `generate_video` fails after a remote `taskId` was created (e.g. polling timeout or video download error), stop immediately and report the exact error and `taskId` to the user instead of re-calling `generate_video` (retrying submits and bills a second generation).
 
 ---
 

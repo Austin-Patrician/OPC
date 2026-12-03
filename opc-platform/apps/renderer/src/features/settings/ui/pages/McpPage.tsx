@@ -1,11 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Loader2, Plus, RefreshCw, X } from 'lucide-react';
+import { Plus, RefreshCw, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { McpServerDraft, McpServerView, McpToolView } from '@opc/shared/ipc';
 import {
-  findMcpConnectorById,
-  findMcpConnectorByServerName,
-  findMcpConnectorByUrl,
   getPresetTransport,
   MCP_CONNECTOR_CATALOG,
   MCP_CONNECTOR_CATEGORIES,
@@ -15,6 +12,13 @@ import {
 import { FilterPills, FilterToolbar } from '@/features/capabilities/ui/CapabilityPrimitives';
 import { buttonClass, PageHeader } from '@/features/settings/ui/kit';
 import { cn } from '@/shared/lib/cn';
+import { McpOAuthWaitingBanner } from '@/shared/mcp/McpOAuthWaitingBanner';
+import {
+  authKindOfServer,
+  isServerAuthReady,
+  matchPresetForServer,
+  serverNeedsAttention,
+} from '@/shared/mcp/mcpServiceHelpers';
 import { McpCustomServerModal } from './McpCustomServerModal';
 import { McpSecretSetupDialog } from './McpSecretSetupDialog';
 import { McpServerManageDialog } from './McpServerManageDialog';
@@ -22,46 +26,6 @@ import { McpServiceCard, type UnifiedMcpService } from './McpServiceCard';
 
 type ViewFilter = 'all' | 'connected' | 'oauth' | 'secret';
 type CategoryFilter = 'all' | McpConnectorCategory | 'custom';
-
-function matchPresetForServer(server: McpServerView): McpConnectorPreset | undefined {
-  return (
-    findMcpConnectorById(server.connectorId) ??
-    findMcpConnectorByServerName(server.name) ??
-    (server.transport === 'http' ? findMcpConnectorByUrl(server.target) : undefined)
-  );
-}
-
-function authKindOfServer(server: McpServerView): 'oauth' | 'secret' | 'none' {
-  if (
-    server.authStatus === 'signed-in' ||
-    server.authStatus === 'signed-out' ||
-    server.authStatus === 'needs-reauth' ||
-    server.oauthConfigured
-  ) {
-    return 'oauth';
-  }
-  if (server.authStatus === 'secret-configured' || server.authStatus === 'secret-missing') {
-    return 'secret';
-  }
-  return 'none';
-}
-
-function isServerAuthReady(server: McpServerView): boolean {
-  return (
-    server.authStatus === 'signed-in' ||
-    server.authStatus === 'secret-configured' ||
-    server.authStatus === 'none'
-  );
-}
-
-function serverNeedsAttention(server: McpServerView): boolean {
-  return (
-    Boolean(server.error) ||
-    server.authStatus === 'needs-reauth' ||
-    server.authStatus === 'signed-out' ||
-    server.authStatus === 'secret-missing'
-  );
-}
 
 /**
  * 外部服务（MCP）统一视图：
@@ -85,8 +49,6 @@ export function McpPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [busyPresetId, setBusyPresetId] = useState<string | null>(null);
   const [activeLoginServer, setActiveLoginServer] = useState<string | null>(null);
-  const [showManualCallback, setShowManualCallback] = useState(false);
-  const [manualCallbackUrl, setManualCallbackUrl] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -163,8 +125,6 @@ export function McpPage() {
   const connectOAuthPreset = async (preset: McpConnectorPreset) => {
     setBusyPresetId(preset.id);
     setActiveLoginServer(preset.serverName);
-    setShowManualCallback(false);
-    setManualCallbackUrl('');
     setError(null);
     setNotice(
       t('settings.mcp.waitingBrowserAuth', {
@@ -201,7 +161,6 @@ export function McpPage() {
     } finally {
       setBusyPresetId(null);
       setActiveLoginServer(null);
-      setShowManualCallback(false);
     }
   };
 
@@ -297,8 +256,6 @@ export function McpPage() {
   const signIn = async (name: string) => {
     setBusy(`auth:${name}`);
     setActiveLoginServer(name);
-    setShowManualCallback(false);
-    setManualCallbackUrl('');
     setError(null);
     setNotice(t('settings.mcp.waitingBrowserAuth', { name }));
     try {
@@ -312,28 +269,26 @@ export function McpPage() {
     } finally {
       setBusy(null);
       setActiveLoginServer(null);
-      setShowManualCallback(false);
     }
   };
 
   const cancelLogin = async (name: string) => {
     await window.opc?.mcp.cancelLogin(name);
     setActiveLoginServer(null);
-    setShowManualCallback(false);
     setNotice(t('settings.mcp.authCancelled'));
   };
 
-  const submitManualCallback = async () => {
-    if (!activeLoginServer || !manualCallbackUrl.trim()) return;
+  const submitManualCallbackUrl = async (redirectUrl: string): Promise<boolean> => {
+    if (!activeLoginServer || !redirectUrl.trim()) return false;
     const res = await window.opc!.mcp.completeLoginWithUrl(
       activeLoginServer,
-      manualCallbackUrl.trim(),
+      redirectUrl.trim(),
     );
     if (!res.ok) {
       setError(t('settings.mcp.manualCallbackFailed'));
-    } else {
-      setManualCallbackUrl('');
+      return false;
     }
+    return true;
   };
 
   const signOut = async (name: string) => {
@@ -625,49 +580,11 @@ export function McpPage() {
         ) : null}
 
         {activeLoginServer ? (
-          <div className="space-y-2.5 rounded-xl border border-accent/30 bg-accent-soft/40 px-4 py-3 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-ink">
-                <Loader2 className="size-3.5 animate-spin text-accent-ink" />
-                <span>{t('settings.mcp.waitingBrowserAuth', { name: activeLoginServer })}</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowManualCallback((v) => !v)}
-                  className={buttonClass.secondary}
-                >
-                  {t('settings.mcp.manualCallbackToggle')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void cancelLogin(activeLoginServer)}
-                  className={buttonClass.secondary}
-                >
-                  {t('settings.mcp.cancelAuth')}
-                </button>
-              </div>
-            </div>
-
-            {showManualCallback ? (
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <input
-                  value={manualCallbackUrl}
-                  onChange={(e) => setManualCallbackUrl(e.target.value)}
-                  placeholder="http://127.0.0.1:.../callback?code=...&state=..."
-                  className="h-8 min-w-[16rem] flex-1 rounded-lg border border-line bg-surface px-2.5 font-mono text-xs text-ink outline-none focus:border-accent"
-                />
-                <button
-                  type="button"
-                  disabled={!manualCallbackUrl.trim()}
-                  onClick={() => void submitManualCallback()}
-                  className={buttonClass.primary}
-                >
-                  {t('settings.mcp.manualCallbackSubmit')}
-                </button>
-              </div>
-            ) : null}
-          </div>
+          <McpOAuthWaitingBanner
+            serverLabel={activeLoginServer}
+            onCancel={() => cancelLogin(activeLoginServer)}
+            onSubmitCallback={submitManualCallbackUrl}
+          />
         ) : notice ? (
           <div className="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface-muted/50 px-4 py-2.5 text-xs text-ink-secondary">
             <span>{notice}</span>

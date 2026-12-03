@@ -1,22 +1,14 @@
 import {
   hasProviderKeyForScope,
+  VIDEO_PROTOCOLS,
   type CatalogModel,
   type CatalogProvider,
   type ModelOption,
   type ProviderConfig,
+  type VideoProtocol,
 } from '@opc/shared/domain';
 
-/** Wire protocols a video model can speak. Mirrors `ModelOption.api`. */
-export const VIDEO_PROTOCOLS = [
-  'fal-queue',
-  'volcengine-ark-video',
-  'kling-video',
-  'minimax-video',
-  'google-veo',
-  'openai-videos',
-] as const;
-
-export type VideoProtocol = (typeof VIDEO_PROTOCOLS)[number];
+export { VIDEO_PROTOCOLS, type VideoProtocol };
 
 export interface VideoProviderPreset {
   id: string;
@@ -27,7 +19,7 @@ export interface VideoProviderPreset {
 }
 
 /**
- * Fallback & display-name presets for the 6 built-in video providers, pre-filled
+ * Fallback & display-name presets for built-in video providers, pre-filled
  * with verified 2026 per-second USD reference pricing.
  */
 export const VIDEO_PROVIDER_PRESETS: readonly VideoProviderPreset[] = [
@@ -50,6 +42,21 @@ export const VIDEO_PROVIDER_PRESETS: readonly VideoProviderPreset[] = [
       { id: 'bytedance/seedance-2.0/fast/image-to-video', name: 'Seedance 2.0 Fast (图生视频)', type: 'video', api: 'fal-queue', usdPerSecond: 0.114 },
       { id: 'minimax/h3-max/text-to-video', name: 'MiniMax H3 Max', type: 'video', api: 'fal-queue', usdPerSecond: 0.06 },
       { id: 'minimax/h3-max-turbo/text-to-video', name: 'MiniMax H3 Max Turbo', type: 'video', api: 'fal-queue', usdPerSecond: 0.04 },
+    ],
+  },
+  {
+    id: 'openrouter',
+    name: 'OpenRouter',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    api: 'openrouter-videos',
+    models: [
+      { id: 'bytedance/seedance-2.5', name: 'Seedance 2.5 (OpenRouter)', type: 'video', api: 'openrouter-videos', usdPerSecond: 0.216 },
+      { id: 'bytedance/seedance-2.0', name: 'Seedance 2.0 (OpenRouter)', type: 'video', api: 'openrouter-videos', usdPerSecond: 0.142 },
+      { id: 'bytedance/seedance-2.0-fast', name: 'Seedance 2.0 Fast (OpenRouter)', type: 'video', api: 'openrouter-videos', usdPerSecond: 0.114 },
+      { id: 'bytedance/seedance-2.0-mini', name: 'Seedance 2.0 Mini (OpenRouter)', type: 'video', api: 'openrouter-videos', usdPerSecond: 0.071 },
+      { id: 'google/veo-3.1', name: 'Google Veo 3.1 (OpenRouter)', type: 'video', api: 'openrouter-videos', usdPerSecond: 0.4 },
+      { id: 'google/veo-3.1-fast', name: 'Google Veo 3.1 Fast (OpenRouter)', type: 'video', api: 'openrouter-videos', usdPerSecond: 0.15 },
+      { id: 'google/veo-3.1-lite', name: 'Google Veo 3.1 Lite (OpenRouter)', type: 'video', api: 'openrouter-videos', usdPerSecond: 0.05 },
     ],
   },
   {
@@ -104,13 +111,20 @@ export const VIDEO_PROVIDER_PRESETS: readonly VideoProviderPreset[] = [
   },
   {
     id: 'openai-video',
-    name: '通用视频网关（OpenAI-Compatible）',
+    name: 'OpenAI（Sora）',
     baseUrl: 'https://api.openai.com/v1',
     api: 'openai-videos',
     models: [
       { id: 'sora-2', name: 'Sora 2', type: 'video', api: 'openai-videos', usdPerSecond: 0.1 },
       { id: 'sora-2-pro', name: 'Sora 2 Pro', type: 'video', api: 'openai-videos', usdPerSecond: 0.3 },
     ],
+  },
+  {
+    id: 'new-api-video',
+    name: 'New-API / 兼容中转站',
+    baseUrl: '',
+    api: 'new-api-videos',
+    models: [],
   },
 ];
 

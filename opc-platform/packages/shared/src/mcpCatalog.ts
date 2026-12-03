@@ -748,6 +748,40 @@ export function findMcpConnectorByUrl(url: string | undefined): McpConnectorPres
   );
 }
 
+/**
+ * Curated lifestyle & everyday MCP connector presets featured in first-run onboarding.
+ *
+ * - `quick`: zero-key community stdio tools and personal OAuth 2.1 services (low friction).
+ * - `key`: high-frequency lifestyle services requiring a personal vendor API key/token.
+ */
+export const ONBOARDING_LIFESTYLE_PRESET_IDS = {
+  zh: {
+    quick: ['trends-hub', 'howtocook', '12306', 'variflight', 'dida365', 'notion'],
+    key: ['amap', 'mcdonalds', 'luckin', 'didi', 'fliggy'],
+  },
+  global: {
+    quick: ['todoist', 'ticktick', 'notion', 'readwise', 'trends-hub', 'variflight'],
+    key: [] as readonly string[],
+  },
+} as const;
+
+/** Returns ordered onboarding lifestyle presets tailored to the active UI locale. */
+export function getOnboardingLifestylePresets(locale: string): {
+  quickPresets: McpConnectorPreset[];
+  keyPresets: McpConnectorPreset[];
+} {
+  const isZh = locale.toLowerCase().startsWith('zh');
+  const bucket = isZh ? ONBOARDING_LIFESTYLE_PRESET_IDS.zh : ONBOARDING_LIFESTYLE_PRESET_IDS.global;
+  const pick = (ids: readonly string[]) =>
+    ids
+      .map((id) => findMcpConnectorById(id))
+      .filter((entry): entry is McpConnectorPreset => entry !== undefined);
+  return {
+    quickPresets: pick(bucket.quick),
+    keyPresets: pick(bucket.key),
+  };
+}
+
 const READ_ONLY_TOOL_PREFIX_RE =
   /^(?:get|list|query|search|find|fetch|read|show|view|check|preview|estimate|calc|calculate|describe|inspect|browse)(?:[_-]|[A-Z]|$)/;
 

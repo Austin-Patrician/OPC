@@ -70,6 +70,7 @@ export const PROVIDER_VISUALS: Record<string, ProviderVisual> = {
   // TypeSafe is classifier-only, so this mark shows on Settings → Decision.
   typesafe: { icon: 'typesafeai.svg', color: '#1F2937', initials: 'TS' },
   fal: { color: '#111827', initials: 'FA' },
+  'new-api-video': { color: '#4F46E5', initials: 'NA' },
   // Web search providers used in Onboarding & Settings → 联网与常用工具.
   exa: { icon: 'exa-color.svg', color: '#1F40ED', initials: 'EX' },
   tavily: { icon: 'tavily-color.svg', color: '#468BFF', initials: 'TV' },

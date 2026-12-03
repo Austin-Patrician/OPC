@@ -9,12 +9,13 @@ import { useOnboardingData } from '../model/useOnboardingData';
 import { AuroraBackdrop, Kbd } from './onboardingUi';
 import { StepDone, type DoneTarget } from './StepDone';
 import { StepGeneral } from './StepGeneral';
+import { StepMcp } from './StepMcp';
 import { StepModel } from './StepModel';
 import { StepProfile } from './StepProfile';
 import { StepSearch } from './StepSearch';
 import { WelcomeHero } from './WelcomeHero';
 
-const VIEWS = ['profile', 'model', 'search', 'general', 'done'] as const;
+const VIEWS = ['profile', 'model', 'search', 'mcp', 'general', 'done'] as const;
 type ViewId = (typeof VIEWS)[number];
 
 const ROUTES: Record<DoneTarget, string> = { chat: '/chat', settings: '/settings?page=llm' };
@@ -30,7 +31,7 @@ export function OnboardingGuide() {
 
 /**
  * First-run personal assistant guide:
- * 1. Profile & reply tone → 2. AI Model → 3. Web search → 4. Appearance & Buddy → 5. Ready.
+ * 1. Profile & reply tone → 2. AI Model → 3. Web search → 4. Lifestyle MCPs → 5. Appearance & Buddy → 6. Ready.
  */
 function OnboardingDialog() {
   const { t } = useTranslation();
@@ -99,6 +100,7 @@ function OnboardingDialog() {
     const onKey = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
       const target = event.target as HTMLElement | null;
+      if (target?.closest('dialog[open]') || document.querySelector('dialog[open]')) return;
       const tag = target?.tagName;
       if (
         event.key === 'Enter' &&
@@ -136,7 +138,7 @@ function OnboardingDialog() {
     currentId === 'done' ? t('onboarding.finish') : t('onboarding.next');
 
   const skipLabel =
-    currentId === 'model' || currentId === 'search'
+    currentId === 'model' || currentId === 'search' || currentId === 'mcp'
       ? t('onboarding.laterConfig')
       : t('onboarding.skipStep');
 
@@ -148,6 +150,8 @@ function OnboardingDialog() {
         return <StepModel />;
       case 'search':
         return <StepSearch />;
+      case 'mcp':
+        return <StepMcp />;
       case 'general':
         return <StepGeneral />;
       case 'done':
@@ -157,6 +161,7 @@ function OnboardingDialog() {
             defaults={data.defaults}
             thinking={data.thinking}
             searchSettings={data.searchSettings}
+            mcpServers={data.mcpServers}
             onAction={complete}
           />
         );
