@@ -2123,3 +2123,12 @@ dialog.mcp-modal-dialog::backdrop {
     display: none;
   }
 }
+
+/* Native <dialog> modal scroll containment (modern-web-guidance: dialog) */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}

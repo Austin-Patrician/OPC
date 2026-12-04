@@ -19,6 +19,13 @@ import {
   type BuddyOverlayState,
   type UsageFilter,
   type UsageReport,
+  type RemoteBrowserTakeoverView,
+  type RemoteDeviceTierView,
+  type RemotePairedDeviceView,
+  type RemotePairingRequestItem,
+  type RemotePairingSessionResult,
+  type RemoteSettingsView,
+  type RemoteStatusView,
 } from "@opc/shared/ipc";
 import type { OcrSettings } from "@opc/shared/ocr";
 import type { ShortcutSettingsPatch, ShortcutSnapshot } from "@opc/shared/shortcuts";
@@ -905,6 +912,44 @@ const bridge: OpcBridge = {
       ipcRenderer.on(IPC.shortcuts.summonedEvent, handler);
       return () => {
         ipcRenderer.off(IPC.shortcuts.summonedEvent, handler);
+      };
+    },
+  },
+  remote: {
+    getStatus: () => ipcRenderer.invoke(IPC.remote.getStatus) as Promise<RemoteStatusView>,
+    updateSettings: (patch: Partial<RemoteSettingsView>) =>
+      ipcRenderer.invoke(IPC.remote.updateSettings, patch) as Promise<RemoteStatusView>,
+    createPairingSession: () =>
+      ipcRenderer.invoke(IPC.remote.createPairingSession) as Promise<RemotePairingSessionResult>,
+    approvePairing: (requestId: string, tier?: RemoteDeviceTierView) =>
+      ipcRenderer.invoke(IPC.remote.approvePairing, { requestId, ...(tier ? { tier } : {}) }) as Promise<boolean>,
+    rejectPairing: (requestId: string) =>
+      ipcRenderer.invoke(IPC.remote.rejectPairing, requestId) as Promise<boolean>,
+    setDeviceTier: (deviceId: string, tier: RemoteDeviceTierView) =>
+      ipcRenderer.invoke(IPC.remote.setDeviceTier, { deviceId, tier }) as Promise<RemotePairedDeviceView>,
+    revokeDevice: (deviceId: string) =>
+      ipcRenderer.invoke(IPC.remote.revokeDevice, deviceId) as Promise<boolean>,
+    disconnectBrowserTakeover: () =>
+      ipcRenderer.invoke(IPC.remote.disconnectBrowserTakeover) as Promise<void>,
+    onChanged: (listener: (status: RemoteStatusView) => void) => {
+      const handler = (_event: IpcRendererEvent, status: RemoteStatusView) => listener(status);
+      ipcRenderer.on(IPC.remote.changedEvent, handler);
+      return () => {
+        ipcRenderer.off(IPC.remote.changedEvent, handler);
+      };
+    },
+    onPairingRequest: (listener: (request: RemotePairingRequestItem) => void) => {
+      const handler = (_event: IpcRendererEvent, req: RemotePairingRequestItem) => listener(req);
+      ipcRenderer.on(IPC.remote.pairingRequestEvent, handler);
+      return () => {
+        ipcRenderer.off(IPC.remote.pairingRequestEvent, handler);
+      };
+    },
+    onBrowserTakeover: (listener: (state: RemoteBrowserTakeoverView) => void) => {
+      const handler = (_event: IpcRendererEvent, state: RemoteBrowserTakeoverView) => listener(state);
+      ipcRenderer.on(IPC.remote.browserTakeoverEvent, handler);
+      return () => {
+        ipcRenderer.off(IPC.remote.browserTakeoverEvent, handler);
       };
     },
   },

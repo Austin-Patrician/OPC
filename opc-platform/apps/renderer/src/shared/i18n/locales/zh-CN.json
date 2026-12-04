@@ -506,6 +506,7 @@
       "channelWecom": "企业微信",
       "channelTelegram": "Telegram",
       "channelGitHub": "GitHub",
+      "remote": "手机远程连接",
       "triage": "事件调度",
       "watchdog": "进展监督",
       "memory": "它记得什么",

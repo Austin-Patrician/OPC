@@ -56,6 +56,9 @@ const UsagePage = lazy(() =>
 const GuidePage = lazy(() =>
   import('./pages/GuidePage').then((mod) => ({ default: mod.GuidePage })),
 );
+const RemoteDevicesPage = lazy(() =>
+  import('./pages/RemoteDevicesPage').then((mod) => ({ default: mod.RemoteDevicesPage })),
+);
 import { useTranslation } from 'react-i18next';
 import { BookOpen, Boxes, Brain, Cpu, Globe, Info, Monitor, Settings2, Share2 } from 'lucide-react';
 import { ChannelBrandIcon } from '@/shared/icons/ChannelBrandIcon';
@@ -215,6 +218,7 @@ export function SettingsShell() {
       icon: Share2,
       color: '#0A84FF',
       pages: [
+        { id: 'remote', label: t('settings.page.remote') },
         { id: 'channelFeishu', label: t('settings.page.channelFeishu'), channelId: 'feishu' },
         { id: 'channelDingtalk', label: t('settings.page.channelDingtalk'), channelId: 'dingtalk' },
         { id: 'channelSlack', label: t('settings.page.channelSlack'), channelId: 'slack' },
@@ -349,6 +353,8 @@ export function SettingsShell() {
             onChannelsUpdate={setChannelViews}
           />
         );
+      case 'remote':
+        return <RemoteDevicesPage />;
       case 'llm':
         return <LlmPage />;
       case 'image':

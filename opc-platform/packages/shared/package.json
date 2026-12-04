@@ -5,11 +5,13 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./buddy/*": "./src/assets/buddy/*",
     "./domain": "./src/domain.ts",
     "./ipc": "./src/ipc.ts",
     "./mcpCatalog": "./src/mcpCatalog.ts",
     "./ocr": "./src/ocr.ts",
     "./shortcuts": "./src/shortcuts.ts",
+    "./themePresets": "./src/themePresets.ts",
     "./trace": "./src/trace.ts"
   },
   "scripts": {

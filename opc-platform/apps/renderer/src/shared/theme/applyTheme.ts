@@ -1,15 +1,12 @@
-import { FONT_SCALES } from './presets';
-import type { AppearancePrefs, FontScaleId, ResolvedTheme, ThemeMode } from './types';
+import { fontSizePercent } from '@opc/shared/themePresets';
+import type { AppearancePrefs, ResolvedTheme, ThemeMode } from './types';
+
+export { fontSizePercent };
 
 /** Pure: turns a preference + OS signal into the concrete theme to render. */
 export function resolveTheme(mode: ThemeMode, prefersDark: boolean): ResolvedTheme {
   if (mode === 'system') return prefersDark ? 'dark' : 'light';
   return mode;
-}
-
-/** Pure: interface scale as a CSS percentage. Unknown ids fall back to 100%. */
-export function fontSizePercent(scale: FontScaleId): number {
-  return FONT_SCALES.find((item) => item.id === scale)?.percent ?? 100;
 }
 
 export interface ApplyThemeOptions {

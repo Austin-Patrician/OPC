@@ -1,11 +1,11 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import type { AssistantActivityPhase } from '@opc/shared/ipc';
-import completedClip from '@/assets/buddy/completed.webp';
-import errorClip from '@/assets/buddy/error.webp';
-import idleClip from '@/assets/buddy/idle.webp';
-import staticBear from '@/assets/buddy/static.webp';
-import thinkingClip from '@/assets/buddy/thinking.webp';
-import workingClip from '@/assets/buddy/working.webp';
+import completedClip from '@opc/shared/buddy/completed.webp';
+import errorClip from '@opc/shared/buddy/error.webp';
+import idleClip from '@opc/shared/buddy/idle.webp';
+import staticBear from '@opc/shared/buddy/static.webp';
+import thinkingClip from '@opc/shared/buddy/thinking.webp';
+import workingClip from '@opc/shared/buddy/working.webp';
 
 export type BuddyClipKey = 'idle' | 'thinking' | 'working' | 'completed' | 'error';
 

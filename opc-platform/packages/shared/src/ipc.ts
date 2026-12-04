@@ -426,6 +426,19 @@ export const IPC = {
     prefsPatchEvent: "buddy:prefsPatch",
     navigateEvent: "buddy:navigate",
   },
+  remote: {
+    getStatus: "remote:getStatus",
+    updateSettings: "remote:updateSettings",
+    createPairingSession: "remote:createPairingSession",
+    approvePairing: "remote:approvePairing",
+    rejectPairing: "remote:rejectPairing",
+    setDeviceTier: "remote:setDeviceTier",
+    revokeDevice: "remote:revokeDevice",
+    disconnectBrowserTakeover: "remote:disconnectBrowserTakeover",
+    changedEvent: "remote:changed",
+    pairingRequestEvent: "remote:pairingRequest",
+    browserTakeoverEvent: "remote:browserTakeover",
+  },
 } as const;
 
 export interface ChatSnapshot {
@@ -1545,6 +1558,7 @@ export interface OpcBridge {
   notifications: NotificationsBridge;
   updates: UpdatesBridge;
   shortcuts: ShortcutsBridge;
+  remote?: RemoteBridge;
   diagnostics: {
     report(): Promise<DiagnosticsReport>;
   };
@@ -2138,4 +2152,88 @@ export interface ThreadsBridge {
   }): Promise<"live" | "next-attempt" | "new-task">;
   /** 关掉一条工作线（你手动收尾）。 */
   close(threadId: string): Promise<WorkThread>;
+}
+
+export type RemoteDeviceTierView = "standard" | "browser_takeover";
+
+export interface RemoteSettingsView {
+  enabled: boolean;
+  lanPort: number;
+  allowLan: boolean;
+  customEndpointUrl: string;
+  relayUrl: string;
+  preventAppSuspension: boolean;
+  defaultTier: RemoteDeviceTierView;
+}
+
+export interface RemotePairedDeviceView {
+  id: string;
+  name: string;
+  platform: "android";
+  signPubB64: string;
+  tier: RemoteDeviceTierView;
+  createdAt: number;
+  lastSeenAt: number | null;
+  lastIp: string | null;
+  revokedAt: number | null;
+  online?: boolean;
+}
+
+export interface RemotePairingRequestItem {
+  requestId: string;
+  sessionId: string;
+  deviceId: string;
+  deviceName: string;
+  platform: "android";
+  remoteIp: string;
+  requestedAt: number;
+  expiresAt: number;
+}
+
+export interface RemoteBrowserTakeoverView {
+  active: boolean;
+  deviceId?: string;
+  deviceName?: string;
+  targetId?: string;
+  url?: string;
+  title?: string;
+  startedAt?: number;
+}
+
+export interface RemoteStatusView {
+  settings: RemoteSettingsView;
+  running: boolean;
+  hostId: string;
+  hostName: string;
+  hostSignPub: string;
+  listenPort: number | null;
+  lanUrls: string[];
+  relayState: "disabled" | "disconnected" | "connecting" | "connected" | "error";
+  relayError?: string;
+  devices: RemotePairedDeviceView[];
+  onlineDeviceIds: string[];
+  pendingPairings: RemotePairingRequestItem[];
+  browserTakeover: RemoteBrowserTakeoverView;
+  lastError?: string;
+}
+
+export interface RemotePairingSessionResult {
+  sessionId: string;
+  qrUri: string;
+  manualCode: string;
+  expiresAt: number;
+}
+
+export interface RemoteBridge {
+  getStatus(): Promise<RemoteStatusView>;
+  updateSettings(patch: Partial<RemoteSettingsView>): Promise<RemoteStatusView>;
+  createPairingSession(): Promise<RemotePairingSessionResult>;
+  approvePairing(requestId: string, tier?: RemoteDeviceTierView): Promise<boolean>;
+  rejectPairing(requestId: string): Promise<boolean>;
+  setDeviceTier(deviceId: string, tier: RemoteDeviceTierView): Promise<RemotePairedDeviceView>;
+  revokeDevice(deviceId: string): Promise<boolean>;
+  disconnectBrowserTakeover(): Promise<void>;
+  onChanged(listener: (status: RemoteStatusView) => void): () => void;
+  onPairingRequest(listener: (request: RemotePairingRequestItem) => void): () => void;
+  onBrowserTakeover(listener: (state: RemoteBrowserTakeoverView) => void): () => void;
 }

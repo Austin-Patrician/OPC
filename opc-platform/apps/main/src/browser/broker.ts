@@ -75,6 +75,14 @@ interface CdpTargetInfo {
   type?: string;
   title?: string;
   url?: string;
+  webSocketDebuggerUrl?: string;
+}
+
+export interface BrowserCdpPageTarget {
+  id: string;
+  title: string;
+  url: string;
+  webSocketDebuggerUrl: string;
 }
 
 const NAVIGATION_COMMANDS = new Set(['click', 'dblclick', 'fill', 'type', 'press', 'select', 'tab', 'batch']);
@@ -938,6 +946,56 @@ export class BrowserBroker {
     this.install.refresh();
     return this.status();
   };
+
+  /** Resolves the active local Chrome DevTools HTTP endpoint (`http://127.0.0.1:<port>`). */
+  async getCdpBaseUrl(options: { launchManagedIfStopped?: boolean } = {}): Promise<string | null> {
+    const current = this.settings();
+    if (!current.enabled) return null;
+    if (current.mode === 'managed') {
+      let port = await this.existingManagedPort();
+      if (!port && options.launchManagedIfStopped) {
+        const launched = await this.ensureManagedBrowser();
+        port = launched?.port;
+      }
+      return port ? `http://127.0.0.1:${port}` : null;
+    }
+    if (current.mode === 'attach') {
+      if (current.attachMethod === 'cdp') {
+        return cdpHttpBase(current.cdpEndpoint);
+      }
+      const diag = await this.testConnection();
+      if (diag.ok && diag.cdpUrl) {
+        const wsMatch = diag.cdpUrl.match(/^ws:\/\/([^/]+)/i);
+        if (wsMatch?.[1]) return `http://${wsMatch[1]}`;
+        return cdpHttpBase(diag.cdpUrl);
+      }
+    }
+    return null;
+  }
+
+  /** Lists live CDP page targets with their direct page-level WebSocket debugger URLs. */
+  async listCdpPageTargets(options: { launchManagedIfStopped?: boolean } = {}): Promise<BrowserCdpPageTarget[]> {
+    const base = await this.getCdpBaseUrl(options);
+    if (!base) return [];
+    const targets = await probeCdpTargets(base, 2_000);
+    return targets
+      .filter((t): t is CdpTargetInfo & { webSocketDebuggerUrl: string } =>
+        Boolean(t.id && typeof t.webSocketDebuggerUrl === 'string' && /^wss?:\/\//i.test(t.webSocketDebuggerUrl)),
+      )
+      .map((t) => ({
+        id: t.id,
+        title: t.title ?? '',
+        url: t.url ?? 'about:blank',
+        webSocketDebuggerUrl: t.webSocketDebuggerUrl,
+      }));
+  }
+
+  /** Activates a specific CDP tab by targetId. */
+  async activateCdpPageTarget(targetId: string): Promise<boolean> {
+    const base = await this.getCdpBaseUrl();
+    if (!base) return false;
+    return activateCdpTarget(base, targetId);
+  }
 
   isUrlAllowed(url: string): boolean {
     return browserDomainAllowed(this.settings(), url);

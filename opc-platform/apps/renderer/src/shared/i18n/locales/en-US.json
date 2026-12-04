@@ -506,6 +506,7 @@
       "channelWecom": "WeCom",
       "channelTelegram": "Telegram",
       "channelGitHub": "GitHub",
+      "remote": "Android Remote",
       "triage": "Event routing",
       "watchdog": "Progress watchdog",
       "memory": "What it remembers",

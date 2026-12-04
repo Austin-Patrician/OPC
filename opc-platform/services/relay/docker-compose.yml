@@ -1,0 +1,10 @@
+services:
+  buddy-relay:
+    build: .
+    container_name: buddy-relay
+    restart: unless-stopped
+    environment:
+      RELAY_HOST: "0.0.0.0"
+      RELAY_PORT: "8787"
+    ports:
+      - "8787:8787"

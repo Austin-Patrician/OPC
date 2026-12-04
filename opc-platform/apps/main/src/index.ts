@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { app, BrowserWindow, powerMonitor, session, shell, utilityProcess } from 'electron';
+import { app, BrowserWindow, powerMonitor, powerSaveBlocker, session, shell, utilityProcess } from 'electron';
 import { isSafeExternalUrl } from './system/localPathActions';
 import {
   ensureWindowsDevStartMenuShortcut,
@@ -108,6 +108,12 @@ import { ObservatoryService } from './observatory/observatoryService';
 import { UpdatePrefsStore } from './update/updatePrefsStore';
 import { ReleaseClient } from './update/releaseClient';
 import { AppUpdateService } from './update/updateService';
+import { getAppInfo } from './appInfo';
+import { RemoteDeviceRepository } from './remote/remoteDeviceRepository';
+import { RemoteEventHub } from './remote/eventHub';
+import { RemoteBrowserStream } from './remote/remoteBrowserStream';
+import { CoreRpcRouter } from './remote/coreRpcRouter';
+import { RemoteGatewayServer } from './remote/remoteGatewayServer';
 
 /** §7.5: idle → cooling (no auto replies); much older → archived + consolidated. */
 const IDLE_COOLING_MS = 60 * 60 * 1000;
@@ -1220,6 +1226,140 @@ async function bootstrap(): Promise<void> {
     },
   });
 
+  const docProtocolOptions = {
+    pdfjsAssetsDir: resolvePdfjsAssetsDir({
+      rendererDir: path.join(mainDir, '../renderer'),
+      appPath: app.getAppPath(),
+    }),
+    resolveSessionFile: (id: string, subPath?: string) => docPreview.resolveProtocolFile(id, subPath),
+  };
+
+  const routerControls = {
+    interrupt: async (reason = '用户点击停止') => {
+      await goalRouter.interrupt(reason, { requeue: false }).catch(() => undefined);
+      const aborted = await work!.abortActiveThreads(reason);
+      const conversationId = chat?.ensureAssistant();
+      if (conversationId) {
+        chat?.setActivity(conversationId, 'idle');
+      }
+      return { ok: true, abortedThreads: aborted.abortedThreads };
+    },
+    getContextStats: () => goalRouter.contextStats(),
+    compactContext: () => goalRouter.compactContext(),
+    resetContext: async (options?: Parameters<NonNullable<Parameters<typeof registerIpc>[0]['routerControls']>['resetContext']>[0]) => {
+      await goalRouter.interrupt('开启新对话', { requeue: false }).catch(() => undefined);
+      let abortedThreads = 0;
+      if (options?.abortRunningTasks !== false) {
+        const aborted = await work!.abortActiveThreads('开启新对话');
+        abortedThreads = aborted.abortedThreads;
+      }
+      await memoryReflector.resetAfterConversationClear({
+        flush: options?.reflectMemory !== false,
+      });
+      threads.discardPendingEvents();
+      threads.clearPendingApprovals(new Set());
+      const archivedThreads = threads.archiveThreads({
+        includeRunning: options?.abortRunningTasks !== false,
+      });
+      const clearedMessages =
+        options?.clearHistory !== false && chat
+          ? chat.clearConversation(routerConversation)
+          : 0;
+      const resetResult = await goalRouter.resetContext({
+        ...(options?.handoff ? { handoff: options.handoff } : {}),
+        reflectMemory: false,
+      });
+      return {
+        ...resetResult,
+        clearedMessages,
+        abortedThreads,
+        archivedThreads,
+      };
+    },
+  };
+
+  const remoteRepo = new RemoteDeviceRepository(db);
+  const remoteEventHub = new RemoteEventHub();
+  const remoteUploadDir = path.join(channelAttachmentsDir, 'remote');
+  let remotePowerBlockerId: number | null = null;
+  const remoteGatewayRef: { current: RemoteGatewayServer | null } = { current: null };
+  const remoteBrowserStream = new RemoteBrowserStream({
+    browser: browserBroker ?? undefined,
+    onFrame: (deviceId, frame) => {
+      remoteGatewayRef.current?.sendDeviceEvent(deviceId, 'remoteBrowser:frame', frame);
+    },
+    onStateChanged: (state) => {
+      remoteGatewayRef.current?.notifyBrowserTakeoverState(state);
+    },
+    isBackpressured: (deviceId) => remoteGatewayRef.current?.isDeviceBackpressured(deviceId) ?? false,
+  });
+  const remoteRpcRouter = new CoreRpcRouter(
+    {
+      chat,
+      work,
+      threads,
+      schedules,
+      company: companyService,
+      speech: speechService,
+      workspaceRoot: appPaths.workspaceDir,
+      getAppInfo,
+      startGoal,
+      docPreview,
+      browser: browserBroker ?? undefined,
+      remoteBrowserStream,
+      routerControls,
+      onSchedulesChanged: () => {
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (!win.isDestroyed()) win.webContents.send(IPC.router.scheduleChangedEvent);
+        }
+        remoteEventHub.publish('router:scheduleChanged', undefined);
+      },
+      signRemoteAssetPath: (pathname, deviceId) => {
+        if (!remoteGatewayRef.current) throw new Error('RemoteGatewayServer not initialized');
+        return remoteGatewayRef.current.signRemoteAssetPath(pathname, deviceId);
+      },
+    },
+    [remoteUploadDir, channelAttachmentsDir],
+  );
+  const broadcastRemote = (channel: string, payload: unknown) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed() && !buddyWindowService?.isBuddyWindow(win)) {
+        win.webContents.send(channel, payload);
+      }
+    }
+  };
+  const remoteGateway = new RemoteGatewayServer({
+    repository: remoteRepo,
+    rpcRouter: remoteRpcRouter,
+    eventHub: remoteEventHub,
+    uploadDir: remoteUploadDir,
+    docPreview,
+    docProtocolOptions,
+    remoteBrowserStream,
+    appVersion: app.getVersion(),
+    setPowerSaveActive: (active) => {
+      if (active && remotePowerBlockerId === null) {
+        remotePowerBlockerId = powerSaveBlocker.start('prevent-app-suspension');
+      } else if (!active && remotePowerBlockerId !== null) {
+        if (powerSaveBlocker.isStarted(remotePowerBlockerId)) {
+          powerSaveBlocker.stop(remotePowerBlockerId);
+        }
+        remotePowerBlockerId = null;
+      }
+    },
+    onStatusChanged: (status) => broadcastRemote(IPC.remote.changedEvent, status),
+    onPairingRequest: (req) => {
+      broadcastRemote(IPC.remote.pairingRequestEvent, req);
+      notifications.notifyQuestion({
+        reportId: req.requestId,
+        title: `新安卓设备请求配对：${req.deviceName}`,
+        body: `来自 ${req.remoteIp}，请到「设置 → 手机远程连接」确认是否允许接入。`,
+      });
+    },
+    onBrowserTakeoverChanged: (state) => broadcastRemote(IPC.remote.browserTakeoverEvent, state),
+  });
+  remoteGatewayRef.current = remoteGateway;
+
   disposeIpc = registerIpc({
     chat,
     work,
@@ -1235,6 +1375,8 @@ async function bootstrap(): Promise<void> {
     favicons: faviconService,
     buddy: buddyWindowService,
     shortcuts: shortcutService,
+    remote: remoteGateway,
+    remoteEventHub,
     triage,
     schedules,
     watchdog: {
@@ -1273,49 +1415,7 @@ async function bootstrap(): Promise<void> {
     piExtensions,
     piSkills,
     skillPacks,
-    routerControls: {
-      interrupt: async (reason = '用户点击停止') => {
-        await goalRouter.interrupt(reason, { requeue: false }).catch(() => undefined);
-        const aborted = await work!.abortActiveThreads(reason);
-        const conversationId = chat?.ensureAssistant();
-        if (conversationId) {
-          chat?.setActivity(conversationId, 'idle');
-        }
-        return { ok: true, abortedThreads: aborted.abortedThreads };
-      },
-      getContextStats: () => goalRouter.contextStats(),
-      compactContext: () => goalRouter.compactContext(),
-      resetContext: async (options) => {
-        await goalRouter.interrupt('开启新对话', { requeue: false }).catch(() => undefined);
-        let abortedThreads = 0;
-        if (options?.abortRunningTasks !== false) {
-          const aborted = await work!.abortActiveThreads('开启新对话');
-          abortedThreads = aborted.abortedThreads;
-        }
-        await memoryReflector.resetAfterConversationClear({
-          flush: options?.reflectMemory !== false,
-        });
-        threads.discardPendingEvents();
-        threads.clearPendingApprovals(new Set());
-        const archivedThreads = threads.archiveThreads({
-          includeRunning: options?.abortRunningTasks !== false,
-        });
-        const clearedMessages =
-          options?.clearHistory !== false && chat
-            ? chat.clearConversation(routerConversation)
-            : 0;
-        const resetResult = await goalRouter.resetContext({
-          ...(options?.handoff ? { handoff: options.handoff } : {}),
-          reflectMemory: false,
-        });
-        return {
-          ...resetResult,
-          clearedMessages,
-          abortedThreads,
-          archivedThreads,
-        };
-      },
-    },
+    routerControls,
     observatory: new ObservatoryService({
       work,
       threads,
@@ -1353,12 +1453,18 @@ async function bootstrap(): Promise<void> {
     if (!isQuittingForUpdate) updateService.dispose();
     notifications.dispose();
     docPreview.dispose();
+    remoteEventHub.dispose();
+    if (remotePowerBlockerId !== null && powerSaveBlocker.isStarted(remotePowerBlockerId)) {
+      powerSaveBlocker.stop(remotePowerBlockerId);
+      remotePowerBlockerId = null;
+    }
     windowTray?.dispose();
     windowTray = null;
   });
   asyncQuitCleanups.push(
     () => closeAllMcpConnections(),
     () => routerHost.close(),
+    () => remoteGateway.dispose(),
   );
 
   // Watchdog 是**另一个进程**（`docs/v2/11-watchdog-spec.md` W2）：它读同一个业务库
@@ -1691,13 +1797,7 @@ async function bootstrap(): Promise<void> {
   hardenSession();
   handleChatMediaProtocol(session.defaultSession, appPaths.workspaceDir);
   handleWallpaperProtocol(session.defaultSession, wallpapersDir);
-  handleDocProtocol(session.defaultSession, {
-    pdfjsAssetsDir: resolvePdfjsAssetsDir({
-      rendererDir: path.join(mainDir, '../renderer'),
-      appPath: app.getAppPath(),
-    }),
-    resolveSessionFile: (id, subPath) => docPreview.resolveProtocolFile(id, subPath),
-  });
+  handleDocProtocol(session.defaultSession, docProtocolOptions);
   const attachAndFocusMainWindow = (): BrowserWindow => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -1741,6 +1841,7 @@ async function bootstrap(): Promise<void> {
   const onSystemResume = () => {
     publishWallpaperPowerState({ systemSuspended: false });
     void channelManager?.onSystemResume();
+    remoteGateway.onSystemResume();
   };
   const onLockScreen = () => publishWallpaperPowerState({ systemSuspended: true, windowFocused: false });
   const onUnlockScreen = () => publishWallpaperPowerState({ systemSuspended: false });
@@ -1797,6 +1898,9 @@ async function bootstrap(): Promise<void> {
         .catch(() => undefined);
       syncWatchdogDemand();
       void channelManager?.startEnabled();
+      void remoteGateway.initialize().catch((error) => {
+        console.warn('[remote] 远程网关初始化失败', error);
+      });
     });
   } else {
     void work.recover();

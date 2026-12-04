@@ -8,6 +8,9 @@ directories:
 files:
   - out/**
   - package.json
+  - '!apps/mobile/**'
+  - '!services/**'
+  - '!node_modules/@capacitor/**'
 asar: true
 # OCR models and the ONNX Runtime WASM binary live outside the asar so the
 # renderer can fetch them over the `opc-ocr://` protocol without unpacking.

@@ -182,52 +182,72 @@ function streamFileResponse(
 }
 
 /**
+ * Transport-agnostic handler for streaming authorized preview documents and PDF.js assets.
+ * Shared between Electron's `opc-doc://` custom protocol and the Remote HTTP Gateway.
+ */
+export function handleDocAssetRequest(
+  input: { host: 'pdfjs' | 'asset'; pathname: string; method: string; rangeHeader: string | null },
+  options: DocProtocolOptions,
+): Response {
+  const assetsRoot = path.resolve(options.pdfjsAssetsDir);
+  if (input.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: DOC_CORS_HEADERS });
+  }
+  if (input.method !== 'GET' && input.method !== 'HEAD') {
+    return new Response('Method Not Allowed', { status: 405, headers: DOC_CORS_HEADERS });
+  }
+
+  try {
+    if (input.host === 'pdfjs') {
+      const assetFile = resolvePdfjsAssetFile(assetsRoot, input.pathname);
+      if (!assetFile) return new Response('not found', { status: 404, headers: DOC_CORS_HEADERS });
+      const ext = path.extname(assetFile).toLowerCase();
+      const mime = PDFJS_MIME[ext] ?? 'application/octet-stream';
+      return streamFileResponse(assetFile, mime, input.rangeHeader, {
+        cacheControl: 'public, max-age=3600',
+        method: input.method,
+      });
+    }
+
+    const target = resolveDocAssetTarget(input.pathname);
+    if (!target) {
+      return new Response('forbidden', { status: 403, headers: DOC_CORS_HEADERS });
+    }
+    const resolved = options.resolveSessionFile(target.sessionId, target.subPath);
+    if (!resolved || !existsSync(resolved.filePath) || !statSync(resolved.filePath).isFile()) {
+      return new Response('not found', { status: 404, headers: DOC_CORS_HEADERS });
+    }
+    return streamFileResponse(
+      resolved.filePath,
+      resolved.mimeType,
+      input.rangeHeader,
+      { cacheControl: 'no-store', sandboxSvg: true, method: input.method },
+    );
+  } catch {
+    return new Response('document unavailable', { status: 400, headers: DOC_CORS_HEADERS });
+  }
+}
+
+/**
  * Installs `opc-doc://` handlers for streaming authorized documents (with HTTP Range
  * support for PDF.js) and serving bundled PDF.js worker/CMap/font assets offline.
  */
 export function handleDocProtocol(targetSession: Session, options: DocProtocolOptions): void {
-  const assetsRoot = path.resolve(options.pdfjsAssetsDir);
-
   targetSession.protocol.handle(DOC_SCHEME, async (request) => {
-    if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: DOC_CORS_HEADERS });
-    }
-    if (request.method !== 'GET' && request.method !== 'HEAD') {
-      return new Response('Method Not Allowed', { status: 405, headers: DOC_CORS_HEADERS });
-    }
-
     try {
       const url = new URL(request.url);
-
-      if (url.hostname === 'pdfjs') {
-        const assetFile = resolvePdfjsAssetFile(assetsRoot, url.pathname);
-        if (!assetFile) return new Response('not found', { status: 404, headers: DOC_CORS_HEADERS });
-        const ext = path.extname(assetFile).toLowerCase();
-        const mime = PDFJS_MIME[ext] ?? 'application/octet-stream';
-        return streamFileResponse(assetFile, mime, request.headers.get('range'), {
-          cacheControl: 'public, max-age=3600',
+      if (url.hostname !== 'pdfjs' && url.hostname !== 'asset') {
+        return new Response('not found', { status: 404, headers: DOC_CORS_HEADERS });
+      }
+      return handleDocAssetRequest(
+        {
+          host: url.hostname,
+          pathname: url.pathname,
           method: request.method,
-        });
-      }
-
-      if (url.hostname === 'asset') {
-        const target = resolveDocAssetTarget(url.pathname);
-        if (!target) {
-          return new Response('forbidden', { status: 403, headers: DOC_CORS_HEADERS });
-        }
-        const resolved = options.resolveSessionFile(target.sessionId, target.subPath);
-        if (!resolved || !existsSync(resolved.filePath) || !statSync(resolved.filePath).isFile()) {
-          return new Response('not found', { status: 404, headers: DOC_CORS_HEADERS });
-        }
-        return streamFileResponse(
-          resolved.filePath,
-          resolved.mimeType,
-          request.headers.get('range'),
-          { cacheControl: 'no-store', sandboxSvg: true, method: request.method },
-        );
-      }
-
-      return new Response('not found', { status: 404, headers: DOC_CORS_HEADERS });
+          rangeHeader: request.headers.get('range'),
+        },
+        options,
+      );
     } catch {
       return new Response('document unavailable', { status: 400, headers: DOC_CORS_HEADERS });
     }

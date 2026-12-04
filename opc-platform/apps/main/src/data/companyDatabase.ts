@@ -23,7 +23,7 @@ export interface SqliteProbe {
 }
 
 const REPAIRED_SCHEMA_SETTING_KEY = 'db.repaired_schema_version';
-const REPAIRED_SCHEMA_REVISION = 2;
+const REPAIRED_SCHEMA_REVISION = 3;
 
 function schemaRepairStamp(db: CompanyDatabase): string {
   const schemaVersion = Number(db.pragma('schema_version', { simple: true }));
@@ -77,9 +77,32 @@ export function openCompanyDatabase(file: string): CompanyDatabase {
   repairJobCatalogue(db);
   repairOwnershipColumns(db);
   ensureScopedProviderCredentialsTable(db);
+  ensureRemoteTables(db);
   ensurePerformanceIndexes(db);
   markSchemaRepaired(db);
   return db;
+}
+
+/**
+ * Ensures Android remote-control device pairing tables exist (idempotent).
+ * Kept outside `SCHEMA_VERSION` migrations to avoid touching legacy pending V59.
+ */
+export function ensureRemoteTables(db: CompanyDatabase): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS remote_paired_device (
+      id           TEXT PRIMARY KEY,
+      name         TEXT NOT NULL,
+      platform     TEXT NOT NULL DEFAULT 'android' CHECK (platform IN ('android')),
+      sign_pub_b64 TEXT NOT NULL,
+      tier         TEXT NOT NULL DEFAULT 'standard' CHECK (tier IN ('standard', 'browser_takeover')),
+      created_at   INTEGER NOT NULL,
+      last_seen_at INTEGER,
+      last_ip      TEXT,
+      revoked_at   INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_remote_device_active
+      ON remote_paired_device(revoked_at, last_seen_at DESC);
+  `);
 }
 
 /**

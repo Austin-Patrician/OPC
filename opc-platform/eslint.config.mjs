@@ -116,7 +116,7 @@ export default tseslint.config(
   {
     // `resources/ocr` holds downloaded model data and a minified ONNX Runtime
     // Emscripten bundle, neither of which is our source.
-    ignores: ['**/node_modules/**', 'out/**', 'release/**', 'dist/**', 'coverage/**', 'resources/**'],
+    ignores: ['**/node_modules/**', 'out/**', 'release/**', '**/dist/**', 'coverage/**', 'resources/**', 'apps/mobile/android/**'],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
@@ -144,11 +144,21 @@ export default tseslint.config(
   },
   // The renderer must stay a pure view layer: no Node, no Electron, no native addons.
   {
-    files: ['apps/renderer/src/**/*.{ts,tsx}'],
+    files: ['apps/renderer/src/**/*.{ts,tsx}', 'apps/mobile/src/**/*.{ts,tsx}'],
     rules: {
       'no-restricted-imports': [
         'error',
-        { patterns: [{ group: FORBIDDEN_IN_RENDERER, message: '渲染进程只能通过 window.opc 访问主进程能力。' }] },
+        { patterns: [{ group: FORBIDDEN_IN_RENDERER, message: '前端界面不能直接引入 Electron/Node/原生模块。' }] },
+      ],
+    },
+  },
+  // Shared contracts stay dependency-free.
+  {
+    files: ['packages/remote-protocol/src/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        { patterns: [{ group: ['@/', 'electron', 'node:*'], message: 'packages/remote-protocol 只能包含跨端纯协议/Web Crypto 实现。' }] },
       ],
     },
   },

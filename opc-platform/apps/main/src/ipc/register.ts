@@ -128,6 +128,9 @@ import type { FaviconService } from "../system/faviconService";
 import type { BuddyWindowService } from "../buddy/buddyWindowService";
 import type { ShortcutService } from "../system/shortcutService";
 import type { AppUpdateService } from "../update/updateService";
+import type { RemoteGatewayServer } from "../remote/remoteGatewayServer";
+import type { RemoteEventHub } from "../remote/eventHub";
+import { isCapabilityTier, type RemoteSettingsPatch } from "@opc/remote-protocol";
 import type { ShortcutSettingsPatch } from "@opc/shared/shortcuts";
 import { DEFAULT_SHORTCUT_SETTINGS } from "@opc/shared/shortcuts";
 
@@ -221,6 +224,8 @@ interface RegisterOptions {
   favicons?: FaviconService;
   buddy?: BuddyWindowService;
   shortcuts?: ShortcutService;
+  remote?: RemoteGatewayServer;
+  remoteEventHub?: RemoteEventHub;
 }
 
 /** Thin transport adapters: validate, delegate, broadcast. No business logic here. */
@@ -268,6 +273,8 @@ export function registerIpc({
   favicons,
   buddy,
   shortcuts,
+  remote,
+  remoteEventHub,
 }: RegisterOptions): () => void {
   // Pending interactive prompts, keyed by prompt id; answered from the renderer.
   const pending = new Map<string, (value: string | null) => void>();
@@ -299,7 +306,10 @@ export function registerIpc({
   const unsubscribeUsage = usage.subscribe(() =>
     broadcast(IPC.usage.changedEvent, undefined),
   );
-  const broadcastSchedules = () => broadcast(IPC.router.scheduleChangedEvent, undefined);
+  const broadcastSchedules = () => {
+    broadcast(IPC.router.scheduleChangedEvent, undefined);
+    remoteEventHub?.publish('router:scheduleChanged', undefined);
+  };
   const unsubscribeSchedules = schedules.subscribe(broadcastSchedules);
 
   /** IPC may deliver a Uint8Array, an ArrayBuffer or another view. */
@@ -347,9 +357,11 @@ export function registerIpc({
 
   const unsubscribeWork = work.subscribe((task) => {
     broadcast(IPC.work.taskEvent, task);
+    remoteEventHub?.publish('work:taskChanged', task);
   });
   const unsubscribeWorkProgress = work.subscribeProgress((progress) => {
     broadcastWithBuddy(IPC.work.progressEvent, progress);
+    remoteEventHub?.publish('work:progress', progress);
   });
   const unsubscribeObservatoryRouter = subscribeObservatoryRouter
     ? subscribeObservatoryRouter((event) => {
@@ -365,6 +377,7 @@ export function registerIpc({
 
   const unsubscribe = chat.subscribe((snapshot) => {
     broadcast(IPC.chat.snapshotEvent, snapshot);
+    remoteEventHub?.publish('chat:snapshot', snapshot);
   });
 
   ipcMain.handle(IPC.billing.get, () => billingSettings.get());
@@ -2206,7 +2219,60 @@ export function registerIpc({
       : { ok: false, error: "更新服务不可用" },
   );
 
+  if (remote) {
+    ipcMain.handle(IPC.remote.getStatus, () => remote.getStatus());
+    ipcMain.handle(IPC.remote.updateSettings, (_event, patch: unknown) => {
+      if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
+        throw new Error("remote:updateSettings 参数非法");
+      }
+      return remote.updateSettings(patch as RemoteSettingsPatch);
+    });
+    ipcMain.handle(IPC.remote.createPairingSession, () => remote.createPairingSession());
+    ipcMain.handle(IPC.remote.approvePairing, (_event, raw: unknown) => {
+      if (!raw || typeof raw !== "object") throw new Error("remote:approvePairing 参数非法");
+      const value = raw as { requestId?: unknown; tier?: unknown };
+      if (typeof value.requestId !== "string" || !value.requestId.trim()) {
+        throw new Error("remote:approvePairing 需要 requestId");
+      }
+      const tier = value.tier !== undefined && isCapabilityTier(value.tier) ? value.tier : undefined;
+      return remote.approvePairing(value.requestId, tier);
+    });
+    ipcMain.handle(IPC.remote.rejectPairing, (_event, requestId: unknown) => {
+      if (typeof requestId !== "string" || !requestId.trim()) {
+        throw new Error("remote:rejectPairing 需要 requestId");
+      }
+      return remote.rejectPairing(requestId);
+    });
+    ipcMain.handle(IPC.remote.setDeviceTier, (_event, raw: unknown) => {
+      if (!raw || typeof raw !== "object") throw new Error("remote:setDeviceTier 参数非法");
+      const value = raw as { deviceId?: unknown; tier?: unknown };
+      if (typeof value.deviceId !== "string" || !isCapabilityTier(value.tier)) {
+        throw new Error("remote:setDeviceTier 参数非法");
+      }
+      return remote.setDeviceTier(value.deviceId, value.tier);
+    });
+    ipcMain.handle(IPC.remote.revokeDevice, (_event, deviceId: unknown) => {
+      if (typeof deviceId !== "string" || !deviceId.trim()) {
+        throw new Error("remote:revokeDevice 需要 deviceId");
+      }
+      return remote.revokeDevice(deviceId);
+    });
+    ipcMain.handle(IPC.remote.disconnectBrowserTakeover, () => remote.disconnectBrowserTakeover());
+  }
+
   return () => {
+    for (const channel of [
+      IPC.remote.getStatus,
+      IPC.remote.updateSettings,
+      IPC.remote.createPairingSession,
+      IPC.remote.approvePairing,
+      IPC.remote.rejectPairing,
+      IPC.remote.setDeviceTier,
+      IPC.remote.revokeDevice,
+      IPC.remote.disconnectBrowserTakeover,
+    ]) {
+      ipcMain.removeHandler(channel);
+    }
     for (const channel of Object.values(IPC.models))
       ipcMain.removeHandler(channel);
     for (const channel of Object.values(IPC.runtime))

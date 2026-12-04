@@ -1,0 +1,283 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import WebSocket from 'ws';
+import {
+  buildClientAuthTranscript,
+  buildSessionSalt,
+  decryptRemoteFrame,
+  deriveDirectionalSessionKeys,
+  encryptRemoteFrame,
+  generateEcdhKeyPair,
+  generateSigningKeyPair,
+  signText,
+  type EncryptedEnvelope,
+  type RemoteFrame,
+  type RemoteWireMessage,
+} from '@opc/remote-protocol';
+import { openCompanyDatabase } from '../data/companyDatabase';
+import { CoreRpcRouter } from './coreRpcRouter';
+import { RemoteEventHub } from './eventHub';
+import { RemoteDeviceRepository } from './remoteDeviceRepository';
+import { RemoteGatewayServer } from './remoteGatewayServer';
+
+const passthroughCipher = {
+  encrypt: (plain: string) => Buffer.from(plain, 'utf8'),
+  decrypt: (blob: Buffer) => blob.toString('utf8'),
+};
+
+describe('RemoteGatewayServer end-to-end E2EE + HTTP', () => {
+  const cleanups: Array<() => Promise<void> | void> = [];
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()?.();
+    }
+  });
+
+  it('supports QR pairing, mutual auth, E2EE RPC/events, file upload, and instant revocation', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-remote-test-'));
+    cleanups.push(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+    const db = openCompanyDatabase(':memory:');
+    cleanups.push(() => { db.close(); });
+
+    const repo = new RemoteDeviceRepository(db, passthroughCipher);
+    repo.updateSettings({ enabled: true, allowLan: false, lanPort: 18_790 });
+    const eventHub = new RemoteEventHub(0);
+    cleanups.push(() => eventHub.dispose());
+
+    const sendMessageSpy = vi.fn();
+    const gatewayRef: { current: RemoteGatewayServer | null } = { current: null };
+    const rpcRouter = new CoreRpcRouter(
+      {
+        chat: {
+          getSnapshot: () => ({
+            agents: [],
+            conversations: [{ id: 'assistant', title: 'Buddy', messages: [] }],
+            hasOlderMessagesByConversation: {},
+            typingByConversation: {},
+            activityByConversation: {},
+          }),
+          ensureAssistant: () => 'assistant',
+          sendMessage: sendMessageSpy,
+          markRead: vi.fn(),
+          loadOlderMessages: vi.fn(),
+          searchMessages: vi.fn(),
+        } as never,
+        work: {
+          listTasks: () => [],
+          listSubtasks: () => [],
+          listTrace: () => [],
+          getTask: () => undefined,
+          abortActiveThreads: async () => ({ abortedThreads: 0 }),
+          abortThread: async () => ({ ok: true }),
+          decideThread: () => ({ ok: true, thread: {} }),
+          answerFor: async () => ({ ok: true, delivered: 'live' }),
+        } as never,
+        threads: {
+          listThreads: () => [],
+          markReportRead: vi.fn(),
+          setState: vi.fn(),
+        } as never,
+        schedules: {
+          list: () => [],
+          occurrences: () => [],
+          create: vi.fn(),
+          update: vi.fn(),
+          cancel: vi.fn(),
+        } as never,
+        company: { get: () => ({ companyName: 'Buddy', assistantName: 'Buddy' }) } as never,
+        speech: { transcribe: vi.fn(), synthesize: vi.fn() } as never,
+        workspaceRoot: tmpDir,
+        getAppInfo: () => ({
+          name: 'Buddy',
+          version: '0.1.0-test',
+          platform: 'win32',
+          versions: { electron: '0', chrome: '0', node: process.version },
+          userDataPath: tmpDir,
+        }),
+        startGoal: vi.fn(),
+        signRemoteAssetPath: (p, dev) => gatewayRef.current!.signRemoteAssetPath(p, dev),
+      },
+      [tmpDir],
+    );
+
+    const gateway = new RemoteGatewayServer({
+      repository: repo,
+      rpcRouter,
+      eventHub,
+      uploadDir: tmpDir,
+      appVersion: '0.1.0-test',
+      autoApprovePairingForTest: true,
+    });
+    gatewayRef.current = gateway;
+    cleanups.push(() => gateway.dispose());
+
+    const port = await gateway.start(0);
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    // 1. Health endpoint
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    expect(healthRes.status).toBe(200);
+    const health = (await healthRes.json()) as { ok: boolean; version: string };
+    expect(health.ok).toBe(true);
+    expect(health.version).toBe('0.1.0-test');
+
+    // 2. Create pairing session & pair an Android device
+    const pairing = await gateway.createPairingSession();
+    const deviceKeyPair = await generateSigningKeyPair();
+    const deviceId = 'android-test-1';
+
+    const pairRes = await fetch(`${baseUrl}/api/pair/request`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pairingToken: pairing.payload.pairingToken,
+        deviceId,
+        deviceName: 'Xiaomi 15 Test',
+        signPubB64: deviceKeyPair.publicKeyB64,
+      }),
+    });
+    expect(pairRes.status).toBe(200);
+    const pairJson = (await pairRes.json()) as { ok: boolean; hostId: string };
+    expect(pairJson.ok).toBe(true);
+
+    // Reusing single-use pairing token must fail with 401
+    const replayPair = await fetch(`${baseUrl}/api/pair/request`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pairingToken: pairing.payload.pairingToken,
+        deviceId: 'android-evil',
+        deviceName: 'Evil',
+        signPubB64: deviceKeyPair.publicKeyB64,
+      }),
+    });
+    expect(replayPair.status).toBe(401);
+
+    // 3. Connect WSS + complete E2EE handshake
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    cleanups.push(() => {
+      if (ws.readyState === WebSocket.OPEN) ws.close();
+    });
+
+    const wireQueue: RemoteWireMessage[] = [];
+    const wireWaiters: Array<(msg: RemoteWireMessage) => void> = [];
+    ws.on('message', (raw) => {
+      const msg = JSON.parse(String(raw)) as RemoteWireMessage;
+      const waiter = wireWaiters.shift();
+      if (waiter) waiter(msg);
+      else wireQueue.push(msg);
+    });
+    const nextWire = (): Promise<RemoteWireMessage> => {
+      if (wireQueue.length > 0) return Promise.resolve(wireQueue.shift()!);
+      return new Promise((resolve) => wireWaiters.push(resolve));
+    };
+
+    const challenge = await nextWire();
+    expect(challenge.type).toBe('auth.challenge');
+    if (challenge.type !== 'auth.challenge') throw new Error('expected challenge');
+
+    const clientEcdh = await generateEcdhKeyPair();
+    const sig = await signText(
+      deviceKeyPair.privateKeyJwk,
+      buildClientAuthTranscript({
+        nonceB64: challenge.nonceB64,
+        hostId: challenge.hostId,
+        clientEcdhPub: clientEcdh.publicKeyB64,
+        hostEcdhPub: challenge.hostEcdhPub,
+      }),
+    );
+    ws.send(
+      JSON.stringify({
+        type: 'auth.response',
+        deviceId,
+        clientEcdhPub: clientEcdh.publicKeyB64,
+        signatureB64: sig,
+      } satisfies RemoteWireMessage),
+    );
+
+    const authOk = await nextWire();
+    expect(authOk.type).toBe('auth.ok');
+    if (authOk.type !== 'auth.ok') throw new Error('expected auth.ok');
+
+    const keys = await deriveDirectionalSessionKeys({
+      ownPrivateKey: clientEcdh.keyPair.privateKey,
+      peerPublicKeyB64: challenge.hostEcdhPub,
+      saltText: buildSessionSalt({
+        nonceB64: challenge.nonceB64,
+        hostId: challenge.hostId,
+        deviceId,
+        clientEcdhPub: clientEcdh.publicKeyB64,
+        hostEcdhPub: challenge.hostEcdhPub,
+      }),
+    });
+
+    // 4. Encrypted RPC call: chat.getSnapshot
+    let c2sSeq = 1;
+    let s2cMinSeq = 1;
+    const req1: RemoteFrame = { type: 'rpc.req', id: 'r1', method: 'chat.getSnapshot' };
+    ws.send(JSON.stringify(await encryptRemoteFrame(keys, 'c2s', c2sSeq++, req1)));
+    const encRes1 = (await nextWire()) as EncryptedEnvelope;
+    const decRes1 = await decryptRemoteFrame(keys, 's2c', s2cMinSeq, encRes1);
+    s2cMinSeq = encRes1.seq + 1;
+    expect(decRes1.type).toBe('rpc.res');
+    if (decRes1.type === 'rpc.res') {
+      expect(decRes1.ok).toBe(true);
+    }
+
+    // 5. Blocked desktop secret method returns structured RPC error
+    const reqBlocked = { type: 'rpc.req', id: 'r2', method: 'models.getKey' } as unknown as RemoteFrame;
+    ws.send(JSON.stringify(await encryptRemoteFrame(keys, 'c2s', c2sSeq++, reqBlocked)));
+    const encRes2 = (await nextWire()) as EncryptedEnvelope;
+    const decRes2 = await decryptRemoteFrame(keys, 's2c', s2cMinSeq, encRes2);
+    s2cMinSeq = encRes2.seq + 1;
+    expect(decRes2.type === 'rpc.res' && decRes2.ok === false).toBe(true);
+
+    // 6. EventHub broadcasts reach mobile over E2EE
+    eventHub.publish('work:progress', { taskId: 't-1', label: '分析中' });
+    const encEvt = (await nextWire()) as EncryptedEnvelope;
+    const decEvt = await decryptRemoteFrame(keys, 's2c', s2cMinSeq, encEvt);
+    s2cMinSeq = encEvt.seq + 1;
+    expect(decEvt.type).toBe('event');
+    if (decEvt.type === 'event') {
+      expect(decEvt.topic).toBe('work:progress');
+    }
+
+    // 7. Authenticated attachment upload + sendMessage
+    const uploadRes = await fetch(`${baseUrl}/api/attachments/upload`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${authOk.httpToken}`,
+        'X-File-Name': encodeURIComponent('photo.png'),
+        'X-File-Mime': 'image/png',
+      },
+      body: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    });
+    expect(uploadRes.status).toBe(200);
+    const uploadJson = (await uploadRes.json()) as { ok: boolean; attachment: { path: string; name: string; id: string; size: number; source: 'file' } };
+    expect(uploadJson.ok).toBe(true);
+    expect(fs.existsSync(uploadJson.attachment.path)).toBe(true);
+
+    const reqSend: RemoteFrame = {
+      type: 'rpc.req',
+      id: 'r3',
+      method: 'chat.sendMessage',
+      params: { conversationId: 'assistant', text: '看看这张图', attachments: [uploadJson.attachment] },
+    };
+    ws.send(JSON.stringify(await encryptRemoteFrame(keys, 'c2s', c2sSeq, reqSend)));
+    const encRes3 = (await nextWire()) as EncryptedEnvelope;
+    const decRes3 = await decryptRemoteFrame(keys, 's2c', s2cMinSeq, encRes3);
+    expect(decRes3.type === 'rpc.res' && decRes3.ok === true).toBe(true);
+    expect(sendMessageSpy).toHaveBeenCalledTimes(1);
+
+    // 8. Revoking device disconnects live WebSocket immediately with 4003
+    const closeCodePromise = new Promise<number>((resolve) => {
+      ws.once('close', (code) => resolve(code));
+    });
+    await gateway.revokeDevice(deviceId);
+    expect(await closeCodePromise).toBe(4003);
+  });
+});

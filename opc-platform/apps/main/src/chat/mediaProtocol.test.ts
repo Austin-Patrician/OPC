@@ -6,7 +6,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   CHAT_MEDIA_SCHEME,
   handleChatMediaProtocol,
+  handleChatMediaRequest,
   registerArtifactMedia,
+  registerLocalMediaFile,
 } from './mediaProtocol';
 
 const roots: string[] = [];
@@ -67,5 +69,33 @@ describe('mediaProtocol local artifact media', () => {
     expect(res.headers.get('content-security-policy')).toBe("sandbox; default-src 'none'");
     expect(res.headers.get('x-content-type-options')).toBe('nosniff');
     expect(await res.text()).toBe(svgText);
+  });
+
+  it('registers attachment/local mp4 & mov files and supports HEAD + Range requests', async () => {
+    const { taskDir } = makeWorkspace();
+    const videoBytes = Buffer.from('0123456789abcdef', 'utf8');
+    const movPath = path.join(taskDir, 'output', 'clip.mov');
+    fs.writeFileSync(movPath, videoBytes);
+
+    const uri = registerLocalMediaFile(movPath, 'video');
+    const token = uri.slice('opc-media://asset/'.length);
+
+    const headRes = await handleChatMediaRequest(token, {
+      method: 'HEAD',
+      rangeHeader: null,
+      signal: new AbortController().signal,
+    });
+    expect(headRes.status).toBe(200);
+    expect(headRes.headers.get('content-type')).toBe('video/quicktime');
+    expect(headRes.headers.get('accept-ranges')).toBe('bytes');
+    expect(headRes.body).toBeNull();
+
+    const rangeRes = await handleChatMediaRequest(token, {
+      method: 'GET',
+      rangeHeader: 'bytes=0-3',
+      signal: new AbortController().signal,
+    });
+    expect(rangeRes.status).toBe(206);
+    expect(Buffer.from(await rangeRes.arrayBuffer()).toString('utf8')).toBe('0123');
   });
 });

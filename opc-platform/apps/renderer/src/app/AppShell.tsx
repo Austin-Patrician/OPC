@@ -1,6 +1,6 @@
 import { useLocation, useNavigate, useOutlet } from 'react-router-dom';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { AssistantActivity, BuddyOverlayState } from '@opc/shared/ipc';
+import type { AssistantActivity, BuddyOverlayState, RemoteBrowserTakeoverView } from '@opc/shared/ipc';
 import { useCompanySync } from '@/entities/company/model/useCompany';
 import { useBillingSync } from '@/entities/billing/model/useBilling';
 import { BackgroundLayer } from '@/shared/ui/BackgroundLayer';
@@ -33,6 +33,7 @@ export function AppShell() {
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [chatActivity, setChatActivity] = useState<AssistantActivity>();
   const [welcomeVisible, setWelcomeVisible] = useState(false);
+  const [remoteTakeover, setRemoteTakeover] = useState<RemoteBrowserTakeoverView>({ active: false });
   const outlet = useOutlet({ setChatActivity, setWelcomeVisible });
   // Keep the chat subtree mounted so Virtuoso retains its measured rows and scroll position.
   const cachedChatOutlet = useRef<ReactNode>(null);
@@ -138,6 +139,15 @@ export function AppShell() {
     });
   }, [navigate]);
 
+  useEffect(() => {
+    const remote = window.opc?.remote;
+    if (!remote) return undefined;
+    void remote.getStatus().then((status) => {
+      if (status?.browserTakeover) setRemoteTakeover(status.browserTakeover);
+    }).catch(() => undefined);
+    return remote.onBrowserTakeover((state) => setRemoteTakeover(state));
+  }, []);
+
   const onboardingOpen = useOnboardingOpen();
   useAppShortcuts({
     isChat,
@@ -170,6 +180,21 @@ export function AppShell() {
               showChatStatus={isChat}
               chatActivity={isChat ? chatActivity : undefined}
             />
+            {remoteTakeover.active ? (
+              <div className="z-30 flex items-center justify-between gap-3 border-b border-warning/30 bg-warning/10 px-4 py-1.5 text-xs text-ink">
+                <span className="truncate font-medium">
+                  安卓设备「{remoteTakeover.deviceName || remoteTakeover.deviceId}」正在远程操控浏览器
+                  {remoteTakeover.url ? ` · ${remoteTakeover.url}` : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void window.opc?.remote?.disconnectBrowserTakeover()}
+                  className="shrink-0 rounded-md border border-danger/40 bg-surface px-2.5 py-0.5 text-xs font-medium text-danger hover:bg-danger/10"
+                >
+                  立即切断
+                </button>
+              </div>
+            ) : null}
             <div className="relative flex min-h-0 flex-1 overflow-hidden">
               <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
                 <div

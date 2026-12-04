@@ -25,6 +25,10 @@
     "typecheck": "pnpm -r typecheck",
     "lint": "eslint . --max-warnings 0",
     "test": "vitest run",
+    "mobile:dev": "pnpm --filter @opc/mobile dev",
+    "mobile:build": "pnpm --filter @opc/mobile build",
+    "mobile:sync:android": "pnpm --filter @opc/mobile cap:sync",
+    "mobile:open:android": "pnpm --filter @opc/mobile cap:open",
     "format": "prettier --write .",
     "postinstall": "electron-builder install-app-deps && node scripts/fetch-ocr-assets.mjs"
   },
@@ -45,6 +49,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@opc/remote-protocol": "workspace:*",
     "@opc/shared": "workspace:*",
     "@tailwindcss/vite": "^4.3.4",
     "@types/better-sqlite3": "^7.6.13",

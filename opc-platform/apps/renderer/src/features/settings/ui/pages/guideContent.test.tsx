@@ -52,7 +52,7 @@ describe('guideContent', () => {
     }
   });
 
-  it('links only to valid app/settings routes and covers all 32 configurable settings pages', () => {
+  it('links only to valid app/settings routes and covers all configurable settings pages', () => {
     for (const locale of ['zh-CN', 'en-US'] as const) {
       const content = getGuideContent(locale);
       const linkedSettingsPages = new Set<string>();

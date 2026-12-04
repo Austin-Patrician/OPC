@@ -590,6 +590,11 @@ const ZH_CONTENT: GuideLocaleContent = {
           tag: 'ETag 304 + Tools',
           detail: '双 Token 与 /buddy 防循环唤醒词保护，免费轮询 Issue/PR 动态并赋予读写 Diff、CI 状态及 Review 能力。',
         },
+        {
+          name: 'Android 端远程连接与浏览器接管',
+          tag: 'E2EE + CDP Live',
+          detail: '支持局域网扫码直连、Tailscale/Cloudflare Tunnel 自定义地址与无状态端到端加密中继，并可按需授权远程触控桌面 Chrome 完成登录与验证码。',
+        },
       ],
       howToSteps: [
         {
@@ -603,8 +608,9 @@ const ZH_CONTENT: GuideLocaleContent = {
       ],
       tips: ['企业微信同一 BotID 仅能维持 1 路长连接；访问 Slack / Telegram 受限时系统会自动使用「网络与代理」通道。'],
       faqIds: ['faq-channels-public-ip'],
-      keywords: ['飞书', 'feishu', 'lark', '钉钉', 'dingtalk', 'slack', '企业微信', 'wecom', 'telegram', 'github', '渠道', '机器人', 'pat', '长连接'],
+      keywords: ['飞书', 'feishu', 'lark', '钉钉', 'dingtalk', 'slack', '企业微信', 'wecom', 'telegram', 'github', '渠道', '机器人', 'pat', '长连接', '安卓', 'android', '手机', '远程连接', '扫码', 'tailscale', '浏览器接管'],
       targets: [
+        { label: '手机远程连接', to: '/settings?page=remote' },
         { label: '飞书', to: '/settings?page=channelFeishu' },
         { label: '钉钉', to: '/settings?page=channelDingtalk' },
         { label: 'Slack', to: '/settings?page=channelSlack' },
@@ -1388,6 +1394,11 @@ const EN_CONTENT: GuideLocaleContent = {
           tag: 'ETag 304 + Tools',
           detail: 'Dual-PAT mode, /buddy anti-loop wake word, zero-quota 304 polling, plus PR diff/CI/Review tools.',
         },
+        {
+          name: 'Android remote control & live browser takeover',
+          tag: 'E2EE + CDP Live',
+          detail: 'Pair Buddy Android via LAN QR, Tailscale/Cloudflare Tunnel, or stateless E2EE relay, with opt-in live touch control of desktop Chrome tabs.',
+        },
       ],
       howToSteps: [
         {
@@ -1401,8 +1412,9 @@ const EN_CONTENT: GuideLocaleContent = {
       ],
       tips: ['WeCom limits each BotID to 1 concurrent socket; Slack & Telegram automatically respect Network & proxy.'],
       faqIds: ['faq-channels-public-ip'],
-      keywords: ['feishu', 'lark', 'dingtalk', 'slack', 'wecom', 'telegram', 'github', 'channel', 'pat', 'socket'],
+      keywords: ['feishu', 'lark', 'dingtalk', 'slack', 'wecom', 'telegram', 'github', 'channel', 'pat', 'socket', 'android', 'mobile', 'remote', 'qr', 'tailscale', 'browser takeover'],
       targets: [
+        { label: 'Android Remote Control', to: '/settings?page=remote' },
         { label: 'Feishu', to: '/settings?page=channelFeishu' },
         { label: 'DingTalk', to: '/settings?page=channelDingtalk' },
         { label: 'Slack', to: '/settings?page=channelSlack' },

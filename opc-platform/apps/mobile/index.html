@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#ffffff" />
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem('buddy.mobile.prefs.v1');
+          var prefs = raw ? JSON.parse(raw) : {};
+          var root = document.documentElement;
+          var theme = prefs.theme === 'light' || prefs.theme === 'dark' ? prefs.theme : 'system';
+          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var resolved = theme === 'system' ? (prefersDark ? 'dark' : 'light') : theme;
+          var schemeMeta = document.querySelector('meta[name="color-scheme"]');
+          if (schemeMeta) schemeMeta.content = theme === 'system' ? 'light dark' : theme;
+          root.dataset.theme = resolved;
+          if (prefs.palette === 'mist' || prefs.palette === 'obsidian' || prefs.palette === 'buddy') {
+            root.dataset.palette = prefs.palette;
+          } else {
+            root.dataset.palette = 'buddy';
+          }
+          if (typeof prefs.fontFamily === 'string') root.dataset.font = prefs.fontFamily;
+          if (prefs.chatStyle === 'bubble' || prefs.chatStyle === 'buddy') {
+            root.dataset.chatStyle = prefs.chatStyle;
+          } else {
+            root.dataset.chatStyle = 'buddy';
+          }
+          var scaleMap = { sm: 90, md: 100, lg: 108, xl: 116 };
+          var pct = scaleMap[prefs.fontScale] || 100;
+          root.style.fontSize = pct + '%';
+          var colors = {
+            buddy: { light: '#ffffff', dark: '#141518' },
+            mist: { light: '#f7f9fc', dark: '#10151f' },
+            obsidian: { light: '#fafafa', dark: '#09090b' },
+          };
+          var p = colors[root.dataset.palette] || colors.buddy;
+          var themeMeta = document.querySelector('meta[name="theme-color"]');
+          if (themeMeta) themeMeta.content = resolved === 'dark' ? p.dark : p.light;
+        } catch (e) {}
+      })();
+    </script>
+    <title>Buddy</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

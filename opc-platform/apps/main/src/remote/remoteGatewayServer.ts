@@ -1,0 +1,1054 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http, { type IncomingMessage, type ServerResponse } from 'node:http';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import { WebSocketServer, type WebSocket } from 'ws';
+import { MAX_CHAT_ATTACHMENT_BYTES, type ChatAttachmentRef } from '@opc/shared/domain';
+import {
+  buildClientAuthTranscript,
+  buildHostAuthTranscript,
+  buildSessionSalt,
+  encodePairingQrUri,
+  randomBytesBase64Url,
+  signText,
+  verifyTextSignature,
+  type EncryptedEnvelope,
+  type PairingQrPayload,
+  type RemoteBrowserTakeoverState,
+  type RemoteCapabilityTier,
+  type RemoteEndpoint,
+  type RemoteEventTopic,
+  type RemoteFrame,
+  type RemoteGatewayStatus,
+  type RemotePairedDevice,
+  type RemotePairingRequestView,
+  type RemotePairingSessionView,
+  type RemoteSettings,
+  type RemoteSettingsPatch,
+  type RemoteWireMessage,
+} from '@opc/remote-protocol';
+import {
+  decryptNodeRemoteFrame,
+  deriveNodeDirectionalSessionKeys,
+  encryptNodeRemoteFrame,
+  generateNodeEcdhKeyPair,
+  type NodeDirectionalSessionKeys,
+} from './remoteCryptoNode';
+import { handleChatMediaRequest } from '../chat/mediaProtocol';
+import { handleDocAssetRequest, type DocProtocolOptions } from '../preview/docProtocol';
+import type { DocPreviewService } from '../preview/docPreviewService';
+import type { CoreRpcRouter } from './coreRpcRouter';
+import type { RemoteEventHub } from './eventHub';
+import { RelayTunnelClient, type RelayState, type VirtualRemoteSocket } from './relayTunnelClient';
+import type { RemoteBrowserStream } from './remoteBrowserStream';
+import {
+  discoverLanIpv4Addresses,
+  type HostIdentity,
+  type RemoteDeviceRepository,
+} from './remoteDeviceRepository';
+
+export interface RemoteGatewayDeps {
+  repository: RemoteDeviceRepository;
+  rpcRouter: CoreRpcRouter;
+  eventHub: RemoteEventHub;
+  uploadDir: string;
+  docPreview?: DocPreviewService;
+  docProtocolOptions?: DocProtocolOptions;
+  remoteBrowserStream?: RemoteBrowserStream;
+  appVersion: string;
+  /** Optional hook to engage/release Electron powerSaveBlocker while phones are connected. */
+  setPowerSaveActive?: (active: boolean) => void;
+  /** Optional listener for desktop UI updates (status, incoming pairing requests, browser takeover). */
+  onStatusChanged?: (status: RemoteGatewayStatus) => void;
+  onPairingRequest?: (request: RemotePairingRequestView) => void;
+  onBrowserTakeoverChanged?: (state: RemoteBrowserTakeoverState) => void;
+  /** Optional test hook: auto-approve pairing requests without desktop UI prompt. */
+  autoApprovePairingForTest?: boolean;
+}
+
+interface ActivePairingSession {
+  sessionId: string;
+  pairingToken: string;
+  manualCode: string;
+  payload: PairingQrPayload;
+  expiresAt: number;
+  used: boolean;
+}
+
+interface PendingPairingRequest {
+  view: RemotePairingRequestView;
+  signPubB64: string;
+  resolve: (result: { approved: boolean; tier?: RemoteCapabilityTier; error?: string }) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+interface AuthenticatedConnection {
+  connId: string;
+  deviceId: string;
+  deviceName: string;
+  tier: RemoteCapabilityTier;
+  socket: VirtualRemoteSocket;
+  keys: NodeDirectionalSessionKeys;
+  nextSendSeq: number;
+  expectedRecvSeq: number;
+  sendChain: Promise<void>;
+  httpToken: string;
+  httpTokenExpiresAt: number;
+}
+
+const PAIRING_TTL_MS = 60_000;
+const AUTH_TIMEOUT_MS = 8_000;
+const HTTP_TOKEN_TTL_MS = 12 * 60 * 60_000;
+const ASSET_SIG_TTL_MS = 15 * 60_000;
+const MAX_BACKPRESSURE_BYTES = 256 * 1024;
+const MAX_JSON_BODY_BYTES = 2 * 1024 * 1024;
+
+function normalizeIp(raw: string | undefined): string {
+  if (!raw) return 'unknown';
+  return raw.replace(/^::ffff:/, '');
+}
+
+function setCorsHeaders(res: ServerResponse, origin: string | undefined): void {
+  res.setHeader('Access-Control-Allow-Origin', origin || '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-File-Name, X-File-Mime, Range');
+  res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges, Content-Type');
+}
+
+async function readRequestBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    req.on('data', (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        req.destroy();
+        reject(new Error(`请求体超过上限（${Math.round(maxBytes / (1024 * 1024))} MB）`));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+async function pipeWebResponseToNode(webRes: Response, res: ServerResponse): Promise<void> {
+  res.statusCode = webRes.status;
+  webRes.headers.forEach((value, key) => {
+    res.setHeader(key, value);
+  });
+  if (!webRes.body) {
+    res.end();
+    return;
+  }
+  const nodeStream = Readable.fromWeb(webRes.body as never);
+  await new Promise<void>((resolve, reject) => {
+    nodeStream.on('error', reject);
+    res.on('error', reject);
+    res.on('finish', resolve);
+    nodeStream.pipe(res);
+  });
+}
+
+function wrapWsAsVirtualSocket(ws: WebSocket, remoteIp: string): VirtualRemoteSocket {
+  const id = `ws:${crypto.randomUUID()}`;
+  return {
+    id,
+    remoteIp,
+    get bufferedAmount() {
+      return ws.bufferedAmount;
+    },
+    send: (data: string) => {
+      if (ws.readyState === ws.OPEN) ws.send(data);
+    },
+    close: (code?: number, reason?: string) => {
+      try {
+        ws.close(code, reason);
+      } catch {
+        // Already closed.
+      }
+    },
+    onMessage: (handler) => {
+      ws.on('message', (raw) => handler(String(raw)));
+    },
+    onClose: (handler) => {
+      ws.on('close', handler);
+    },
+  };
+}
+
+/**
+ * Desktop-side secure remote gateway for Buddy Android clients.
+ *
+ * Provides:
+ * - Zero-trust 60s QR pairing with desktop confirmation
+ * - Mutual ECDSA authentication + ephemeral ECDH AES-256-GCM encrypted WebSocket RPC/events
+ * - Signed HTTP streaming for `opc-media://` & `opc-doc://` assets + authenticated file upload
+ * - Optional outbound RelayTunnelClient for NAT traversal
+ * - Live Chrome CDP browser takeover lifecycle coordination
+ */
+export class RemoteGatewayServer {
+  private httpServer: http.Server | null = null;
+  private wss: WebSocketServer | null = null;
+  private relayClient: RelayTunnelClient | null = null;
+  private relayState: RelayState = 'disabled';
+  private relayError: string | undefined;
+  private hostIdentity: HostIdentity | null = null;
+  private listenPort: number | null = null;
+  private lastError: string | undefined;
+  private readonly assetHmacSecret = crypto.randomBytes(32);
+  private readonly pairingSessions = new Map<string, ActivePairingSession>();
+  private readonly pendingPairings = new Map<string, PendingPairingRequest>();
+  private readonly connections = new Map<string, AuthenticatedConnection>();
+  private readonly httpTokens = new Map<string, { deviceId: string; expiresAt: number }>();
+  private unsubscribeEvents: (() => void) | null = null;
+  private eventSeq = 0;
+
+  constructor(private readonly deps: RemoteGatewayDeps) {
+    this.unsubscribeEvents = this.deps.eventHub.subscribe((topic, payload) => {
+      this.broadcastEvent(topic, payload);
+    });
+  }
+
+  /** Signs a relative `/api/media/...` or `/api/doc/...` URL so Android `<img/>` / PDF.js can load it securely. */
+  signRemoteAssetPath = (pathname: string, deviceId: string): string => {
+    const exp = Date.now() + ASSET_SIG_TTL_MS;
+    const sig = this.computeAssetSignature(pathname, deviceId, exp);
+    const sep = pathname.includes('?') ? '&' : '?';
+    return `${pathname}${sep}dev=${encodeURIComponent(deviceId)}&exp=${exp}&sig=${sig}`;
+  };
+
+  async initialize(): Promise<void> {
+    this.hostIdentity = await this.deps.repository.getOrCreateHostIdentity();
+    const settings = this.deps.repository.getSettings();
+    if (settings.enabled) {
+      await this.start();
+    }
+  }
+
+  getStatus(): RemoteGatewayStatus {
+    const settings = this.deps.repository.getSettings();
+    const onlineDeviceIds = [...new Set([...this.connections.values()].map((c) => c.deviceId))];
+    const onlineSet = new Set(onlineDeviceIds);
+    const devices: RemotePairedDevice[] = this.deps.repository.listDevices(false).map((d) => ({
+      ...d,
+      online: onlineSet.has(d.id),
+    }));
+    const lanUrls =
+      this.listenPort !== null && settings.allowLan
+        ? discoverLanIpv4Addresses().map((ip) => `http://${ip}:${this.listenPort}`)
+        : this.listenPort !== null
+          ? [`http://127.0.0.1:${this.listenPort}`]
+          : [];
+    return {
+      settings,
+      running: this.httpServer !== null,
+      hostId: this.hostIdentity?.hostId ?? '',
+      hostName: this.hostIdentity?.hostName ?? 'Buddy Desktop',
+      hostSignPub: this.hostIdentity?.signKeyPair.publicKeyB64 ?? '',
+      listenPort: this.listenPort,
+      lanUrls,
+      relayState: this.relayState,
+      ...(this.relayError ? { relayError: this.relayError } : {}),
+      devices,
+      onlineDeviceIds,
+      pendingPairings: [...this.pendingPairings.values()].map((item) => item.view),
+      browserTakeover: this.deps.remoteBrowserStream?.getState() ?? { active: false },
+      ...(this.lastError ? { lastError: this.lastError } : {}),
+    };
+  }
+
+  async updateSettings(patch: RemoteSettingsPatch): Promise<RemoteGatewayStatus> {
+    const prev = this.deps.repository.getSettings();
+    const next = this.deps.repository.updateSettings(patch);
+    const needsRestart =
+      prev.enabled !== next.enabled ||
+      prev.lanPort !== next.lanPort ||
+      prev.allowLan !== next.allowLan;
+    const relayChanged = prev.relayUrl !== next.relayUrl || prev.enabled !== next.enabled;
+
+    if (needsRestart) {
+      await this.stop();
+      if (next.enabled) await this.start();
+    } else if (relayChanged && next.enabled) {
+      this.syncRelayClient(next);
+    }
+    this.syncPowerSaveState();
+    this.emitStatusChanged();
+    return this.getStatus();
+  }
+
+  async start(overridePort?: number): Promise<number> {
+    if (this.httpServer) return this.listenPort!;
+    this.hostIdentity ??= await this.deps.repository.getOrCreateHostIdentity();
+    const settings = this.deps.repository.getSettings();
+    const bindHost = settings.allowLan ? '0.0.0.0' : '127.0.0.1';
+    const port = overridePort ?? settings.lanPort;
+
+    const server = http.createServer((req, res) => {
+      void this.handleHttpRequest(req, res);
+    });
+    const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
+    server.on('upgrade', (req, socket, head) => {
+      try {
+        const url = new URL(req.url || '/', 'http://localhost');
+        if (url.pathname !== '/ws') {
+          socket.destroy();
+          return;
+        }
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          const remoteIp = normalizeIp(req.socket.remoteAddress);
+          this.attachVirtualSocket(wrapWsAsVirtualSocket(ws, remoteIp));
+        });
+      } catch {
+        socket.destroy();
+      }
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', (err) => {
+        this.lastError = err instanceof Error ? err.message : String(err);
+        reject(err);
+      });
+      server.listen(port, bindHost, () => {
+        const addr = server.address();
+        this.listenPort = typeof addr === 'object' && addr ? addr.port : port;
+        this.lastError = undefined;
+        resolve();
+      });
+    });
+
+    this.httpServer = server;
+    this.wss = wss;
+    this.syncRelayClient(settings);
+    this.emitStatusChanged();
+    return this.listenPort!;
+  }
+
+  async stop(): Promise<void> {
+    await this.deps.remoteBrowserStream?.stopStream().catch(() => undefined);
+    this.relayClient?.stop();
+    this.relayClient = null;
+    this.relayState = 'disabled';
+    this.relayError = undefined;
+
+    for (const conn of [...this.connections.values()]) {
+      conn.socket.close(1001, 'gateway_stopped');
+    }
+    this.connections.clear();
+    this.httpTokens.clear();
+
+    for (const pending of [...this.pendingPairings.values()]) {
+      clearTimeout(pending.timer);
+      pending.resolve({ approved: false, error: '远程服务已关闭' });
+    }
+    this.pendingPairings.clear();
+
+    if (this.wss) {
+      this.wss.close();
+      this.wss = null;
+    }
+    if (this.httpServer) {
+      const server = this.httpServer;
+      this.httpServer = null;
+      this.listenPort = null;
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    }
+    this.syncPowerSaveState();
+    this.emitStatusChanged();
+  }
+
+  async dispose(): Promise<void> {
+    this.unsubscribeEvents?.();
+    this.unsubscribeEvents = null;
+    await this.stop();
+  }
+
+  onSystemResume(): void {
+    this.relayClient?.reconnectNow();
+  }
+
+  async createPairingSession(): Promise<RemotePairingSessionView> {
+    if (!this.httpServer || this.listenPort === null) {
+      await this.updateSettings({ enabled: true });
+    }
+    this.hostIdentity ??= await this.deps.repository.getOrCreateHostIdentity();
+    const settings = this.deps.repository.getSettings();
+    const ecdh = generateNodeEcdhKeyPair();
+    const sessionId = crypto.randomUUID();
+    const pairingToken = randomBytesBase64Url(24);
+    const manualCode = String(crypto.randomInt(100_000, 999_999));
+    const expiresAt = Date.now() + PAIRING_TTL_MS;
+
+    const endpoints: RemoteEndpoint[] = [];
+    if (settings.allowLan && this.listenPort !== null) {
+      for (const ip of discoverLanIpv4Addresses()) {
+        endpoints.push({ kind: 'lan', url: `http://${ip}:${this.listenPort}` });
+      }
+    }
+    if (endpoints.length === 0 && this.listenPort !== null) {
+      endpoints.push({ kind: 'lan', url: `http://127.0.0.1:${this.listenPort}` });
+    }
+    if (settings.customEndpointUrl) {
+      endpoints.push({ kind: 'custom', url: settings.customEndpointUrl });
+    }
+    if (settings.relayUrl) {
+      endpoints.push({ kind: 'relay', url: settings.relayUrl, roomId: this.hostIdentity.hostId });
+    }
+
+    const payload: PairingQrPayload = {
+      v: 1,
+      hostId: this.hostIdentity.hostId,
+      hostName: this.hostIdentity.hostName,
+      pairingToken,
+      hostEcdhPub: ecdh.publicKeyB64,
+      hostSignPub: this.hostIdentity.signKeyPair.publicKeyB64,
+      endpoints,
+      expiresAt,
+    };
+
+    this.prunePairingSessions();
+    this.pairingSessions.set(sessionId, {
+      sessionId,
+      pairingToken,
+      manualCode,
+      payload,
+      expiresAt,
+      used: false,
+    });
+
+    return {
+      sessionId,
+      qrUri: encodePairingQrUri(payload),
+      manualCode,
+      payload,
+      expiresAt,
+    };
+  }
+
+  approvePairing(requestId: string, tier?: RemoteCapabilityTier): boolean {
+    const pending = this.pendingPairings.get(requestId);
+    if (!pending) return false;
+    this.pendingPairings.delete(requestId);
+    clearTimeout(pending.timer);
+    const resolvedTier = tier ?? this.deps.repository.getSettings().defaultTier;
+    pending.resolve({ approved: true, tier: resolvedTier });
+    this.emitStatusChanged();
+    return true;
+  }
+
+  rejectPairing(requestId: string): boolean {
+    const pending = this.pendingPairings.get(requestId);
+    if (!pending) return false;
+    this.pendingPairings.delete(requestId);
+    clearTimeout(pending.timer);
+    pending.resolve({ approved: false, error: '桌面端拒绝了本次配对请求' });
+    this.emitStatusChanged();
+    return true;
+  }
+
+  setDeviceTier(deviceId: string, tier: RemoteCapabilityTier): RemotePairedDevice {
+    const updated = this.deps.repository.setDeviceTier(deviceId, tier);
+    for (const conn of this.connections.values()) {
+      if (conn.deviceId === deviceId) {
+        conn.tier = tier;
+      }
+    }
+    if (tier !== 'browser_takeover') {
+      void this.deps.remoteBrowserStream?.stopStream(deviceId);
+    }
+    this.emitStatusChanged();
+    return updated;
+  }
+
+  async revokeDevice(deviceId: string): Promise<boolean> {
+    const revoked = this.deps.repository.revokeDevice(deviceId);
+    await this.deps.remoteBrowserStream?.stopStream(deviceId).catch(() => undefined);
+    for (const [connId, conn] of [...this.connections.entries()]) {
+      if (conn.deviceId === deviceId) {
+        conn.socket.close(4003, 'revoked');
+        this.connections.delete(connId);
+        this.httpTokens.delete(conn.httpToken);
+      }
+    }
+    this.syncPowerSaveState();
+    this.emitStatusChanged();
+    return revoked;
+  }
+
+  async disconnectBrowserTakeover(): Promise<void> {
+    await this.deps.remoteBrowserStream?.stopStream();
+    this.emitStatusChanged();
+  }
+
+  /** Direct frame push from RemoteBrowserStream to a single device. */
+  sendDeviceEvent(deviceId: string, topic: RemoteEventTopic, payload: unknown): void {
+    for (const conn of this.connections.values()) {
+      if (conn.deviceId !== deviceId) continue;
+      this.enqueueEncryptedFrame(conn, {
+        type: 'event',
+        topic,
+        seq: ++this.eventSeq,
+        payload,
+      });
+    }
+  }
+
+  isDeviceBackpressured(deviceId: string): boolean {
+    for (const conn of this.connections.values()) {
+      if (conn.deviceId === deviceId && conn.socket.bufferedAmount > MAX_BACKPRESSURE_BYTES) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  notifyBrowserTakeoverState(state: RemoteBrowserTakeoverState): void {
+    this.deps.onBrowserTakeoverChanged?.(state);
+    this.broadcastEvent('remoteBrowser:state', state);
+    this.emitStatusChanged();
+  }
+
+  // ── Internal HTTP handling ──────────────────────────────────────────────
+
+  private async handleHttpRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    setCorsHeaders(res, req.headers.origin);
+    if (req.method === 'OPTIONS') {
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
+
+    let url: URL;
+    try {
+      url = new URL(req.url || '/', 'http://localhost');
+    } catch {
+      res.statusCode = 400;
+      res.end('Bad Request');
+      return;
+    }
+
+    try {
+      if (req.method === 'GET' && url.pathname === '/api/health') {
+        this.sendJson(res, 200, {
+          ok: true,
+          hostId: this.hostIdentity?.hostId ?? '',
+          hostName: this.hostIdentity?.hostName ?? 'Buddy Desktop',
+          version: this.deps.appVersion,
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/pair/request') {
+        await this.handlePairRequest(req, res);
+        return;
+      }
+
+      if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/api/media/')) {
+        if (!this.verifyAssetSignature(url)) {
+          this.sendJson(res, 401, { ok: false, error: '媒体链接签名无效或已过期' });
+          return;
+        }
+        const token = decodeURIComponent(url.pathname.slice('/api/media/'.length));
+        const controller = new AbortController();
+        res.once('close', () => controller.abort());
+        const webRes = await handleChatMediaRequest(token, {
+          method: req.method,
+          rangeHeader: typeof req.headers.range === 'string' ? req.headers.range : null,
+          signal: controller.signal,
+        });
+        await pipeWebResponseToNode(webRes, res);
+        return;
+      }
+
+      if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/api/doc/')) {
+        if (!this.deps.docProtocolOptions) {
+          this.sendJson(res, 404, { ok: false, error: '文档服务未启用' });
+          return;
+        }
+        const isPdfjs = url.pathname.startsWith('/api/doc/pdfjs');
+        if (!isPdfjs && !this.verifyAssetSignature(url)) {
+          this.sendJson(res, 401, { ok: false, error: '文档链接签名无效或已过期' });
+          return;
+        }
+        const host = isPdfjs ? 'pdfjs' : 'asset';
+        const subPath = isPdfjs
+          ? url.pathname.slice('/api/doc/pdfjs'.length) || '/'
+          : url.pathname.slice('/api/doc/asset'.length) || '/';
+        const webRes = handleDocAssetRequest(
+          {
+            host,
+            pathname: subPath,
+            method: req.method,
+            rangeHeader: typeof req.headers.range === 'string' ? req.headers.range : null,
+          },
+          this.deps.docProtocolOptions,
+        );
+        await pipeWebResponseToNode(webRes, res);
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/attachments/upload') {
+        await this.handleAttachmentUpload(req, res);
+        return;
+      }
+
+      this.sendJson(res, 404, { ok: false, error: 'Not Found' });
+    } catch (error) {
+      this.sendJson(res, 500, {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  private async handlePairRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    this.prunePairingSessions();
+    const bodyBuf = await readRequestBody(req, MAX_JSON_BODY_BYTES);
+    let body: {
+      pairingToken?: string;
+      manualCode?: string;
+      deviceId?: string;
+      deviceName?: string;
+      signPubB64?: string;
+    };
+    try {
+      body = JSON.parse(bodyBuf.toString('utf8')) as typeof body;
+    } catch {
+      this.sendJson(res, 400, { ok: false, error: '配对请求 JSON 格式无效' });
+      return;
+    }
+
+    const session = [...this.pairingSessions.values()].find(
+      (s) =>
+        !s.used &&
+        s.expiresAt > Date.now() &&
+        ((body.pairingToken && s.pairingToken === body.pairingToken) ||
+          (body.manualCode && s.manualCode === body.manualCode.trim())),
+    );
+    if (!session) {
+      this.sendJson(res, 401, { ok: false, error: '配对二维码或配对码无效或已过期，请在电脑端重新生成' });
+      return;
+    }
+
+    const deviceId = typeof body.deviceId === 'string' && body.deviceId.trim() ? body.deviceId.trim().slice(0, 80) : '';
+    const deviceName =
+      typeof body.deviceName === 'string' && body.deviceName.trim()
+        ? body.deviceName.trim().slice(0, 80)
+        : 'Android 手机';
+    const signPubB64 = typeof body.signPubB64 === 'string' ? body.signPubB64.trim() : '';
+    if (!deviceId || !signPubB64) {
+      this.sendJson(res, 400, { ok: false, error: '缺少设备标识或公钥' });
+      return;
+    }
+
+    session.used = true;
+    const remoteIp = normalizeIp(req.socket.remoteAddress);
+    const requestId = crypto.randomUUID();
+    const requestView: RemotePairingRequestView = {
+      requestId,
+      sessionId: session.sessionId,
+      deviceId,
+      deviceName,
+      platform: 'android',
+      remoteIp,
+      requestedAt: Date.now(),
+      expiresAt: Date.now() + PAIRING_TTL_MS,
+    };
+
+    const decision = this.deps.autoApprovePairingForTest
+      ? { approved: true, tier: this.deps.repository.getSettings().defaultTier }
+      : await new Promise<{ approved: boolean; tier?: RemoteCapabilityTier; error?: string }>((resolve) => {
+          const timer = setTimeout(() => {
+            this.pendingPairings.delete(requestId);
+            this.emitStatusChanged();
+            resolve({ approved: false, error: '桌面端确认超时，请重试' });
+          }, PAIRING_TTL_MS);
+          this.pendingPairings.set(requestId, {
+            view: requestView,
+            signPubB64,
+            resolve,
+            timer,
+          });
+          this.deps.onPairingRequest?.(requestView);
+          this.emitStatusChanged();
+        });
+
+    if (!decision.approved) {
+      this.sendJson(res, 403, { ok: false, error: decision.error ?? '配对被拒绝' });
+      return;
+    }
+
+    const paired = this.deps.repository.upsertPairedDevice({
+      id: deviceId,
+      name: deviceName,
+      signPubB64,
+      tier: decision.tier ?? this.deps.repository.getSettings().defaultTier,
+      lastIp: remoteIp,
+    });
+    this.emitStatusChanged();
+
+    this.hostIdentity ??= await this.deps.repository.getOrCreateHostIdentity();
+    this.sendJson(res, 200, {
+      ok: true,
+      hostId: this.hostIdentity.hostId,
+      hostName: this.hostIdentity.hostName,
+      hostSignPub: this.hostIdentity.signKeyPair.publicKeyB64,
+      device: paired,
+      endpoints: session.payload.endpoints,
+    });
+  }
+
+  private async handleAttachmentUpload(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const authHeader = req.headers.authorization ?? '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const tokenInfo = token ? this.httpTokens.get(token) : undefined;
+    if (!tokenInfo || tokenInfo.expiresAt <= Date.now()) {
+      this.sendJson(res, 401, { ok: false, error: '未授权或会话令牌已过期' });
+      return;
+    }
+    const device = this.deps.repository.getDevice(tokenInfo.deviceId);
+    if (!device || device.revokedAt !== null) {
+      this.sendJson(res, 403, { ok: false, error: '设备已被移除' });
+      return;
+    }
+
+    const rawName = decodeURIComponent(String(req.headers['x-file-name'] ?? 'upload.bin'));
+    const mimeType = String(req.headers['x-file-mime'] ?? req.headers['content-type'] ?? 'application/octet-stream')
+      .split(';')[0]
+      ?.trim();
+    const bytes = await readRequestBody(req, MAX_CHAT_ATTACHMENT_BYTES);
+    if (bytes.length === 0) {
+      this.sendJson(res, 400, { ok: false, error: '上传文件为空' });
+      return;
+    }
+
+    fs.mkdirSync(this.deps.uploadDir, { recursive: true });
+    const id = crypto.randomUUID();
+    const safeName = path.basename(rawName).replaceAll(/[^\w.\-\u4e00-\u9fa5 ]/g, '_') || 'attachment.bin';
+    const targetPath = path.join(this.deps.uploadDir, `${id}-${safeName}`);
+    fs.writeFileSync(targetPath, bytes);
+
+    const ref: ChatAttachmentRef = {
+      id,
+      name: safeName,
+      path: targetPath,
+      size: bytes.length,
+      ...(mimeType ? { mimeType } : {}),
+      source: 'file',
+      availability: 'available',
+    };
+    this.deps.docPreview?.authorizeStagedAttachments([ref]);
+    this.sendJson(res, 200, { ok: true, attachment: ref });
+  }
+
+  // ── Internal WebSocket / E2EE Session Handling ──────────────────────────
+
+  private attachVirtualSocket(socket: VirtualRemoteSocket): void {
+    void this.runSocketLifecycle(socket);
+  }
+
+  private async runSocketLifecycle(socket: VirtualRemoteSocket): Promise<void> {
+    this.hostIdentity ??= await this.deps.repository.getOrCreateHostIdentity();
+    const hostIdentity = this.hostIdentity;
+    const hostEcdh = generateNodeEcdhKeyPair();
+    const nonceB64 = randomBytesBase64Url(24);
+    let authed: AuthenticatedConnection | null = null;
+    let queue: Promise<void> = Promise.resolve();
+
+    const authTimer = setTimeout(() => {
+      if (!authed) {
+        socket.send(
+          JSON.stringify({
+            type: 'auth.error',
+            code: 'AUTH_TIMEOUT',
+            message: '握手认证超时',
+          } satisfies RemoteWireMessage),
+        );
+        socket.close(4001, 'auth_timeout');
+      }
+    }, AUTH_TIMEOUT_MS);
+
+    socket.send(
+      JSON.stringify({
+        type: 'auth.challenge',
+        nonceB64,
+        hostId: hostIdentity.hostId,
+        hostName: hostIdentity.hostName,
+        hostEcdhPub: hostEcdh.publicKeyB64,
+        hostSignPub: hostIdentity.signKeyPair.publicKeyB64,
+      } satisfies RemoteWireMessage),
+    );
+
+    socket.onMessage((raw) => {
+      queue = queue
+        .then(async () => {
+          let wire: RemoteWireMessage;
+          try {
+            wire = JSON.parse(raw) as RemoteWireMessage;
+          } catch {
+            socket.close(4002, 'invalid_json');
+            return;
+          }
+
+          if (!authed) {
+            if (wire.type !== 'auth.response') {
+              socket.close(4001, 'expected_auth_response');
+              return;
+            }
+            const device = this.deps.repository.getDevice(wire.deviceId);
+            if (!device || device.revokedAt !== null) {
+              socket.send(
+                JSON.stringify({
+                  type: 'auth.error',
+                  code: 'DEVICE_REVOKED',
+                  message: '该设备未配对或已被电脑端移除',
+                } satisfies RemoteWireMessage),
+              );
+              socket.close(4003, 'device_revoked');
+              return;
+            }
+
+            const clientTranscript = buildClientAuthTranscript({
+              nonceB64,
+              hostId: hostIdentity.hostId,
+              clientEcdhPub: wire.clientEcdhPub,
+              hostEcdhPub: hostEcdh.publicKeyB64,
+            });
+            const verified = await verifyTextSignature(device.signPubB64, clientTranscript, wire.signatureB64);
+            if (!verified) {
+              socket.send(
+                JSON.stringify({
+                  type: 'auth.error',
+                  code: 'BAD_SIGNATURE',
+                  message: '设备身份签名校验失败',
+                } satisfies RemoteWireMessage),
+              );
+              socket.close(4001, 'bad_signature');
+              return;
+            }
+
+            const saltText = buildSessionSalt({
+              nonceB64,
+              hostId: hostIdentity.hostId,
+              deviceId: device.id,
+              clientEcdhPub: wire.clientEcdhPub,
+              hostEcdhPub: hostEcdh.publicKeyB64,
+            });
+            const keys = deriveNodeDirectionalSessionKeys({
+              ecdh: hostEcdh.ecdh,
+              peerPublicKeyB64: wire.clientEcdhPub,
+              saltText,
+            });
+            const hostSignatureB64 = await signText(
+              hostIdentity.signKeyPair.privateKeyJwk,
+              buildHostAuthTranscript({
+                nonceB64,
+                deviceId: device.id,
+                clientEcdhPub: wire.clientEcdhPub,
+                hostEcdhPub: hostEcdh.publicKeyB64,
+              }),
+            );
+
+            clearTimeout(authTimer);
+            const httpToken = randomBytesBase64Url(32);
+            const httpTokenExpiresAt = Date.now() + HTTP_TOKEN_TTL_MS;
+            this.httpTokens.set(httpToken, { deviceId: device.id, expiresAt: httpTokenExpiresAt });
+
+            authed = {
+              connId: socket.id,
+              deviceId: device.id,
+              deviceName: device.name,
+              tier: device.tier,
+              socket,
+              keys,
+              nextSendSeq: 1,
+              expectedRecvSeq: 1,
+              sendChain: Promise.resolve(),
+              httpToken,
+              httpTokenExpiresAt,
+            };
+            this.connections.set(socket.id, authed);
+            this.deps.repository.touchDevice(device.id, socket.remoteIp);
+            this.syncPowerSaveState();
+            this.emitStatusChanged();
+
+            socket.send(
+              JSON.stringify({
+                type: 'auth.ok',
+                deviceId: device.id,
+                tier: device.tier,
+                hostSignatureB64,
+                httpToken,
+                httpTokenExpiresAt,
+              } satisfies RemoteWireMessage),
+            );
+            return;
+          }
+
+          if (wire.type !== 'enc') {
+            socket.close(4002, 'expected_encrypted_frame');
+            return;
+          }
+
+          let frame: RemoteFrame;
+          try {
+            frame = decryptNodeRemoteFrame(authed.keys, 'c2s', authed.expectedRecvSeq, wire as EncryptedEnvelope);
+            authed.expectedRecvSeq = wire.seq + 1;
+          } catch {
+            socket.close(4002, 'decrypt_failed');
+            return;
+          }
+
+          await this.handleAuthenticatedFrame(authed, frame);
+        })
+        .catch((error) => {
+          console.warn('[remote:ws] frame processing error', error);
+        });
+    });
+
+    socket.onClose(() => {
+      clearTimeout(authTimer);
+      if (authed) {
+        const current = authed;
+        this.connections.delete(current.connId);
+        this.httpTokens.delete(current.httpToken);
+        const stillOnline = [...this.connections.values()].some((c) => c.deviceId === current.deviceId);
+        if (!stillOnline) {
+          void this.deps.remoteBrowserStream?.stopStream(current.deviceId);
+        }
+        this.syncPowerSaveState();
+        this.emitStatusChanged();
+      }
+    });
+  }
+
+  private async handleAuthenticatedFrame(conn: AuthenticatedConnection, frame: RemoteFrame): Promise<void> {
+    if (frame.type === 'ping') {
+      this.enqueueEncryptedFrame(conn, { type: 'pong', ts: frame.ts });
+      return;
+    }
+    if (frame.type !== 'rpc.req') return;
+
+    try {
+      const result = await this.deps.rpcRouter.dispatch(frame.method, frame.params, {
+        deviceId: conn.deviceId,
+        deviceName: conn.deviceName,
+        tier: conn.tier,
+      });
+      this.enqueueEncryptedFrame(conn, {
+        type: 'rpc.res',
+        id: frame.id,
+        ok: true,
+        result,
+      });
+    } catch (error) {
+      this.enqueueEncryptedFrame(conn, {
+        type: 'rpc.res',
+        id: frame.id,
+        ok: false,
+        error: {
+          code: 'RPC_ERROR',
+          message: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  private enqueueEncryptedFrame(conn: AuthenticatedConnection, frame: RemoteFrame): void {
+    const seq = conn.nextSendSeq++;
+    conn.sendChain = conn.sendChain
+      .then(() => {
+        if (!this.connections.has(conn.connId)) return;
+        const envelope = encryptNodeRemoteFrame(conn.keys, 's2c', seq, frame);
+        if (this.connections.has(conn.connId)) {
+          conn.socket.send(JSON.stringify(envelope));
+        }
+      })
+      .catch((error) => {
+        console.warn('[remote:ws] encrypt failed', error);
+      });
+  }
+
+  private broadcastEvent(topic: RemoteEventTopic, payload: unknown): void {
+    if (this.connections.size === 0) return;
+    const seq = ++this.eventSeq;
+    const frame: RemoteFrame = { type: 'event', topic, seq, payload };
+    for (const conn of this.connections.values()) {
+      this.enqueueEncryptedFrame(conn, frame);
+    }
+  }
+
+  private syncRelayClient(settings: RemoteSettings): void {
+    this.relayClient?.stop();
+    this.relayClient = null;
+    if (!settings.enabled || !settings.relayUrl || !this.hostIdentity) {
+      this.relayState = 'disabled';
+      this.relayError = undefined;
+      return;
+    }
+    this.relayClient = new RelayTunnelClient({
+      relayUrl: settings.relayUrl,
+      hostId: this.hostIdentity.hostId,
+      hostSignKeyPair: this.hostIdentity.signKeyPair,
+      onVirtualSocket: (socket) => this.attachVirtualSocket(socket),
+      onStateChanged: (state, error) => {
+        this.relayState = state;
+        this.relayError = error;
+        this.emitStatusChanged();
+      },
+    });
+    this.relayClient.start();
+  }
+
+  private syncPowerSaveState(): void {
+    const settings = this.deps.repository.getSettings();
+    const shouldHold = settings.enabled && settings.preventAppSuspension && this.connections.size > 0;
+    this.deps.setPowerSaveActive?.(shouldHold);
+  }
+
+  private emitStatusChanged(): void {
+    this.deps.onStatusChanged?.(this.getStatus());
+  }
+
+  private prunePairingSessions(): void {
+    const now = Date.now();
+    for (const [id, session] of this.pairingSessions) {
+      if (session.expiresAt <= now || session.used) {
+        this.pairingSessions.delete(id);
+      }
+    }
+  }
+
+  private computeAssetSignature(pathname: string, deviceId: string, exp: number): string {
+    return crypto
+      .createHmac('sha256', this.assetHmacSecret)
+      .update(`${pathname}|${deviceId}|${exp}`)
+      .digest('base64url');
+  }
+
+  private verifyAssetSignature(url: URL): boolean {
+    const deviceId = url.searchParams.get('dev') ?? '';
+    const exp = Number(url.searchParams.get('exp') ?? 0);
+    const sig = url.searchParams.get('sig') ?? '';
+    if (!deviceId || !Number.isFinite(exp) || exp <= Date.now() || !sig) return false;
+    const device = this.deps.repository.getDevice(deviceId);
+    if (!device || device.revokedAt !== null) return false;
+    const expected = this.computeAssetSignature(url.pathname, deviceId, exp);
+    try {
+      return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+    } catch {
+      return false;
+    }
+  }
+
+  private sendJson(res: ServerResponse, statusCode: number, body: unknown): void {
+    res.statusCode = statusCode;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify(body));
+  }
+}

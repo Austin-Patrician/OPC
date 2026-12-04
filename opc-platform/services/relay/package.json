@@ -1,0 +1,20 @@
+{
+  "name": "@opc/relay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Stateless zero-knowledge E2EE WebSocket relay for Buddy Desktop ↔ Android remote connections",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/server.js"
+  },
+  "dependencies": {
+    "ws": "^8.23.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/ws": "^8.18.2",
+    "typescript": "^5.8.3"
+  }
+}

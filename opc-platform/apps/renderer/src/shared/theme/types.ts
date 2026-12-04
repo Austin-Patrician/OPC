@@ -1,10 +1,7 @@
 import type { WallpaperAsset } from '@opc/shared/domain';
+import type { FontFamilyId, FontScaleId, ResolvedTheme, ThemeMode } from '@opc/shared/themePresets';
 
-export type ThemeMode = 'light' | 'dark' | 'system';
-export type ResolvedTheme = 'light' | 'dark';
-
-export type FontFamilyId = 'inter' | 'jakarta' | 'serif' | 'noto' | 'mono' | 'system';
-export type FontScaleId = 'sm' | 'md' | 'lg' | 'xl';
+export type { FontFamilyId, FontScaleId, ResolvedTheme, ThemeMode };
 
 export type BackgroundKind = 'none' | 'custom';
 
