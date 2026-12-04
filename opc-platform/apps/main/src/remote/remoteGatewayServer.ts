@@ -62,6 +62,7 @@ export interface RemoteGatewayDeps {
   /** Optional listener for desktop UI updates (status, incoming pairing requests, browser takeover). */
   onStatusChanged?: (status: RemoteGatewayStatus) => void;
   onPairingRequest?: (request: RemotePairingRequestView) => void;
+  onPairingCompleted?: (sessionId: string, error?: string) => void;
   onBrowserTakeoverChanged?: (state: RemoteBrowserTakeoverState) => void;
   /** Optional test hook: auto-approve pairing requests without desktop UI prompt. */
   autoApprovePairingForTest?: boolean;
@@ -683,16 +684,35 @@ export class RemoteGatewayServer {
       return;
     }
 
-    const paired = this.deps.repository.upsertPairedDevice({
-      id: deviceId,
-      name: deviceName,
-      signPubB64,
-      tier: decision.tier ?? this.deps.repository.getSettings().defaultTier,
-      lastIp: remoteIp,
-    });
+    const onConnectionLost = () => this.deps.onPairingCompleted?.(session.sessionId, '手机连接已断开，请刷新二维码后重试。');
+    if (res.destroyed) {
+      onConnectionLost();
+      return;
+    }
+    let paired: RemotePairedDevice;
+    try {
+      this.hostIdentity ??= await this.deps.repository.getOrCreateHostIdentity();
+      if (res.destroyed) {
+        onConnectionLost();
+        return;
+      }
+      paired = this.deps.repository.upsertPairedDevice({
+        id: deviceId,
+        name: deviceName,
+        signPubB64,
+        tier: decision.tier ?? this.deps.repository.getSettings().defaultTier,
+        lastIp: remoteIp,
+      });
+      res.once('close', onConnectionLost);
+      res.once('finish', () => {
+        res.off('close', onConnectionLost);
+        this.deps.onPairingCompleted?.(session.sessionId);
+      });
+    } catch (error) {
+      this.deps.onPairingCompleted?.(session.sessionId, '保存配对失败，请刷新二维码后重试。');
+      throw error;
+    }
     this.emitStatusChanged();
-
-    this.hostIdentity ??= await this.deps.repository.getOrCreateHostIdentity();
     this.sendJson(res, 200, {
       ok: true,
       hostId: this.hostIdentity.hostId,

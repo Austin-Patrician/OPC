@@ -1356,6 +1356,7 @@ async function bootstrap(): Promise<void> {
         body: `来自 ${req.remoteIp}，请到「设置 → 手机远程连接」确认是否允许接入。`,
       });
     },
+    onPairingCompleted: (sessionId, error) => broadcastRemote(IPC.remote.pairingCompletedEvent, { sessionId, error }),
     onBrowserTakeoverChanged: (state) => broadcastRemote(IPC.remote.browserTakeoverEvent, state),
   });
   remoteGatewayRef.current = remoteGateway;

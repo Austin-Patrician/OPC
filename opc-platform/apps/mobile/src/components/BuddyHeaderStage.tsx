@@ -13,8 +13,9 @@ import {
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { TaskTrace, WorkTask } from '@opc/shared/domain';
 import type { AssistantActivityPhase } from '@opc/shared/ipc';
-import { useRemote } from '../app/RemoteContext';
+import { useBuddyListening, useRemote } from '../app/RemoteContext';
 import { hapticTap } from '../native/androidBridge';
+import { useAnchoredPopover } from '../shared/useAnchoredPopover';
 import { MobileBuddyMark } from './MobileBuddyMark';
 
 const BUSY_PHASES = new Set<AssistantActivityPhase>([
@@ -65,9 +66,9 @@ export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageP
     tasks,
     progress,
     prefs,
-    buddyListening,
     refreshTasks,
   } = useRemote();
+  const buddyListening = useBuddyListening();
 
   const [pokeBubble, setPokeBubble] = useState<string | null>(null);
   const [traceTask, setTraceTask] = useState<WorkTask | null>(null);
@@ -76,13 +77,11 @@ export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageP
 
   const pokeTimerRef = useRef<number | null>(null);
   const pokeSeqRef = useRef(0);
-  const taskPopoverRef = useRef<HTMLDivElement | null>(null);
-  const morePopoverRef = useRef<HTMLDivElement | null>(null);
+  const taskPopover = useAnchoredPopover('below', 'center');
+  const morePopover = useAnchoredPopover('below', 'end');
   const traceDialogRef = useRef<HTMLDialogElement | null>(null);
   const confirmResetDialogRef = useRef<HTMLDialogElement | null>(null);
 
-  const taskPopoverId = useId();
-  const morePopoverId = useId();
   const traceTitleId = useId();
   const confirmTitleId = useId();
 
@@ -141,7 +140,7 @@ export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageP
   };
 
   const openTaskTrace = async (task: WorkTask) => {
-    taskPopoverRef.current?.hidePopover?.();
+    taskPopover.close();
     setTraceTask(task);
     setTraces([]);
     setTraceLoading(true);
@@ -224,8 +223,11 @@ export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageP
                 </div>
                 <button
                   type="button"
-                  {...({ popovertarget: taskPopoverId } as Record<string, string>)}
-                  onClick={() => void refreshTasks()}
+                  {...taskPopover.triggerProps}
+                  onClick={() => {
+                    taskPopover.triggerProps.onClick?.();
+                    void refreshTasks();
+                  }}
                   aria-label="查看连接与后台任务进展"
                   className="group relative z-10 -mt-2.5 inline-flex max-w-[168px] items-center gap-1.5 rounded-2xl border border-[var(--m-border)] bg-[var(--m-surface-muted)]/95 px-3 py-0.5 text-[12px] font-semibold tracking-[-0.01em] text-[var(--m-ink)] shadow-2xs backdrop-blur-md transition active:scale-95"
                 >
@@ -253,8 +255,11 @@ export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageP
             ) : (
               <button
                 type="button"
-                {...({ popovertarget: taskPopoverId } as Record<string, string>)}
-                onClick={() => void refreshTasks()}
+                {...taskPopover.triggerProps}
+                onClick={() => {
+                  taskPopover.triggerProps.onClick?.();
+                  void refreshTasks();
+                }}
                 aria-label="查看连接与后台任务进展"
                 className="inline-flex max-w-[180px] items-center gap-1.5 rounded-2xl border border-[var(--m-border)] bg-[var(--m-surface-muted)] px-3.5 py-1 text-[13px] font-semibold text-[var(--m-ink)] shadow-2xs"
               >
@@ -301,7 +306,7 @@ export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageP
 
             <button
               type="button"
-              {...({ popovertarget: morePopoverId } as Record<string, string>)}
+              {...morePopover.triggerProps}
               aria-label="更多操作"
               className="mobile-touch-target inline-flex items-center justify-center rounded-xl text-[var(--m-ink-secondary)] transition hover:bg-[var(--m-surface-hover)] hover:text-[var(--m-ink)]"
             >
@@ -312,12 +317,7 @@ export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageP
       </header>
 
       {/* Layer 2 Progressive Disclosure Popover: Live Tasks & Connection Health */}
-      <div
-        ref={taskPopoverRef}
-        id={taskPopoverId}
-        popover="auto"
-        className="m-popover fixed inset-x-3 top-[calc(env(safe-area-inset-top,0px)+4.65rem)] mx-auto max-w-md p-3.5"
-      >
+      {taskPopover.renderPanel('w-[min(28rem,calc(100dvw-1.5rem))] p-3.5', <>
         <div className="flex items-center justify-between gap-2 pb-2.5">
           <div className="flex items-center gap-2">
             <Activity size={15} className="text-[var(--m-accent)]" />
@@ -384,7 +384,7 @@ export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageP
           <button
             type="button"
             onClick={() => {
-              taskPopoverRef.current?.hidePopover?.();
+              taskPopover.close();
               navigate('/host');
             }}
             className="text-xs font-medium text-[var(--m-ink-secondary)] hover:text-[var(--m-ink)]"
@@ -400,19 +400,14 @@ export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageP
             刷新重连
           </button>
         </div>
-      </div>
+      </>)}
 
       {/* Header More Actions Popover */}
-      <div
-        ref={morePopoverRef}
-        id={morePopoverId}
-        popover="auto"
-        className="m-popover fixed top-[calc(env(safe-area-inset-top,0px)+3.5rem)] right-3 w-48 p-1.5"
-      >
+      {morePopover.renderPanel('w-48 p-1.5', <>
         <button
           type="button"
           onClick={() => {
-            morePopoverRef.current?.hidePopover?.();
+            morePopover.close();
             confirmResetDialogRef.current?.showModal();
           }}
           className="mobile-touch-target flex w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-[var(--m-ink)] hover:bg-[var(--m-surface-hover)]"
@@ -423,7 +418,7 @@ export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageP
         <button
           type="button"
           onClick={() => {
-            morePopoverRef.current?.hidePopover?.();
+            morePopover.close();
             navigate('/settings');
           }}
           className="mobile-touch-target flex w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-[var(--m-ink)] hover:bg-[var(--m-surface-hover)]"
@@ -434,7 +429,7 @@ export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageP
         <button
           type="button"
           onClick={() => {
-            morePopoverRef.current?.hidePopover?.();
+            morePopover.close();
             void bridge.reconnectNow();
           }}
           className="mobile-touch-target flex w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-[var(--m-ink)] hover:bg-[var(--m-surface-hover)]"
@@ -442,7 +437,7 @@ export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageP
           <RefreshCw size={15} className="text-[var(--m-ink-secondary)]" />
           重连桌面主机
         </button>
-      </div>
+      </>)}
 
       {/* Layer 3 Deep Dive Modal: Worker Trace Steps */}
       <dialog

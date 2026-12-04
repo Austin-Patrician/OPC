@@ -1,10 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import jsQR from 'jsqr';
 import { Camera, Globe, Link2, Loader2, QrCode, X } from 'lucide-react';
 import { decodePairingQrUri } from '@opc/remote-protocol';
 import { useRemote } from '../app/RemoteContext';
 import { MobileBuddyMark } from '../components/MobileBuddyMark';
 import { hapticTap } from '../native/androidBridge';
+import type { RemoteOpcBridge } from '../transport/remoteOpcBridge';
+
+const SCAN_INTERVAL_MS = 125;
+const MAX_SCAN_SIZE = 900;
+type PairingInput = Omit<Parameters<RemoteOpcBridge['pairWithHost']>[0], 'deviceName'>;
 
 function defaultAndroidName(): string {
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
@@ -17,6 +22,7 @@ export function PairingPage({ onPaired }: { onPaired: () => void }) {
   const { bridge } = useRemote();
   const [mode, setMode] = useState<'scan' | 'manual'>('scan');
   const [scanning, setScanning] = useState(false);
+  const [startingCamera, setStartingCamera] = useState(false);
   const [pairing, setPairing] = useState(false);
   const [statusText, setStatusText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -29,91 +35,154 @@ export function PairingPage({ onPaired }: { onPaired: () => void }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const rafRef = useRef<number | null>(null);
+  const cameraRequestRef = useRef(0);
+  const cameraStartingRef = useRef(false);
+  const pairingRef = useRef(false);
 
-  const stopCamera = () => {
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-    if (streamRef.current) {
-      for (const track of streamRef.current.getTracks()) track.stop();
-      streamRef.current = null;
-    }
+  const releaseCamera = useCallback(() => {
+    cameraRequestRef.current += 1;
+    cameraStartingRef.current = false;
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+  }, []);
+
+  const stopCamera = useCallback(() => {
+    releaseCamera();
     setScanning(false);
-  };
+    setStartingCamera(false);
+  }, [releaseCamera]);
 
-  useEffect(() => () => stopCamera(), []);
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden && streamRef.current) stopCamera();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      releaseCamera();
+    };
+  }, [releaseCamera, stopCamera]);
 
-  const submitQrUri = async (uri: string) => {
-    const payload = decodePairingQrUri(uri);
-    if (!payload) {
-      setError('二维码格式无效，请扫描电脑端 Buddy「设置 → 手机远程连接」生成的配对二维码');
-      return;
-    }
+  const submitPairing = async (input: PairingInput) => {
+    if (pairingRef.current) return;
+    pairingRef.current = true;
     stopCamera();
-    void hapticTap('medium');
     setError(null);
     setPairing(true);
-    setStatusText(`正在向「${payload.hostName}」发起加密配对，请在电脑端点击「允许接入」...`);
+    setStatusText(input.qrPayload
+      ? `正在向「${input.qrPayload.hostName}」发起配对，请在电脑端点击「允许接入」…`
+      : '正在连接电脑端 Buddy，请在电脑端点击「允许接入」…');
     try {
-      await bridge.pairWithHost({ qrPayload: payload, deviceName });
+      await bridge.pairWithHost({ ...input, deviceName });
       onPaired();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
+      pairingRef.current = false;
       setPairing(false);
       setStatusText(null);
     }
   };
 
+  const onScanned = useEffectEvent((uri: string) => {
+    if (!uri.startsWith('buddy-pair://')) return false;
+    const payload = decodePairingQrUri(uri);
+    if (!payload) {
+      setError('请将电脑端 Buddy 生成的配对二维码对准扫描框');
+      return false;
+    }
+    void hapticTap('medium');
+    void submitPairing({ qrPayload: payload });
+    return true;
+  });
+
+  useEffect(() => {
+    const stream = streamRef.current;
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    if (!scanning || !stream || !video || !canvas) return undefined;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    let frame = 0;
+    let lastScanAt = -Infinity;
+    let lastVideoTime = -1;
+
+    const onCameraError = () => {
+      stopCamera();
+      setError('相机预览已中断，请重试或用地址和 6 位配对码连接');
+    };
+
+    const scan = (now: number) => {
+      if (streamRef.current !== stream || !context) return;
+      if (now - lastScanAt >= SCAN_INTERVAL_MS && video.readyState >= video.HAVE_CURRENT_DATA &&
+          video.currentTime !== lastVideoTime && video.videoWidth && video.videoHeight) {
+        lastScanAt = now;
+        lastVideoTime = video.currentTime;
+        // The square preview uses object-cover. Decode the same centered square.
+        const sourceSize = Math.min(video.videoWidth, video.videoHeight);
+        const outputSize = Math.min(sourceSize, MAX_SCAN_SIZE);
+        if (canvas.width !== outputSize) canvas.width = outputSize;
+        if (canvas.height !== outputSize) canvas.height = outputSize;
+        context.drawImage(video,
+          (video.videoWidth - sourceSize) / 2, (video.videoHeight - sourceSize) / 2,
+          sourceSize, sourceSize, 0, 0, outputSize, outputSize);
+        const { data } = context.getImageData(0, 0, outputSize, outputSize);
+        const result = jsQR(data, outputSize, outputSize, { inversionAttempts: 'dontInvert' });
+        if (result?.data && onScanned(result.data)) return;
+      }
+      frame = requestAnimationFrame(scan);
+    };
+
+    if (!context) {
+      onCameraError();
+      return undefined;
+    }
+    const tracks = stream.getVideoTracks();
+    tracks.forEach((track) => track.addEventListener('ended', onCameraError));
+    video.srcObject = stream;
+    void video.play().then(() => {
+      if (streamRef.current === stream && video.srcObject === stream) frame = requestAnimationFrame(scan);
+    }).catch(() => {
+      if (streamRef.current === stream && video.srcObject === stream) onCameraError();
+    });
+
+    return () => {
+      cancelAnimationFrame(frame);
+      tracks.forEach((track) => track.removeEventListener('ended', onCameraError));
+      video.srcObject = null;
+    };
+  }, [scanning, stopCamera]);
+
   const startCameraScanner = async () => {
+    if (cameraStartingRef.current || streamRef.current || pairingRef.current) return;
     setError(null);
     if (!navigator.mediaDevices?.getUserMedia) {
-      setError('当前环境不支持摄像头扫码，请切换到「手动连接」输入地址与 6 位配对码');
+      setError('当前环境不支持相机扫码，请输入地址与 6 位配对码');
       setMode('manual');
       return;
     }
+    const request = ++cameraRequestRef.current;
+    cameraStartingRef.current = true;
+    setStartingCamera(true);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' } },
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
         audio: false,
       });
-      streamRef.current = stream;
-      setScanning(true);
-      await new Promise((r) => setTimeout(r, 80));
-      const video = videoRef.current;
-      if (!video) {
-        stopCamera();
+      if (request !== cameraRequestRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
         return;
       }
-      video.srcObject = stream;
-      await video.play();
-
-      const tick = () => {
-        if (!streamRef.current || !videoRef.current || !canvasRef.current) return;
-        const v = videoRef.current;
-        if (v.readyState === v.HAVE_ENOUGH_DATA && v.videoWidth > 0) {
-          const canvas = canvasRef.current;
-          canvas.width = v.videoWidth;
-          canvas.height = v.videoHeight;
-          const ctx = canvas.getContext('2d', { willReadFrequently: true });
-          if (ctx) {
-            ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-            const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-            const decoded = jsQR(img.data, img.width, img.height);
-            if (decoded?.data && decoded.data.startsWith('buddy-pair://')) {
-              void submitQrUri(decoded.data);
-              return;
-            }
-          }
-        }
-        rafRef.current = requestAnimationFrame(tick);
-      };
-      rafRef.current = requestAnimationFrame(tick);
+      streamRef.current = stream;
+      setScanning(true);
     } catch {
-      setError('无法打开相机权限，请在系统设置中授权相机或改用「手动连接」');
+      if (request !== cameraRequestRef.current) return;
+      setError('无法访问相机，请在系统设置授权后重试，或使用地址与 6 位配对码');
       setMode('manual');
+    } finally {
+      if (request === cameraRequestRef.current) {
+        cameraStartingRef.current = false;
+        setStartingCamera(false);
+      }
     }
   };
 
@@ -121,7 +190,12 @@ export function PairingPage({ onPaired }: { onPaired: () => void }) {
     event.preventDefault();
     setError(null);
     if (rawQrInput.trim().startsWith('buddy-pair://')) {
-      await submitQrUri(rawQrInput.trim());
+      const payload = decodePairingQrUri(rawQrInput);
+      if (!payload) {
+        setError('配对链接无效，请复制电脑端生成的 Buddy 配对链接');
+        return;
+      }
+      await submitPairing({ qrPayload: payload });
       return;
     }
     const cleanUrl = manualEndpoint.trim();
@@ -133,21 +207,7 @@ export function PairingPage({ onPaired }: { onPaired: () => void }) {
       setError('请输入电脑端二维码下方显示的 6 位配对码');
       return;
     }
-    setPairing(true);
-    setStatusText('正在连接电脑端 Buddy，请在电脑弹窗点击「允许接入」...');
-    try {
-      await bridge.pairWithHost({
-        manualEndpointUrl: cleanUrl,
-        manualCode: manualCode.trim(),
-        deviceName,
-      });
-      onPaired();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setPairing(false);
-      setStatusText(null);
-    }
+    await submitPairing({ manualEndpointUrl: cleanUrl, manualCode: manualCode.trim() });
   };
 
   return (
@@ -220,6 +280,7 @@ export function PairingPage({ onPaired }: { onPaired: () => void }) {
               <div className="relative overflow-hidden rounded-xl bg-black">
                 <video ref={videoRef} playsInline muted className="aspect-square w-full object-cover" />
                 <canvas ref={canvasRef} className="hidden" />
+                <span className="pointer-events-none absolute inset-x-2 bottom-3 text-center text-xs text-white">将完整二维码对准扫描框</span>
                 <div className="pointer-events-none absolute inset-8 rounded-2xl border border-white/35 shadow-[0_0_0_9999px_rgba(0,0,0,0.48)]">
                   <span className="absolute -top-px -left-px size-5 rounded-tl-xl border-t-2 border-l-2 border-[var(--m-accent)]" />
                   <span className="absolute -top-px -right-px size-5 rounded-tr-xl border-t-2 border-r-2 border-[var(--m-accent)]" />
@@ -241,7 +302,7 @@ export function PairingPage({ onPaired }: { onPaired: () => void }) {
                   <Camera size={30} />
                 </div>
                 <div className="space-y-1">
-                  <p className="text-sm font-semibold text-[var(--m-ink)]">3 秒扫码配对电脑端 Buddy</p>
+                  <p className="text-sm font-semibold text-[var(--m-ink)]">扫描电脑端 Buddy 的配对二维码</p>
                   <p className="text-xs text-[var(--m-ink-tertiary)]">
                     在电脑打开「设置 → 手机远程连接 → 添加安卓手机」
                   </p>
@@ -249,10 +310,11 @@ export function PairingPage({ onPaired }: { onPaired: () => void }) {
                 <button
                   type="button"
                   onClick={() => void startCameraScanner()}
+                  disabled={startingCamera}
                   className="buddy-send-button mobile-touch-target inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold"
                 >
                   <QrCode size={18} />
-                  打开相机扫码
+                  {startingCamera ? '正在启动相机…' : '开始扫码'}
                 </button>
               </div>
             )}

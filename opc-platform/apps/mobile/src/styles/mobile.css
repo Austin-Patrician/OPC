@@ -649,6 +649,15 @@ select:focus-visible {
   border-color: var(--m-border-strong);
   box-shadow: var(--m-shadow-composer-focus);
 }
+
+@supports (field-sizing: content) {
+  .mobile-composer-input {
+    field-sizing: content;
+    min-block-size: calc(1lh + 1.25rem);
+    max-block-size: calc(5lh + 1.25rem);
+    overflow-y: auto;
+  }
+}
 .buddy-send-button {
   background: var(--m-primary-bg);
   color: var(--m-primary-text);
@@ -812,12 +821,38 @@ dialog::backdrop {
 
 /* ── Popover Menu Transitions (MWG content-first-noise-reduction + motion) ─ */
 .m-popover {
+  position: fixed;
+  inset: auto;
   margin: 0;
   border: 1px solid var(--m-border);
   border-radius: 16px;
   background: var(--m-surface);
   color: var(--m-ink);
   box-shadow: var(--m-shadow-popover);
+  overflow: auto;
+}
+.m-popover-anchor {
+  position-area: block-end span-inline-end;
+  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  margin-block: 8px;
+  max-inline-size: calc(100dvw - 16px);
+  max-block-size: min(50dvh, 100%);
+}
+.m-popover-anchor[data-side="above"] {
+  position-area: block-start span-inline-end;
+}
+.m-popover-anchor[data-align="center"] {
+  position-area: block-end span-all;
+  justify-self: anchor-center;
+}
+.m-popover-anchor[data-align="end"] {
+  position-area: block-end span-inline-start;
+}
+.m-popover-measured:not([data-positioned]) {
+  visibility: hidden;
+}
+.m-popover-portal {
+  z-index: 50;
 }
 .m-popover::backdrop {
   background: transparent;

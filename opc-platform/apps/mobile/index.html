@@ -32,7 +32,7 @@
             root.dataset.chatStyle = 'buddy';
           }
           var scaleMap = { sm: 90, md: 100, lg: 108, xl: 116 };
-          var pct = scaleMap[prefs.fontScale] || 100;
+          var pct = Object.prototype.hasOwnProperty.call(scaleMap, prefs.fontScale) ? scaleMap[prefs.fontScale] : scaleMap.sm;
           root.style.fontSize = pct + '%';
           var colors = {
             buddy: { light: '#ffffff', dark: '#141518' },

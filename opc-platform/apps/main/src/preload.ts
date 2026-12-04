@@ -22,6 +22,7 @@ import {
   type RemoteBrowserTakeoverView,
   type RemoteDeviceTierView,
   type RemotePairedDeviceView,
+  type RemotePairingCompletion,
   type RemotePairingRequestItem,
   type RemotePairingSessionResult,
   type RemoteSettingsView,
@@ -944,6 +945,11 @@ const bridge: OpcBridge = {
       return () => {
         ipcRenderer.off(IPC.remote.pairingRequestEvent, handler);
       };
+    },
+    onPairingCompleted: (listener: (result: RemotePairingCompletion) => void) => {
+      const handler = (_event: IpcRendererEvent, result: RemotePairingCompletion) => listener(result);
+      ipcRenderer.on(IPC.remote.pairingCompletedEvent, handler);
+      return () => ipcRenderer.off(IPC.remote.pairingCompletedEvent, handler);
     },
     onBrowserTakeover: (listener: (state: RemoteBrowserTakeoverView) => void) => {
       const handler = (_event: IpcRendererEvent, state: RemoteBrowserTakeoverView) => listener(state);

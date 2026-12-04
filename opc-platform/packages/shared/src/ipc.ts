@@ -437,6 +437,7 @@ export const IPC = {
     disconnectBrowserTakeover: "remote:disconnectBrowserTakeover",
     changedEvent: "remote:changed",
     pairingRequestEvent: "remote:pairingRequest",
+    pairingCompletedEvent: "remote:pairingCompleted",
     browserTakeoverEvent: "remote:browserTakeover",
   },
 } as const;
@@ -2224,6 +2225,11 @@ export interface RemotePairingSessionResult {
   expiresAt: number;
 }
 
+export interface RemotePairingCompletion {
+  sessionId: string;
+  error?: string;
+}
+
 export interface RemoteBridge {
   getStatus(): Promise<RemoteStatusView>;
   updateSettings(patch: Partial<RemoteSettingsView>): Promise<RemoteStatusView>;
@@ -2235,5 +2241,6 @@ export interface RemoteBridge {
   disconnectBrowserTakeover(): Promise<void>;
   onChanged(listener: (status: RemoteStatusView) => void): () => void;
   onPairingRequest(listener: (request: RemotePairingRequestItem) => void): () => void;
+  onPairingCompleted(listener: (result: RemotePairingCompletion) => void): () => void;
   onBrowserTakeover(listener: (state: RemoteBrowserTakeoverView) => void): () => void;
 }

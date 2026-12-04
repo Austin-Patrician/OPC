@@ -31,7 +31,7 @@ export const DEFAULT_MOBILE_PREFS: MobilePrefs = {
   theme: 'system',
   palette: 'buddy',
   fontFamily: 'inter',
-  fontScale: 'md',
+  fontScale: 'sm',
   chatStyle: 'buddy',
   buddyVisible: true,
   buddyAnimated: true,

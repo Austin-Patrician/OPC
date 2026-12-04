@@ -669,6 +669,7 @@ export function registerIpc({
     const profile = company.update(patch);
     // Every window renders the title bar, so a rename has to reach all of them.
     broadcast(IPC.company.changedEvent, profile);
+    remoteEventHub?.publish('company:changed', null);
     return profile;
   });
 

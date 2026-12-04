@@ -104,13 +104,16 @@ describe('RemoteGatewayServer end-to-end E2EE + HTTP', () => {
       [tmpDir],
     );
 
+    const onPairingRequest = vi.fn();
+    const onPairingCompleted = vi.fn();
     const gateway = new RemoteGatewayServer({
       repository: repo,
       rpcRouter,
       eventHub,
       uploadDir: tmpDir,
       appVersion: '0.1.0-test',
-      autoApprovePairingForTest: true,
+      onPairingRequest,
+      onPairingCompleted,
     });
     gatewayRef.current = gateway;
     cleanups.push(() => gateway.dispose());
@@ -130,19 +133,34 @@ describe('RemoteGatewayServer end-to-end E2EE + HTTP', () => {
     const deviceKeyPair = await generateSigningKeyPair();
     const deviceId = 'android-test-1';
 
-    const pairRes = await fetch(`${baseUrl}/api/pair/request`, {
+    const requestPairing = (credentials: { pairingToken: string } | { manualCode: string }) => fetch(`${baseUrl}/api/pair/request`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        pairingToken: pairing.payload.pairingToken,
+        ...credentials,
         deviceId,
         deviceName: 'Xiaomi 15 Test',
         signPubB64: deviceKeyPair.publicKeyB64,
       }),
     });
+    const rejectedPairing = await gateway.createPairingSession();
+    const pendingRejection = requestPairing({ manualCode: rejectedPairing.manualCode });
+    await vi.waitFor(() => expect(onPairingRequest).toHaveBeenCalledTimes(1));
+    expect(gateway.rejectPairing(onPairingRequest.mock.calls[0]![0].requestId)).toBe(true);
+    expect((await pendingRejection).status).toBe(403);
+    expect(onPairingCompleted).not.toHaveBeenCalled();
+    expect(repo.getDevice(deviceId)).toBeNull();
+
+    const pendingApproval = requestPairing({ pairingToken: pairing.payload.pairingToken });
+    await vi.waitFor(() => expect(onPairingRequest).toHaveBeenCalledTimes(2));
+    expect(onPairingCompleted).not.toHaveBeenCalled();
+    expect(gateway.approvePairing(onPairingRequest.mock.calls[1]![0].requestId)).toBe(true);
+    const pairRes = await pendingApproval;
     expect(pairRes.status).toBe(200);
     const pairJson = (await pairRes.json()) as { ok: boolean; hostId: string };
     expect(pairJson.ok).toBe(true);
+    expect(onPairingCompleted).toHaveBeenCalledExactlyOnceWith(pairing.sessionId);
+    expect(repo.getDevice(deviceId)?.id).toBe(deviceId);
 
     // Reusing single-use pairing token must fail with 401
     const replayPair = await fetch(`${baseUrl}/api/pair/request`, {
@@ -237,13 +255,13 @@ describe('RemoteGatewayServer end-to-end E2EE + HTTP', () => {
     expect(decRes2.type === 'rpc.res' && decRes2.ok === false).toBe(true);
 
     // 6. EventHub broadcasts reach mobile over E2EE
-    eventHub.publish('work:progress', { taskId: 't-1', label: '分析中' });
+    eventHub.publish('company:changed', null);
     const encEvt = (await nextWire()) as EncryptedEnvelope;
     const decEvt = await decryptRemoteFrame(keys, 's2c', s2cMinSeq, encEvt);
     s2cMinSeq = encEvt.seq + 1;
     expect(decEvt.type).toBe('event');
     if (decEvt.type === 'event') {
-      expect(decEvt.topic).toBe('work:progress');
+      expect(decEvt.topic).toBe('company:changed');
     }
 
     // 7. Authenticated attachment upload + sendMessage

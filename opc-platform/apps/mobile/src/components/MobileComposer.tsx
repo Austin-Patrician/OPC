@@ -1,11 +1,12 @@
 import {
   useCallback,
   useEffect,
-  useId,
+  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
+  type Ref,
 } from 'react';
 import {
   ArrowUp,
@@ -21,16 +22,20 @@ import {
 import type { ChatAttachmentRef } from '@opc/shared/domain';
 import { useRemote } from '../app/RemoteContext';
 import { hapticTap } from '../native/androidBridge';
+import { useAnchoredPopover } from '../shared/useAnchoredPopover';
 
 const MAX_COMPOSER_ROWS = 5;
 
+export interface MobileComposerHandle {
+  fillDraft: (text: string, mode?: 'replace' | 'append') => void;
+}
+
 interface MobileComposerProps {
-  draft: string;
-  onDraftChange: (next: string) => void;
+  ref: Ref<MobileComposerHandle>;
   stagedAttachments: ChatAttachmentRef[];
   onRemoveAttachment: (id: string) => void;
   onUploadFiles: (files: FileList | null) => Promise<void>;
-  onSend: (overrideText?: string) => Promise<void>;
+  onSend: (text: string, attachments: ChatAttachmentRef[]) => Promise<boolean>;
   onStop: () => Promise<void>;
   onOpenBrowser: () => void;
   onError: (msg: string | null) => void;
@@ -40,8 +45,7 @@ interface MobileComposerProps {
 }
 
 export function MobileComposer({
-  draft,
-  onDraftChange,
+  ref,
   stagedAttachments,
   onRemoveAttachment,
   onUploadFiles,
@@ -62,6 +66,8 @@ export function MobileComposer({
     signalBuddySent,
   } = useRemote();
 
+  const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
   const [recording, setRecording] = useState(false);
   const [recordingSec, setRecordingSec] = useState(0);
   const [transcribing, setTranscribing] = useState(false);
@@ -69,43 +75,67 @@ export function MobileComposer({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
-  const toolsPopoverRef = useRef<HTMLDivElement | null>(null);
+  const tools = useAnchoredPopover('above', 'start');
   const recorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const lastTypingAtRef = useRef(0);
+  const draftRef = useRef('');
+  const draftRevisionRef = useRef(0);
+  const sendingRef = useRef(false);
+  const resizeFrameRef = useRef<number | null>(null);
 
-  const toolsPopoverId = useId();
+  const updateDraft = useCallback((text: string) => {
+    draftRef.current = text;
+    draftRevisionRef.current += 1;
+    setDraft(text);
+  }, []);
 
-  // Auto-grow height smoothly from 1 to 5 rows matching desktop Composer.tsx.
-  const resizeInput = useCallback(() => {
-    const input = textareaRef.current;
-    if (!input) return;
-    input.style.height = 'auto';
-    const style = window.getComputedStyle(input);
-    const lineHeight = Number.parseFloat(style.lineHeight) || 22;
-    const verticalPadding =
-      (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
-    const maxHeight = lineHeight * MAX_COMPOSER_ROWS + verticalPadding;
-    input.style.height = `${Math.min(input.scrollHeight, maxHeight)}px`;
-    input.style.overflowY = input.scrollHeight > maxHeight ? 'auto' : 'hidden';
+  useImperativeHandle(ref, () => ({
+    fillDraft(text, mode = 'replace') {
+      const current = draftRef.current;
+      updateDraft(mode === 'append' && current ? `${current}\n${text}` : text);
+    },
+  }), [updateDraft]);
+
+  const scheduleResize = useCallback(() => {
+    if (CSS.supports('field-sizing', 'content') || resizeFrameRef.current !== null) return;
+    resizeFrameRef.current = requestAnimationFrame(() => {
+      resizeFrameRef.current = null;
+      const input = textareaRef.current;
+      if (!input) return;
+      const style = window.getComputedStyle(input);
+      const lineHeight = Number.parseFloat(style.lineHeight) || 22;
+      const padding = Number.parseFloat(style.paddingTop) + Number.parseFloat(style.paddingBottom);
+      const maxHeight = Math.ceil(lineHeight * MAX_COMPOSER_ROWS + padding);
+      input.style.height = 'auto';
+      const contentHeight = input.scrollHeight;
+      input.style.height = `${Math.min(contentHeight, maxHeight)}px`;
+      input.style.overflowY = contentHeight > maxHeight ? 'auto' : 'hidden';
+    });
   }, []);
 
   useLayoutEffect(() => {
-    resizeInput();
-  }, [draft, resizeInput]);
+    scheduleResize();
+  }, [draft, prefs.fontFamily, prefs.fontScale, scheduleResize]);
 
   useEffect(() => {
     const input = textareaRef.current;
-    if (!input || typeof ResizeObserver === 'undefined') return undefined;
-    let lastWidth = input.clientWidth;
-    const observer = new ResizeObserver(() => {
-      if (input.clientWidth === lastWidth) return;
-      lastWidth = input.clientWidth;
-      resizeInput();
-    });
-    observer.observe(input);
-    return () => observer.disconnect();
-  }, [resizeInput]);
+    if (!input || CSS.supports('field-sizing', 'content')) return undefined;
+    let lastWidth = 0;
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(([entry]) => {
+      if (!entry || entry.contentRect.width === lastWidth) return;
+      lastWidth = entry.contentRect.width;
+      scheduleResize();
+    }) : undefined;
+    observer?.observe(input);
+    return () => {
+      observer?.disconnect();
+      if (resizeFrameRef.current !== null) {
+        cancelAnimationFrame(resizeFrameRef.current);
+        resizeFrameRef.current = null;
+      }
+    };
+  }, [scheduleResize]);
 
   useEffect(() => {
     if (!recording) {
@@ -118,14 +148,37 @@ export function MobileComposer({
 
   const canSend = draft.trim().length > 0 || stagedAttachments.length > 0;
 
-  const submitCurrent = async () => {
-    if (!canSend) return;
+  const submit = async (text: string, attachments: ChatAttachmentRef[], clearDraft: boolean) => {
+    if (sendingRef.current || (!text.trim() && attachments.length === 0)) return false;
+    sendingRef.current = true;
+    setSending(true);
+    const draftRevision = draftRevisionRef.current;
     signalBuddySent();
-    await onSend();
+    try {
+      const sent = await onSend(text, attachments);
+      if (sent && clearDraft && draftRevisionRef.current === draftRevision) updateDraft('');
+      return sent;
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
   };
 
+  const submitCurrent = () => submit(draftRef.current, stagedAttachments, true);
+  const insertTranscriptRef = useRef<(text: string) => Promise<void>>(async () => undefined);
+  useLayoutEffect(() => {
+    insertTranscriptRef.current = async (spoken) => {
+      if (!spoken) return;
+      if (prefs.autoSendVoice && !draftRef.current.trim() && stagedAttachments.length === 0) {
+        if (await submit(spoken, [], false)) return;
+      }
+      const current = draftRef.current;
+      updateDraft(current ? `${current} ${spoken}` : spoken);
+    };
+  });
+
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (event.key === 'Enter' && prefs.enterBehavior === 'send' && !event.shiftKey) {
       event.preventDefault();
       void submitCurrent();
@@ -169,13 +222,7 @@ export function MobileComposer({
               },
             );
             if (res.ok && res.text) {
-              const spoken = res.text.trim();
-              if (prefs.autoSendVoice && !draft.trim() && stagedAttachments.length === 0) {
-                signalBuddySent();
-                await onSend(spoken);
-              } else {
-                onDraftChange(draft ? `${draft} ${spoken}` : spoken);
-              }
+              await insertTranscriptRef.current(res.text.trim());
             } else {
               onError(res.error || '语音转文字失败（请先在桌面端设置 → 模型 → Voice 配置语音模型）');
             }
@@ -253,7 +300,7 @@ export function MobileComposer({
             value={draft}
             onChange={(e) => {
               const next = e.target.value;
-              onDraftChange(next);
+              updateDraft(next);
               const now = Date.now();
               if (next.length > 0 && now - lastTypingAtRef.current >= 600) {
                 lastTypingAtRef.current = now;
@@ -269,7 +316,7 @@ export function MobileComposer({
                   : `交代 ${assistantDisplayName} 一件事…`
             }
             aria-label={`交代 ${assistantDisplayName} 一件事`}
-            className="w-full min-w-0 resize-none bg-transparent px-4 pt-3.5 pb-1.5 text-[15px] leading-[1.55] text-[var(--m-ink)] placeholder:text-[var(--m-ink-quaternary)] outline-none"
+            className="mobile-composer-input w-full min-w-0 resize-none bg-transparent px-4 pt-3.5 pb-1.5 text-[0.9375rem] leading-[1.55] text-[var(--m-ink)] placeholder:text-[var(--m-ink-quaternary)] outline-none"
           />
 
           <div className="flex items-center justify-between gap-2 px-2.5 pt-0.5 pb-2">
@@ -278,7 +325,7 @@ export function MobileComposer({
               <button
                 type="button"
                 disabled={uploading}
-                {...({ popovertarget: toolsPopoverId } as Record<string, string>)}
+                {...tools.triggerProps}
                 aria-label="更多输入与工具"
                 className="mobile-touch-target inline-flex items-center justify-center rounded-xl text-[var(--m-ink-tertiary)] transition hover:bg-[var(--m-surface-hover)] hover:text-[var(--m-ink)] disabled:opacity-40"
               >
@@ -323,7 +370,7 @@ export function MobileComposer({
                   type="button"
                   aria-label="停止当前执行"
                   onClick={() => void onStop()}
-                  className="flex size-9 shrink-0 items-center justify-center rounded-full bg-[var(--m-danger)] text-white shadow-2xs transition active:scale-95"
+                  className="flex size-[36px] shrink-0 items-center justify-center rounded-full bg-[var(--m-danger)] text-white shadow-2xs transition active:scale-95"
                 >
                   <Square size={13} fill="currentColor" />
                 </button>
@@ -331,9 +378,9 @@ export function MobileComposer({
                 <button
                   type="button"
                   aria-label="发送消息"
-                  disabled={!canSend}
+                  disabled={!canSend || sending}
                   onClick={() => void submitCurrent()}
-                  className="buddy-send-button flex size-9 shrink-0 items-center justify-center rounded-full disabled:cursor-default disabled:opacity-30"
+                  className="buddy-send-button flex size-[36px] shrink-0 items-center justify-center rounded-full disabled:cursor-default disabled:opacity-30"
                 >
                   <ArrowUp size={17} strokeWidth={2.35} />
                 </button>
@@ -344,16 +391,11 @@ export function MobileComposer({
       </div>
 
       {/* '+' Popover menu (MWG content-first-noise-reduction) */}
-      <div
-        ref={toolsPopoverRef}
-        id={toolsPopoverId}
-        popover="auto"
-        className="m-popover fixed bottom-[calc(env(safe-area-inset-bottom,0px)+5.5rem)] left-3 w-52 p-1.5"
-      >
+      {tools.renderPanel('w-52 p-1.5', <>
         <button
           type="button"
           onClick={() => {
-            toolsPopoverRef.current?.hidePopover?.();
+            tools.close();
             cameraInputRef.current?.click();
           }}
           className="mobile-touch-target flex w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-[var(--m-ink)] hover:bg-[var(--m-surface-hover)]"
@@ -364,7 +406,7 @@ export function MobileComposer({
         <button
           type="button"
           onClick={() => {
-            toolsPopoverRef.current?.hidePopover?.();
+            tools.close();
             fileInputRef.current?.click();
           }}
           className="mobile-touch-target flex w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-[var(--m-ink)] hover:bg-[var(--m-surface-hover)]"
@@ -376,7 +418,7 @@ export function MobileComposer({
           <button
             type="button"
             onClick={() => {
-              toolsPopoverRef.current?.hidePopover?.();
+              tools.close();
               onOpenBrowser();
             }}
             className="mobile-touch-target flex w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-[var(--m-ink)] hover:bg-[var(--m-surface-hover)]"
@@ -385,7 +427,7 @@ export function MobileComposer({
             远程接管桌面浏览器
           </button>
         ) : null}
-      </div>
+      </>)}
     </div>
   );
 }

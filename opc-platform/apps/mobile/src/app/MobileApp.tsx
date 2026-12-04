@@ -18,6 +18,7 @@ function MobileRouterView() {
     return (
       <PairingPage
         onPaired={() => {
+          window.history.replaceState(null, '', '#/chat');
           setPaired(true);
         }}
       />

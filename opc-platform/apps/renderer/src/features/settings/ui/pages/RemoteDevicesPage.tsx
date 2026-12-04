@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type {
   RemoteDeviceTierView,
+  RemotePairingRequestItem,
   RemotePairingSessionResult,
   RemoteSettingsView,
   RemoteStatusView,
@@ -59,8 +60,15 @@ export function RemoteDevicesPage() {
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [generatingQr, setGeneratingQr] = useState(false);
+  const [pairingAction, setPairingAction] = useState<'approve' | 'reject' | null>(null);
+  const [pairingMessage, setPairingMessage] = useState<string | null>(null);
 
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const activeSessionRef = useRef<string | null>(null);
+  const seenRequestRef = useRef<string | null>(null);
+  const pairingActionRef = useRef<'approve' | 'reject' | null>(null);
+  const qrRequestRef = useRef(0);
   const dialogTitleId = useId();
 
   const syncDrafts = useCallback((next: RemoteStatusView) => {
@@ -93,17 +101,36 @@ export function RemoteDevicesPage() {
       });
 
     const unsubChanged = api.onChanged((next) => {
-      if (mounted) setStatus(next);
+      if (!mounted) return;
+      setStatus(next);
+      const sessionId = activeSessionRef.current;
+      if (!sessionId) return;
+      const pending = next.pendingPairings.find((request) => request.sessionId === sessionId);
+      if (pending) {
+        seenRequestRef.current = pending.requestId;
+      } else if (seenRequestRef.current && !pairingActionRef.current) {
+        seenRequestRef.current = null;
+        setPairingMessage('配对请求已结束，请刷新二维码后重试。');
+      }
     });
-    const unsubPairing = api.onPairingRequest(() => {
-      void api.getStatus().then((next) => {
-        if (mounted) setStatus(next);
-      });
+    const unsubCompleted = api.onPairingCompleted(({ sessionId, error }) => {
+      if (!mounted || sessionId !== activeSessionRef.current) return;
+      if (error) {
+        seenRequestRef.current = null;
+        pairingActionRef.current = null;
+        setPairingAction(null);
+        setQrDataUrl(null);
+        setPairingMessage(error);
+        return;
+      }
+      dialogRef.current?.close();
+      setFeedback({ tone: 'info', text: '手机已配对成功。' });
     });
     return () => {
       mounted = false;
+      qrRequestRef.current += 1;
       unsubChanged();
-      unsubPairing();
+      unsubCompleted();
     };
   }, [syncDrafts]);
 
@@ -139,34 +166,80 @@ export function RemoteDevicesPage() {
 
   const generateQr = async () => {
     const api = window.opc?.remote;
-    if (!api) return;
+    if (!api || generatingQr) return;
+    const request = ++qrRequestRef.current;
+    setGeneratingQr(true);
     setFeedback(null);
+    setPairingMessage(null);
     try {
       const session = await api.createPairingSession();
       const dataUrl = await QRCode.toDataURL(session.qrUri, {
-        width: 240,
-        margin: 2,
-        color: { dark: '#111827', light: '#FFFFFF' },
+        width: 320,
+        margin: 4,
+        color: { dark: '#000000', light: '#FFFFFF' },
       });
+      if (request !== qrRequestRef.current) return;
+      activeSessionRef.current = session.sessionId;
+      seenRequestRef.current = null;
+      pairingActionRef.current = null;
+      setPairingAction(null);
       setPairingSession(session);
       setQrDataUrl(dataUrl);
-      const nextStatus = await api.getStatus();
-      setStatus(nextStatus);
-      syncDrafts(nextStatus);
+      setCopiedCode(false);
+      setSecondsLeft(Math.max(0, Math.ceil((session.expiresAt - Date.now()) / 1000)));
       const dialog = dialogRef.current;
       if (dialog && !dialog.open) {
         dialog.showModal();
       }
     } catch (error) {
-      setFeedback({ tone: 'warn', text: error instanceof Error ? error.message : String(error) });
+      if (request === qrRequestRef.current) {
+        const text = error instanceof Error ? error.message : String(error);
+        if (dialogRef.current?.open) setPairingMessage(text);
+        else setFeedback({ tone: 'warn', text });
+      }
+    } finally {
+      if (request === qrRequestRef.current) setGeneratingQr(false);
     }
   };
 
   const closePairingDialog = () => {
-    const dialog = dialogRef.current;
-    if (dialog?.open) {
-      dialog.close();
-      dialog.returnValue = '';
+    dialogRef.current?.close();
+  };
+
+  const resetPairingDialog = () => {
+    activeSessionRef.current = null;
+    seenRequestRef.current = null;
+    pairingActionRef.current = null;
+    qrRequestRef.current += 1;
+    setPairingSession(null);
+    setQrDataUrl(null);
+    setPairingMessage(null);
+    setPairingAction(null);
+    setGeneratingQr(false);
+  };
+
+  const respondToPairing = async (request: RemotePairingRequestItem, action: 'approve' | 'reject') => {
+    const api = window.opc?.remote;
+    if (!api || pairingActionRef.current || activeSessionRef.current !== request.sessionId) return;
+    pairingActionRef.current = action;
+    setPairingAction(action);
+    setPairingMessage(action === 'approve' ? '正在完成配对…' : null);
+    try {
+      const handled = action === 'approve'
+        ? await api.approvePairing(request.requestId, status?.settings.defaultTier)
+        : await api.rejectPairing(request.requestId);
+      if (activeSessionRef.current !== request.sessionId) return;
+      if (handled && action === 'approve') return;
+      if (handled) setQrDataUrl(null);
+      setPairingMessage(handled ? '已拒绝本次配对。请刷新二维码后重试。' : '配对请求已过期，请刷新二维码后重试。');
+    } catch (error) {
+      if (activeSessionRef.current !== request.sessionId) return;
+      setPairingMessage(error instanceof Error ? error.message : String(error));
+    }
+    if (activeSessionRef.current === request.sessionId) {
+      seenRequestRef.current = null;
+      pairingActionRef.current = null;
+      setPairingAction(null);
     }
   };
 
@@ -192,6 +265,10 @@ export function RemoteDevicesPage() {
   };
 
   const settings = status?.settings;
+  const currentPairing = pairingSession && status?.pendingPairings.find(
+    (request) => request.sessionId === pairingSession.sessionId,
+  );
+  const canRefreshPairing = !generatingQr && !currentPairing && !pairingAction;
   const onlineCount = status?.onlineDeviceIds.length ?? 0;
 
   return (
@@ -459,10 +536,8 @@ export function RemoteDevicesPage() {
       <dialog
         ref={dialogRef}
         aria-labelledby={dialogTitleId}
-        onClose={() => {
-          if (dialogRef.current) dialogRef.current.returnValue = '';
-        }}
-        className="m-auto w-full max-w-md rounded-2xl border border-line bg-surface p-0 text-ink shadow-2xl backdrop:bg-black/50 backdrop:backdrop-blur-xs open:flex open:flex-col"
+        onClose={resetPairingDialog}
+        className="m-auto w-[calc(100%-2rem)] max-w-md rounded-2xl border border-line bg-surface p-0 text-ink shadow-2xl backdrop:overflow-hidden backdrop:overscroll-contain backdrop:bg-black/50 backdrop:backdrop-blur-xs open:flex open:flex-col"
         style={{ overscrollBehavior: 'contain' }}
       >
         <div className="flex items-center justify-between border-b border-line px-5 py-4">
@@ -485,19 +560,33 @@ export function RemoteDevicesPage() {
             打开安卓端 Buddy，点击「扫码连接电脑」扫描下方二维码，并在本机点一次允许即可完成端到端加密绑定。
           </p>
 
-          <div className="relative flex size-[248px] items-center justify-center rounded-xl border border-line bg-white p-2 shadow-xs">
+          <div className="relative flex aspect-square w-full max-w-[320px] items-center justify-center rounded-xl border border-line bg-white shadow-xs">
             {qrDataUrl && secondsLeft > 0 ? (
               <img src={qrDataUrl} alt="Buddy 安卓配对二维码" className="size-full rounded-lg object-contain" />
             ) : (
               <div className="flex flex-col items-center gap-2 text-xs text-ink-tertiary">
-                <span>二维码已过期</span>
-                <button type="button" className={buttonClass.primary} onClick={() => void generateQr()}>
+                <span>{qrDataUrl ? '二维码已过期' : '当前二维码不可用'}</span>
+                <button type="button" className={buttonClass.primary} disabled={!canRefreshPairing} onClick={() => void generateQr()}>
                   <RefreshCw size={13} />
                   重新生成
                 </button>
               </div>
             )}
           </div>
+
+          {currentPairing ? (
+            <div className="w-full space-y-2 rounded-lg bg-surface-muted px-3 py-2 text-left text-xs">
+              <p className="font-medium text-ink">{currentPairing.deviceName} 请求配对</p>
+              <p className="text-ink-secondary">{currentPairing.remoteIp} · 设备 {currentPairing.deviceId.slice(0, 12)}</p>
+              <div className="flex justify-end gap-2">
+                <button type="button" className={buttonClass.secondary} disabled={Boolean(pairingAction) || generatingQr}
+                  onClick={() => void respondToPairing(currentPairing, 'reject')}>拒绝</button>
+                <button type="button" className={buttonClass.primary} disabled={Boolean(pairingAction) || generatingQr}
+                  onClick={() => void respondToPairing(currentPairing, 'approve')}>允许接入</button>
+              </div>
+            </div>
+          ) : null}
+          {pairingMessage ? <p role="status" className="text-sm text-ink-secondary">{pairingMessage}</p> : null}
 
           <div className="flex items-center gap-3 text-xs text-ink-secondary">
             <span>有效期剩余：{secondsLeft} 秒</span>
@@ -527,7 +616,7 @@ export function RemoteDevicesPage() {
         </div>
 
         <div className="flex items-center justify-end gap-2 border-t border-line px-5 py-3">
-          <button type="button" className={buttonClass.secondary} onClick={() => void generateQr()}>
+          <button type="button" className={buttonClass.secondary} disabled={!canRefreshPairing} onClick={() => void generateQr()}>
             <RefreshCw size={14} />
             刷新二维码
           </button>

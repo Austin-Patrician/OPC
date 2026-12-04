@@ -136,6 +136,7 @@ export interface RemoteBrowserFramePayload {
 
 export type RemoteEventTopic =
   | 'chat:snapshot'
+  | 'company:changed'
   | 'work:taskChanged'
   | 'work:progress'
   | 'router:scheduleChanged'

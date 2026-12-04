@@ -20,6 +20,7 @@ import {
 } from '../transport/endpointManager';
 import { RemoteOpcBridge, type ConnectionSnapshot } from '../transport/remoteOpcBridge';
 import {
+  isAndroidNative,
   notifyMobileAlert,
   setAndroidKeepAlive,
   setHapticsPreference,
@@ -47,7 +48,6 @@ interface RemoteContextValue {
   browserTakeover: RemoteBrowserTakeoverState;
   prefs: MobilePrefs;
   resolvedTheme: ResolvedTheme;
-  buddyListening: boolean;
   keyboardOpen: boolean;
   pendingShare: IncomingSharePayload | null;
   consumePendingShare: () => void;
@@ -61,12 +61,13 @@ interface RemoteContextValue {
 }
 
 const RemoteContext = createContext<RemoteContextValue | null>(null);
+const BuddyListeningContext = createContext(false);
 
 export function RemoteProvider({ children }: { children: ReactNode }) {
   const bridge = useMemo(() => new RemoteOpcBridge(), []);
   const [connection, setConnection] = useState<ConnectionSnapshot>(() => bridge.getState());
   const [chatSnapshot, setChatSnapshot] = useState<ChatSnapshot | null>(null);
-  const [companyProfile, setCompanyProfile] = useState<CompanyProfile | null>(null);
+  const [hostProfile, setHostProfile] = useState<{ hostId: string; profile: CompanyProfile } | null>(null);
   const [tasks, setTasks] = useState<WorkTask[]>([]);
   const [progress, setProgress] = useState<WorkerProgressEvent | null>(null);
   const [browserTakeover, setBrowserTakeover] = useState<RemoteBrowserTakeoverState>({ active: false });
@@ -79,6 +80,7 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [pendingShare, setPendingShare] = useState<IncomingSharePayload | null>(null);
   const listenTimerRef = useRef<number | null>(null);
+  const profileRequestRef = useRef(0);
   const prependedMessagesRef = useRef<Map<string, Message[]>>(new Map());
   const exhaustedOlderRef = useRef<Set<string>>(new Set());
 
@@ -173,6 +175,18 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  const refreshCompanyProfile = useCallback(async () => {
+    const { phase, host } = bridge.getState();
+    if (phase !== 'connected' || !host) return;
+    const request = ++profileRequestRef.current;
+    const profile = await bridge.call<CompanyProfile>('company.get').catch(() => null);
+    const current = bridge.getState();
+    if (profile && request === profileRequestRef.current &&
+      current.phase === 'connected' && current.host?.hostId === host.hostId) {
+      setHostProfile({ hostId: host.hostId, profile });
+    }
+  }, [bridge]);
+
   useEffect(() => {
     const unsubState = bridge.subscribeState((next) => {
       setConnection(next);
@@ -181,6 +195,7 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
     const unsubChat = bridge.on<ChatSnapshot>('chat:snapshot', (snap) => {
       applySnapshot(snap);
     });
+    const unsubCompany = bridge.on('company:changed', () => void refreshCompanyProfile());
 
     const unsubProgress = bridge.on<WorkerProgressEvent>('work:progress', (evt) => {
       setProgress(evt);
@@ -207,7 +222,9 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
 
     const unsubLifecycle = subscribeAndroidLifecycle({
       onResume: () => {
-        if (bridge.getState().phase !== 'connected' && loadPairedHost()) {
+        if (bridge.getState().phase === 'connected') {
+          void refreshCompanyProfile();
+        } else if (loadPairedHost()) {
           void bridge.reconnectNow();
         }
       },
@@ -220,17 +237,24 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
         setPendingShare(payload);
       },
     });
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') void refreshCompanyProfile();
+    };
+    if (!isAndroidNative()) document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
+      profileRequestRef.current += 1;
       unsubState();
       unsubChat();
+      unsubCompany();
       unsubProgress();
       unsubTasks();
       unsubTakeover();
       unsubLifecycle();
+      document.removeEventListener('visibilitychange', onVisibility);
       bridge.disconnect('offline');
     };
-  }, [applySnapshot, bridge]);
+  }, [applySnapshot, bridge, refreshCompanyProfile]);
 
   const refreshTasks = useCallback(async () => {
     if (bridge.getState().phase !== 'connected') return;
@@ -246,12 +270,9 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
       .call<ChatSnapshot>('chat.getSnapshot')
       .then((snap) => applySnapshot(snap))
       .catch(() => undefined);
-    void bridge
-      .call<CompanyProfile>('company.get')
-      .then((profile) => setCompanyProfile(profile))
-      .catch(() => undefined);
+    void refreshCompanyProfile();
     void refreshTasks();
-  }, [applySnapshot, bridge, connection.phase, refreshTasks]);
+  }, [applySnapshot, bridge, connection.phase, refreshCompanyProfile, refreshTasks]);
 
   useEffect(() => {
     const activeHostName = connection.host?.hostName || 'Buddy Desktop';
@@ -319,6 +340,7 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
     [bridge, chatSnapshot?.conversations, loadingOlder],
   );
 
+  const companyProfile = hostProfile?.hostId === connection.host?.hostId ? hostProfile?.profile ?? null : null;
   const assistantDisplayName = companyProfile?.assistantName?.trim() || 'Buddy';
 
   const value = useMemo<RemoteContextValue>(
@@ -333,7 +355,6 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
       browserTakeover,
       prefs,
       resolvedTheme,
-      buddyListening,
       keyboardOpen,
       pendingShare,
       consumePendingShare: () => setPendingShare(null),
@@ -353,7 +374,6 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
       assistantDisplayName,
       bridge,
       browserTakeover,
-      buddyListening,
       chatSnapshot,
       companyProfile,
       connection,
@@ -371,7 +391,15 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
     ],
   );
 
-  return <RemoteContext.Provider value={value}>{children}</RemoteContext.Provider>;
+  return (
+    <RemoteContext.Provider value={value}>
+      <BuddyListeningContext.Provider value={buddyListening}>{children}</BuddyListeningContext.Provider>
+    </RemoteContext.Provider>
+  );
+}
+
+export function useBuddyListening(): boolean {
+  return useContext(BuddyListeningContext);
 }
 
 export function useRemote(): RemoteContextValue {

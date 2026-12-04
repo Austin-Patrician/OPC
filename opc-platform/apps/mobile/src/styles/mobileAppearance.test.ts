@@ -94,6 +94,10 @@ describe('mobileAppearance & endpointManager prefs', () => {
       value: storage,
     });
 
+    expect(loadMobilePrefs().fontScale).toBe('sm');
+    expect(saveMobilePrefs({ fontScale: 'md' }).fontScale).toBe('md');
+    expect(loadMobilePrefs().fontScale).toBe('md');
+
     storage.setItem(
       'buddy.mobile.prefs.v1',
       JSON.stringify({

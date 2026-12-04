@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowDown, History, Loader2, Sparkles, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import type { ChatAttachmentRef, Message } from '@opc/shared/domain';
@@ -7,7 +7,7 @@ import { useRemote } from '../app/RemoteContext';
 import { hapticTap } from '../native/androidBridge';
 import { DocPreviewDialog } from '../shared/DocPreviewDialog';
 import { MobileBuddyMark } from '../components/MobileBuddyMark';
-import { MobileComposer } from '../components/MobileComposer';
+import { MobileComposer, type MobileComposerHandle } from '../components/MobileComposer';
 import {
   ApprovalBlockCard,
   ArtifactFileButton,
@@ -17,6 +17,8 @@ import {
   RemoteAttachmentMedia,
   RemoteMediaBlock,
 } from '../components/MessageBlocks';
+
+const EMPTY_MESSAGES: Message[] = [];
 
 const QUICK_PROMPTS = [
   '帮我总结一下今天电脑上的工作进度',
@@ -48,7 +50,7 @@ export function MobileChatPage() {
     loadingOlder,
   } = useRemote();
 
-  const [draft, setDraft] = useState('');
+  const composerRef = useRef<MobileComposerHandle>(null);
   const [stagedAttachments, setStagedAttachments] = useState<ChatAttachmentRef[]>([]);
   const [uploading, setUploading] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
@@ -65,7 +67,7 @@ export function MobileChatPage() {
   const hasOlderMessages = Boolean(
     conversation && chatSnapshot?.hasOlderMessagesByConversation?.[conversation.id],
   );
-  const messages: Message[] = useMemo(() => conversation?.messages ?? [], [conversation]);
+  const messages = conversation?.messages ?? EMPTY_MESSAGES;
   const activity = conversation ? chatSnapshot?.activityByConversation[conversation.id] : undefined;
   const isBusy =
     Boolean(activity) &&
@@ -76,7 +78,7 @@ export function MobileChatPage() {
   useEffect(() => {
     if (!pendingShare) return;
     const pieces = [pendingShare.text, pendingShare.url].filter(Boolean).join('\n');
-    if (pieces) setDraft((prev) => (prev ? `${prev}\n${pieces}` : pieces));
+    if (pieces) composerRef.current?.fillDraft(pieces, 'append');
     if (pendingShare.dataBase64 && pendingShare.fileName && connection.phase === 'connected') {
       const bin = atob(pendingShare.dataBase64);
       const bytes = new Uint8Array(bin.length);
@@ -135,34 +137,29 @@ export function MobileChatPage() {
     }
   };
 
-  const handleSend = async (overrideText?: string) => {
-    const text = (overrideText ?? draft).trim();
-    const attachments = overrideText ? [] : stagedAttachments;
-    if (!text && attachments.length === 0) return;
+  const handleSend = async (draft: string, attachments: ChatAttachmentRef[]) => {
     if (connection.phase !== 'connected') {
       setBannerError('当前未连接到桌面端，请等待重连后再发送');
-      return;
+      return false;
     }
     void hapticTap('light');
     setBannerError(null);
-    const convId = conversation?.id || (await bridge.call<string>('chat.ensureAssistant'));
-    if (!overrideText) {
-      setDraft('');
-      setStagedAttachments([]);
-    }
-    setAtBottom(true);
     try {
+      const conversationId = conversation?.id || (await bridge.call<string>('chat.ensureAssistant'));
+      setAtBottom(true);
       await bridge.call('chat.sendMessage', {
-        conversationId: convId,
-        text,
+        conversationId,
+        text: draft.trim(),
         ...(attachments.length > 0 ? { attachments } : {}),
       });
-    } catch (err) {
-      if (!overrideText) {
-        setDraft(text);
-        setStagedAttachments(attachments);
+      if (attachments.length > 0) {
+        const sentIds = new Set(attachments.map((attachment) => attachment.id));
+        setStagedAttachments((current) => current.filter((attachment) => !sentIds.has(attachment.id)));
       }
+      return true;
+    } catch (err) {
       setBannerError(err instanceof Error ? err.message : String(err));
+      return false;
     }
   };
 
@@ -171,6 +168,9 @@ export function MobileChatPage() {
     await bridge.call('chat.interrupt', { reason: '手机端点击停止' }).catch(() => undefined);
   };
 
+  const openBrowser = useCallback(() => navigate('/browser'), [navigate]);
+  const previewImage = useCallback((src: string, title: string) => setImageModal({ src, title }), []);
+  const previewDoc = useCallback((source: DocPreviewSource, title: string) => setPreviewSource({ source, title }), []);
   const useBubbleAgent = prefs.chatStyle === 'bubble';
 
   return (
@@ -210,7 +210,7 @@ export function MobileChatPage() {
               <h2 className="mt-4 text-lg font-semibold tracking-tight text-[var(--m-ink)]">
                 你好，我是 {assistantDisplayName}
               </h2>
-              <p className="mt-1.5 max-w-xs text-[13px] leading-relaxed text-[var(--m-ink-tertiary)]">
+              <p className="mt-1.5 max-w-xs text-[0.8125rem] leading-relaxed text-[var(--m-ink-tertiary)]">
                 随时给电脑发一条指令、拍照片或传文档，成品结果会直接送回手机查阅。
               </p>
 
@@ -221,9 +221,9 @@ export function MobileChatPage() {
                     type="button"
                     onClick={() => {
                       void hapticTap('light');
-                      setDraft(prompt);
+                      composerRef.current?.fillDraft(prompt);
                     }}
-                    className="mobile-touch-target flex items-center gap-2.5 rounded-2xl border border-[var(--m-border)] bg-[var(--m-surface)] px-3.5 py-2.5 text-left text-[13px] font-medium text-[var(--m-ink-secondary)] shadow-[var(--m-shadow-card)] transition hover:border-[var(--m-border-strong)] hover:text-[var(--m-ink)] active:scale-[0.99]"
+                    className="mobile-touch-target flex items-center gap-2.5 rounded-2xl border border-[var(--m-border)] bg-[var(--m-surface)] px-3.5 py-2.5 text-left text-[0.8125rem] font-medium text-[var(--m-ink-secondary)] shadow-[var(--m-shadow-card)] transition hover:border-[var(--m-border-strong)] hover:text-[var(--m-ink)] active:scale-[0.99]"
                   >
                     <Sparkles size={14} className="shrink-0 text-[var(--m-accent)]" />
                     <span className="min-w-0 flex-1">{prompt}</span>
@@ -251,141 +251,17 @@ export function MobileChatPage() {
                 </div>
               ) : null}
 
-              {messages.map((msg) => {
-              const isUser = msg.senderId === 'user' || msg.senderId === 'boss';
-
-              if (msg.kind === 'system') {
-                return (
-                  <div key={msg.id} className="flex justify-center py-1">
-                    <span className="rounded-full border border-[var(--m-border)] bg-[var(--m-surface-muted)] px-3 py-1 text-[11px] text-[var(--m-ink-tertiary)]">
-                      {msg.text}
-                    </span>
-                  </div>
-                );
-              }
-
-              if (isUser) {
-                return (
-                  <div key={msg.id} className="flex flex-col items-end">
-                    <div className="buddy-user-bubble max-w-[85%] rounded-[20px] rounded-br-[6px] px-4 py-2.5 text-[15px] leading-[1.6] break-words">
-                      {msg.text?.trim() ? <div className="whitespace-pre-wrap">{msg.text}</div> : null}
-                      {msg.attachments && msg.attachments.length > 0 ? (
-                        <div className="mt-2 flex flex-col items-end gap-2">
-                          {msg.attachments.map((att) => (
-                            <RemoteAttachmentMedia
-                              key={att.id}
-                              conversationId={conversation?.id}
-                              messageId={msg.id}
-                              attachment={att}
-                              onPreviewImage={(src, title) => setImageModal({ src, title })}
-                              onOpenDoc={(source, title) => setPreviewSource({ source, title })}
-                            />
-                          ))}
-                        </div>
-                      ) : null}
-                    </div>
-                  </div>
-                );
-              }
-
-              const plainText = messagePlainText(msg);
-              const timeLabel = msg.timestamp || '';
-
-              return (
-                <article
-                  key={msg.id}
-                  className={
-                    useBubbleAgent
-                      ? 'max-w-[92%] rounded-[20px] rounded-bl-[6px] border border-[var(--m-border)] bg-[var(--m-surface)] px-4 py-3 shadow-[var(--m-shadow-card)]'
-                      : 'min-w-0 max-w-full'
-                  }
-                >
-                  {/* Subtle Identity Strip (Meta Muse + Desktop Buddy editorial cadence) */}
-                  <div className="mb-1.5 flex items-center gap-2">
-                    <MobileBuddyMark size="xs" animated={false} showShadow={false} showAura={false} />
-                    <span className="text-xs font-semibold text-[var(--m-ink-secondary)]">
-                      {msg.senderId === 'router' ? assistantDisplayName : msg.senderName || assistantDisplayName}
-                    </span>
-                    {timeLabel ? (
-                      <span className="text-[11px] text-[var(--m-ink-quaternary)]">{timeLabel}</span>
-                    ) : null}
-                  </div>
-
-                  <div className="min-w-0 space-y-2.5">
-                    {msg.content && msg.content.length > 0 ? (
-                      msg.content.map((block, idx) => {
-                        if (block.type === 'markdown') {
-                          return (
-                            <MarkdownProse
-                              key={idx}
-                              content={block.text}
-                              onPreviewImage={(src, title) => setImageModal({ src, title })}
-                            />
-                          );
-                        }
-                        if (block.type === 'image' || block.type === 'video' || block.type === 'audio') {
-                          return (
-                            <RemoteMediaBlock
-                              key={idx}
-                              block={block}
-                              onPreview={(src, title) => setImageModal({ src, title })}
-                            />
-                          );
-                        }
-                        if (block.type === 'file') {
-                          return (
-                            <ArtifactFileButton
-                              key={idx}
-                              block={block}
-                              onOpenPreview={(source, title) => setPreviewSource({ source, title })}
-                              onPreviewImage={(src, title) => setImageModal({ src, title })}
-                            />
-                          );
-                        }
-                        if (block.type === 'approval') {
-                          return (
-                            <ApprovalBlockCard
-                              key={block.reportId}
-                              block={block}
-                              canBrowserTakeover={canBrowserTakeover}
-                              onOpenTakeover={() => navigate('/browser')}
-                            />
-                          );
-                        }
-                        if (block.type === 'workflow' && block.kind === 'question') {
-                          return <QuestionBlockCard key={block.reportId} block={block} />;
-                        }
-                        return null;
-                      })
-                    ) : (
-                      <MarkdownProse
-                        content={msg.text || ''}
-                        onPreviewImage={(src, title) => setImageModal({ src, title })}
-                      />
-                    )}
-
-                    {msg.attachments && msg.attachments.length > 0 ? (
-                      <div className="flex flex-wrap gap-2">
-                        {msg.attachments.map((att) => (
-                          <RemoteAttachmentMedia
-                            key={att.id}
-                            conversationId={conversation?.id}
-                            messageId={msg.id}
-                            attachment={att}
-                            onPreviewImage={(src, title) => setImageModal({ src, title })}
-                            onOpenDoc={(source, title) => setPreviewSource({ source, title })}
-                          />
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-
-                  {!msg.streaming ? (
-                    <AssistantMessageFooter plainText={plainText} onError={(m) => setBannerError(m)} />
-                  ) : null}
-                </article>
-              );
-            })}
+              <MobileMessageList
+                messages={messages}
+                conversationId={conversation?.id}
+                assistantDisplayName={assistantDisplayName}
+                useBubbleAgent={useBubbleAgent}
+                canBrowserTakeover={canBrowserTakeover}
+                onPreviewImage={previewImage}
+                onPreviewDoc={previewDoc}
+                onOpenBrowser={openBrowser}
+                onError={setBannerError}
+              />
             </>
           )}
           <div ref={listEndRef} className="h-2 shrink-0" />
@@ -406,8 +282,7 @@ export function MobileChatPage() {
       ) : null}
 
       <MobileComposer
-        draft={draft}
-        onDraftChange={setDraft}
+        ref={composerRef}
         stagedAttachments={stagedAttachments}
         onRemoveAttachment={(id) =>
           setStagedAttachments((prev) => prev.filter((item) => item.id !== id))
@@ -415,7 +290,7 @@ export function MobileChatPage() {
         onUploadFiles={handleUploadFiles}
         onSend={handleSend}
         onStop={handleStop}
-        onOpenBrowser={() => navigate('/browser')}
+        onOpenBrowser={openBrowser}
         onError={setBannerError}
         uploading={uploading}
         isBusy={isBusy}
@@ -459,3 +334,167 @@ export function MobileChatPage() {
     </div>
   );
 }
+
+interface MobileMessageListProps {
+  messages: Message[];
+  conversationId?: string;
+  assistantDisplayName: string;
+  useBubbleAgent: boolean;
+  canBrowserTakeover: boolean;
+  onPreviewImage: (src: string, title: string) => void;
+  onPreviewDoc: (source: DocPreviewSource, title: string) => void;
+  onOpenBrowser: () => void;
+  onError: (message: string | null) => void;
+}
+
+const MobileMessageList = memo(function MobileMessageList({
+  messages,
+  conversationId,
+  assistantDisplayName,
+  useBubbleAgent,
+  canBrowserTakeover,
+  onPreviewImage,
+  onPreviewDoc,
+  onOpenBrowser,
+  onError,
+}: MobileMessageListProps) {
+  return (
+    <>
+      {messages.map((msg) => {
+        const isUser = msg.senderId === 'user' || msg.senderId === 'boss';
+
+        if (msg.kind === 'system') {
+          return (
+            <div key={msg.id} className="flex justify-center py-1">
+              <span className="rounded-full border border-[var(--m-border)] bg-[var(--m-surface-muted)] px-3 py-1 text-[0.6875rem] text-[var(--m-ink-tertiary)]">
+                {msg.text}
+              </span>
+            </div>
+          );
+        }
+
+        if (isUser) {
+          return (
+            <div key={msg.id} className="flex flex-col items-end">
+              <div className="buddy-user-bubble max-w-[85%] rounded-[20px] rounded-br-[6px] px-4 py-2.5 text-[0.9375rem] leading-[1.6] break-words">
+                {msg.text?.trim() ? <div className="whitespace-pre-wrap">{msg.text}</div> : null}
+                {msg.attachments && msg.attachments.length > 0 ? (
+                  <div className="mt-2 flex flex-col items-end gap-2">
+                    {msg.attachments.map((att) => (
+                      <RemoteAttachmentMedia
+                        key={att.id}
+                        conversationId={conversationId}
+                        messageId={msg.id}
+                        attachment={att}
+                        onPreviewImage={onPreviewImage}
+                        onOpenDoc={onPreviewDoc}
+                      />
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          );
+        }
+
+        const plainText = messagePlainText(msg);
+        const timeLabel = msg.timestamp || '';
+
+        return (
+          <article
+            key={msg.id}
+            className={
+              useBubbleAgent
+                ? 'max-w-[92%] rounded-[20px] rounded-bl-[6px] border border-[var(--m-border)] bg-[var(--m-surface)] px-4 py-3 shadow-[var(--m-shadow-card)]'
+                : 'min-w-0 max-w-full'
+            }
+          >
+            {/* Subtle Identity Strip (Meta Muse + Desktop Buddy editorial cadence) */}
+            <div className="mb-1.5 flex items-center gap-2">
+              <MobileBuddyMark size="xs" animated={false} showShadow={false} showAura={false} />
+              <span className="text-xs font-semibold text-[var(--m-ink-secondary)]">
+                {msg.senderId === 'router' ? assistantDisplayName : msg.senderName || assistantDisplayName}
+              </span>
+              {timeLabel ? (
+                <span className="text-[0.6875rem] text-[var(--m-ink-quaternary)]">{timeLabel}</span>
+              ) : null}
+            </div>
+
+            <div className="min-w-0 space-y-2.5">
+              {msg.content && msg.content.length > 0 ? (
+                msg.content.map((block, idx) => {
+                  if (block.type === 'markdown') {
+                    return (
+                      <MarkdownProse
+                        key={idx}
+                        content={block.text}
+                        onPreviewImage={onPreviewImage}
+                      />
+                    );
+                  }
+                  if (block.type === 'image' || block.type === 'video' || block.type === 'audio') {
+                    return (
+                      <RemoteMediaBlock
+                        key={idx}
+                        block={block}
+                        onPreview={onPreviewImage}
+                      />
+                    );
+                  }
+                  if (block.type === 'file') {
+                    return (
+                      <ArtifactFileButton
+                        key={idx}
+                        block={block}
+                        onOpenPreview={onPreviewDoc}
+                        onPreviewImage={onPreviewImage}
+                      />
+                    );
+                  }
+                  if (block.type === 'approval') {
+                    return (
+                      <ApprovalBlockCard
+                        key={block.reportId}
+                        block={block}
+                        canBrowserTakeover={canBrowserTakeover}
+                        onOpenTakeover={onOpenBrowser}
+                      />
+                    );
+                  }
+                  if (block.type === 'workflow' && block.kind === 'question') {
+                    return <QuestionBlockCard key={block.reportId} block={block} />;
+                  }
+                  return null;
+                })
+              ) : (
+                <MarkdownProse
+                  content={msg.text || ''}
+                  onPreviewImage={onPreviewImage}
+                />
+              )}
+
+              {msg.attachments && msg.attachments.length > 0 ? (
+                <div className="flex flex-wrap gap-2">
+                  {msg.attachments.map((att) => (
+                    <RemoteAttachmentMedia
+                      key={att.id}
+                      conversationId={conversationId}
+                      messageId={msg.id}
+                      attachment={att}
+                      onPreviewImage={onPreviewImage}
+                      onOpenDoc={onPreviewDoc}
+                    />
+                  ))}
+                </div>
+              ) : null}
+            </div>
+
+            {!msg.streaming ? (
+              <AssistantMessageFooter plainText={plainText} onError={onError} />
+            ) : null}
+          </article>
+        );
+      })}
+    </>
+  );
+});
