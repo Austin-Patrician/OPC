@@ -100,6 +100,8 @@ describe('RemoteGatewayServer end-to-end E2EE + HTTP', () => {
         }),
         startGoal: vi.fn(),
         signRemoteAssetPath: (p, dev) => gatewayRef.current!.signRemoteAssetPath(p, dev),
+        issueHttpToken: (dev) => gatewayRef.current!.issueHttpTokenForDevice(dev),
+        saveUploadedAttachment: (bytes, name, mime) => gatewayRef.current!.saveUploadedAttachment(bytes, name, mime),
       },
       [tmpDir],
     );
@@ -285,17 +287,76 @@ describe('RemoteGatewayServer end-to-end E2EE + HTTP', () => {
       method: 'chat.sendMessage',
       params: { conversationId: 'assistant', text: '看看这张图', attachments: [uploadJson.attachment] },
     };
-    ws.send(JSON.stringify(await encryptRemoteFrame(keys, 'c2s', c2sSeq, reqSend)));
+    ws.send(JSON.stringify(await encryptRemoteFrame(keys, 'c2s', c2sSeq++, reqSend)));
     const encRes3 = (await nextWire()) as EncryptedEnvelope;
     const decRes3 = await decryptRemoteFrame(keys, 's2c', s2cMinSeq, encRes3);
+    s2cMinSeq = encRes3.seq + 1;
     expect(decRes3.type === 'rpc.res' && decRes3.ok === true).toBe(true);
     expect(sendMessageSpy).toHaveBeenCalledTimes(1);
 
-    // 8. Revoking device disconnects live WebSocket immediately with 4003
-    const closeCodePromise = new Promise<number>((resolve) => {
-      ws.once('close', (code) => resolve(code));
+    // 7b. Refresh HTTP token and upload attachment over E2EE RPC (Relay fallback)
+    const reqRefresh: RemoteFrame = { type: 'rpc.req', id: 'r4', method: 'auth.refreshHttpToken' };
+    ws.send(JSON.stringify(await encryptRemoteFrame(keys, 'c2s', c2sSeq++, reqRefresh)));
+    const encRes4 = (await nextWire()) as EncryptedEnvelope;
+    const decRes4 = await decryptRemoteFrame(keys, 's2c', s2cMinSeq, encRes4);
+    s2cMinSeq = encRes4.seq + 1;
+    expect(decRes4.type === 'rpc.res' && decRes4.ok).toBe(true);
+    const refreshedToken =
+      decRes4.type === 'rpc.res' && decRes4.ok
+        ? (decRes4.result as { httpToken: string }).httpToken
+        : '';
+    expect(refreshedToken.length).toBeGreaterThan(10);
+
+    const reqRpcUpload: RemoteFrame = {
+      type: 'rpc.req',
+      id: 'r5',
+      method: 'attachments.upload',
+      params: {
+        name: 'relay-doc.md',
+        mimeType: 'text/markdown',
+        dataBase64: Buffer.from('# Relay Doc\n\nOK', 'utf8').toString('base64'),
+      },
+    };
+    ws.send(JSON.stringify(await encryptRemoteFrame(keys, 'c2s', c2sSeq, reqRpcUpload)));
+    const encRes5 = (await nextWire()) as EncryptedEnvelope;
+    const decRes5 = await decryptRemoteFrame(keys, 's2c', s2cMinSeq, encRes5);
+    expect(decRes5.type === 'rpc.res' && decRes5.ok).toBe(true);
+    if (decRes5.type === 'rpc.res' && decRes5.ok) {
+      const rpcAtt = (decRes5.result as { ok: boolean; attachment: { name: string; path: string; size: number } }).attachment;
+      expect(rpcAtt.name).toBe('relay-doc.md');
+      expect(rpcAtt.size).toBeGreaterThan(0);
+      expect(fs.existsSync(rpcAtt.path)).toBe(true);
+    }
+
+    // 8. Transient socket close does NOT invalidate active HTTP upload tokens until revocation
+    const tempWsClose = new Promise<void>((resolve) => {
+      ws.once('close', () => resolve());
     });
+    ws.close(1000, 'android_picker_pause');
+    await tempWsClose;
+
+    const uploadAfterClose = await fetch(`${baseUrl}/api/attachments/upload`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${refreshedToken}`,
+        'X-File-Name': encodeURIComponent('after-picker.png'),
+        'X-File-Mime': 'image/png',
+      },
+      body: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    });
+    expect(uploadAfterClose.status).toBe(200);
+
+    // 9. Revoking device invalidates all issued HTTP tokens immediately
     await gateway.revokeDevice(deviceId);
-    expect(await closeCodePromise).toBe(4003);
+    const uploadAfterRevoke = await fetch(`${baseUrl}/api/attachments/upload`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${refreshedToken}`,
+        'X-File-Name': encodeURIComponent('revoked.png'),
+        'X-File-Mime': 'image/png',
+      },
+      body: Buffer.from([137, 80, 78, 71]),
+    });
+    expect(uploadAfterRevoke.status).toBe(401);
   });
 });

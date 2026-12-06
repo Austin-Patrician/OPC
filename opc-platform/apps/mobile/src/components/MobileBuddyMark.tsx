@@ -68,12 +68,14 @@ const SIZE_CLASSES: Record<'xs' | 'sm' | 'md' | 'lg' | 'xl', string> = {
 
 interface MobileBuddyMarkProps {
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
+  fill?: boolean;
   phase?: AssistantActivityPhase;
   listening?: boolean;
   animated?: boolean;
   interactive?: boolean;
   showShadow?: boolean;
   showAura?: boolean;
+  ariaLabel?: string;
   onPoke?: () => void;
 }
 
@@ -83,12 +85,14 @@ interface MobileBuddyMarkProps {
  */
 export const MobileBuddyMark = memo(function MobileBuddyMark({
   size = 'sm',
+  fill = false,
   phase = 'idle',
   listening = false,
   animated = true,
   interactive = false,
   showShadow = true,
   showAura,
+  ariaLabel = '轻戳 Buddy 桌宠互动',
   onPoke,
 }: MobileBuddyMarkProps) {
   const [poked, setPoked] = useState(false);
@@ -120,7 +124,11 @@ export const MobileBuddyMark = memo(function MobileBuddyMark({
     <>
       {renderAura ? <span className="buddy-mark-aura" aria-hidden="true" /> : null}
       {showShadow ? <span className="buddy-mark-shadow" aria-hidden="true" /> : null}
-      <span className="buddy-mark-stage relative z-10 flex size-full items-center justify-center">
+      <span
+        className={`buddy-mark-stage relative z-10 flex size-full items-center justify-center ${
+          fill ? 'scale-[1.12]' : ''
+        }`}
+      >
         <img
           key={imgKey}
           src={activeSrc}
@@ -139,7 +147,7 @@ export const MobileBuddyMark = memo(function MobileBuddyMark({
     listening ? 'buddy-mark-listening' : '',
     poked ? 'buddy-mark-poked' : '',
     'relative inline-flex shrink-0 items-center justify-center select-none',
-    SIZE_CLASSES[size],
+    fill ? 'size-full' : SIZE_CLASSES[size],
   ]
     .filter(Boolean)
     .join(' ');
@@ -148,7 +156,7 @@ export const MobileBuddyMark = memo(function MobileBuddyMark({
     return (
       <button
         type="button"
-        aria-label="轻戳 Buddy 桌宠互动"
+        aria-label={ariaLabel}
         onClick={handleClick}
         className={`${classes} cursor-pointer rounded-full border-0 bg-transparent p-0`}
       >

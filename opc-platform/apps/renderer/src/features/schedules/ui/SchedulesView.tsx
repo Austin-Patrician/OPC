@@ -1,16 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  Activity,
-  CalendarClock,
-  ChevronDown,
-  PauseCircle,
-  Plus,
-  RefreshCw,
-  Search,
-  Sparkles,
-  Timer,
-  X,
-} from 'lucide-react';
+import { CalendarClock, ChevronDown, Plus, RefreshCw, SearchX, Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type {
   RouterSchedule,
@@ -29,22 +18,28 @@ import {
 } from '../lib/scheduleList';
 import {
   defaultScheduleTimeZone,
-  formatRelativeCountdown,
-  formatScheduleDateTime,
+  formatSyncClock,
   SCHEDULE_TEMPLATES,
+  sortSchedulesForDisplay,
   type ScheduleTemplatePreset,
 } from '../lib/scheduleTime';
+import { DesktopFilterBar } from './DesktopFilterBar';
+import { DesktopNextRunHero } from './DesktopNextRunHero';
+import { DesktopScheduleOverview } from './DesktopScheduleOverview';
 import { ScheduleCard } from './ScheduleCard';
+import { ScheduleDetailDrawer } from './ScheduleDetailDrawer';
 import { ScheduleDialog, type ScheduleDraftSource } from './ScheduleDialog';
 
 export function SchedulesView() {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
+  const isZh = locale.startsWith('zh');
   const profile = useCompanyProfile();
   const assistantLabel = assistantName(profile, t('company.assistantFallback'));
 
   const [schedules, setSchedules] = useState<RouterSchedule[]>([]);
   const [occurrences, setOccurrences] = useState<Record<string, RouterScheduleOccurrence[]>>({});
+  const [detailScheduleId, setDetailScheduleId] = useState<string | null>(null);
   const [editing, setEditing] = useState<RouterSchedule | null>(null);
   const [seed, setSeed] = useState<ScheduleTemplatePreset | ScheduleDraftSource | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -53,6 +48,7 @@ export function SchedulesView() {
   const [finishedExpanded, setFinishedExpanded] = useState(false);
   const [collapsedInSearchQuery, setCollapsedInSearchQuery] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [syncedAtMs, setSyncedAtMs] = useState(() => Date.now());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -72,6 +68,7 @@ export function SchedulesView() {
         ),
       );
       setOccurrences(Object.fromEntries(recent));
+      setSyncedAtMs(Date.now());
       setError('');
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -83,7 +80,7 @@ export function SchedulesView() {
   useEffect(() => {
     void refresh();
     const unsubscribe = window.opc?.router.onScheduleChanged(() => void refresh());
-    const ticker = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    const ticker = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => {
       unsubscribe?.();
       window.clearInterval(ticker);
@@ -103,6 +100,16 @@ export function SchedulesView() {
     [schedules],
   );
 
+  const counts: Record<ScheduleFilter, number> = useMemo(
+    () => ({
+      all: schedules.length,
+      active: activeSchedules.length,
+      paused: pausedSchedules.length,
+      finished: finishedSchedules.length,
+    }),
+    [activeSchedules.length, finishedSchedules.length, pausedSchedules.length, schedules.length],
+  );
+
   const nextUpcoming = useMemo(() => {
     return (
       activeSchedules
@@ -111,18 +118,31 @@ export function SchedulesView() {
     );
   }, [activeSchedules]);
 
-  const recurringActiveCount = activeSchedules.filter((s) => s.rule.kind !== 'once').length;
-  const onceActiveCount = activeSchedules.length - recurringActiveCount;
-
   const {
     allMatches: visibleSchedules,
     live: liveVisibleSchedules,
     finished: finishedVisibleSchedules,
   } = useMemo(() => groupVisibleSchedules(schedules, filter, query), [filter, query, schedules]);
 
+  const sortedLive = useMemo(
+    () => sortSchedulesForDisplay(liveVisibleSchedules, 'live'),
+    [liveVisibleSchedules],
+  );
+  const sortedRunning = useMemo(
+    () => sortedLive.filter((s) => s.status === 'active'),
+    [sortedLive],
+  );
+  const sortedPaused = useMemo(
+    () => sortedLive.filter((s) => s.status === 'paused'),
+    [sortedLive],
+  );
+  const sortedFinished = useMemo(
+    () => sortSchedulesForDisplay(finishedVisibleSchedules, 'finished'),
+    [finishedVisibleSchedules],
+  );
+
   const normalizedQuery = query.trim();
   const hasSearchQuery = normalizedQuery.length > 0;
-  // Auto-expand matched finished schedules while searching unless the user explicitly collapses this query.
   const finishedSectionOpen = hasSearchQuery
     ? collapsedInSearchQuery !== normalizedQuery
     : finishedExpanded;
@@ -135,22 +155,27 @@ export function SchedulesView() {
     setFinishedExpanded((prev) => !prev);
   };
 
-  const openCreate = useCallback((preset: ScheduleTemplatePreset | ScheduleDraftSource | null = null) => {
-    setEditing(null);
-    setSeed(preset);
-    setError('');
-    setDialogOpen(true);
-  }, []);
+  const openCreate = useCallback(
+    (preset: ScheduleTemplatePreset | ScheduleDraftSource | null = null) => {
+      setDetailScheduleId(null);
+      setEditing(null);
+      setSeed(preset);
+      setError('');
+      setDialogOpen(true);
+    },
+    [],
+  );
 
   useEffect(() => {
     return subscribeShortcutCommand((command) => {
       if (command === 'new-schedule' && !dialogOpen) {
-        openCreate();
+        openCreate(null);
       }
     });
   }, [dialogOpen, openCreate]);
 
   const openEdit = (schedule: RouterSchedule) => {
+    setDetailScheduleId(null);
     setEditing(schedule);
     setSeed(null);
     setError('');
@@ -159,7 +184,7 @@ export function SchedulesView() {
 
   const openDuplicate = (schedule: RouterSchedule) => {
     openCreate({
-      title: schedule.title,
+      title: isZh ? `${schedule.title}（副本）` : `${schedule.title} (Copy)`,
       instruction: schedule.instruction,
       rule: schedule.rule,
       timezone: schedule.timezone,
@@ -201,25 +226,21 @@ export function SchedulesView() {
     setError('');
     try {
       await window.opc!.router.cancelSchedule(schedule.id);
+      setDetailScheduleId(null);
       await refresh();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     }
   };
 
-  const filterTabs: { id: ScheduleFilter; label: string; count: number }[] = [
-    { id: 'all', label: t('schedules.filters.all'), count: schedules.length },
-    { id: 'active', label: t('schedules.filters.active'), count: activeSchedules.length },
-    { id: 'paused', label: t('schedules.filters.paused'), count: pausedSchedules.length },
-    { id: 'finished', label: t('schedules.filters.finished'), count: finishedSchedules.length },
-  ];
+  const detailSchedule = useMemo(
+    () => schedules.find((item) => item.id === detailScheduleId) ?? null,
+    [detailScheduleId, schedules],
+  );
 
   const currentZone = defaultScheduleTimeZone();
-
-  const finishedCompletedCount = finishedVisibleSchedules.filter(
-    (schedule) => schedule.status === 'completed',
-  ).length;
-  const finishedCancelledCount = finishedVisibleSchedules.length - finishedCompletedCount;
+  const finishedCompletedCount = sortedFinished.filter((s) => s.status === 'completed').length;
+  const finishedCancelledCount = sortedFinished.length - finishedCompletedCount;
   const finishedBreakdown = [
     finishedCompletedCount > 0
       ? t('schedules.finishedSection.completedCount', { count: finishedCompletedCount })
@@ -231,6 +252,7 @@ export function SchedulesView() {
     .filter(Boolean)
     .join(' · ');
 
+  let cardIndex = 0;
   const renderScheduleCard = (schedule: RouterSchedule) => (
     <ScheduleCard
       key={schedule.id}
@@ -238,21 +260,20 @@ export function SchedulesView() {
       occurrences={occurrences[schedule.id] ?? []}
       nowMs={nowMs}
       locale={locale}
-      onEdit={() => openEdit(schedule)}
-      onDuplicate={() => openDuplicate(schedule)}
+      onOpen={() => setDetailScheduleId(schedule.id)}
       onToggle={() => void toggleStatus(schedule)}
-      onCancel={() => void cancelSchedule(schedule)}
+      style={{ animationDelay: `${Math.min(cardIndex++, 6) * 35}ms` }}
     />
   );
 
   return (
     <main className="min-h-0 flex-1 overflow-y-auto bg-panel text-ink">
-      <div className="mx-auto w-full max-w-[1120px] px-5 pt-11 pb-8 sm:px-8">
-        {/* Top Header */}
+      <div className="mx-auto w-full max-w-[1120px] px-5 pt-11 pb-10 sm:px-8">
+        {/* Native Buddy Desktop Header Bar */}
         <header className="mb-6 flex flex-wrap items-center justify-between gap-4">
           <div className="flex min-w-0 items-center gap-3.5">
             <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-accent/20 bg-accent-soft text-accent-ink">
-              <CalendarClock size={19} strokeWidth={1.85} />
+              <CalendarClock size={19} strokeWidth={1.85} aria-hidden="true" />
             </span>
             <div className="min-w-0">
               <h1 className="text-xl font-bold tracking-tight text-ink">
@@ -270,180 +291,62 @@ export function SchedulesView() {
               onClick={() => void refresh()}
               disabled={loading}
               title={t('schedules.refresh')}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-xs-plus font-medium text-ink-secondary transition hover:border-line-strong hover:text-ink disabled:opacity-50"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-xs-plus font-medium text-ink-secondary tabular-nums transition hover:border-line-strong hover:text-ink disabled:opacity-50"
             >
-              <RefreshCw size={14} className={cn(loading && 'animate-spin')} />
-              <span className="hidden sm:inline">{t('schedules.refresh')}</span>
+              <RefreshCw size={14} className={cn(loading && 'animate-spin')} aria-hidden="true" />
+              <span className="hidden sm:inline">
+                {loading
+                  ? isZh
+                    ? '同步中…'
+                    : 'Syncing…'
+                  : isZh
+                    ? `已同步 ${formatSyncClock(syncedAtMs)}`
+                    : `Synced ${formatSyncClock(syncedAtMs)}`}
+              </span>
             </button>
+
             <button
               type="button"
               onClick={() => openCreate(null)}
               className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-sm font-medium text-white shadow-xs transition hover:bg-accent-hover"
             >
-              <Plus size={16} />
+              <Plus size={16} aria-hidden="true" />
               {t('schedules.newPlan')}
             </button>
           </div>
         </header>
 
-        {/* Hero Bento Summary */}
-        <section className="mb-6 grid grid-cols-1 gap-3 sm:grid-cols-4">
-          <div className="flex flex-col justify-between rounded-xl border border-line bg-gradient-to-br from-accent/[0.06] via-surface to-surface p-4 sm:col-span-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-ink-tertiary">
-                {t('schedules.spotlight.label')}
-              </span>
-              <span className="grid size-7 place-items-center rounded-lg border border-accent/20 bg-accent-soft text-accent-ink">
-                <Timer size={14} />
-              </span>
-            </div>
-            {nextUpcoming ? (
-              <div className="mt-2.5 flex items-end justify-between gap-3">
-                <div className="min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => openEdit(nextUpcoming)}
-                    className="block max-w-full truncate text-left text-base font-semibold text-ink transition hover:text-accent-ink"
-                  >
-                    {nextUpcoming.title}
-                  </button>
-                  <p className="mt-0.5 truncate font-mono text-2xs text-ink-tertiary tabular-nums">
-                    {formatScheduleDateTime(
-                      nextUpcoming.nextRunAt,
-                      nextUpcoming.timezone,
-                      locale,
-                      nowMs,
-                    )}{' '}
-                    · {nextUpcoming.timezone}
-                  </p>
-                </div>
-                <span className="shrink-0 rounded-full border border-accent/25 bg-accent-soft px-2.5 py-1 text-xs font-semibold text-accent-ink tabular-nums">
-                  {formatRelativeCountdown(nextUpcoming.nextRunAt, nowMs, locale)}
-                </span>
-              </div>
-            ) : (
-              <div className="mt-2.5">
-                <div className="text-sm font-medium text-ink-secondary">
-                  {t('schedules.spotlight.noneTitle')}
-                </div>
-                <p className="mt-0.5 text-2xs text-ink-quaternary">
-                  {t('schedules.spotlight.noneHint')}
-                </p>
-              </div>
-            )}
+        {/* Native Top Summary Row: Left Spotlight Countdown + 7-Day Calendar | Right Execution & Status Metrics */}
+        <section className="mb-6 grid grid-cols-1 gap-3.5 lg:grid-cols-12">
+          <div className="lg:col-span-7">
+            <DesktopNextRunHero
+              schedules={schedules}
+              nextUpcoming={nextUpcoming}
+              nowMs={nowMs}
+              locale={locale}
+              onOpenSchedule={(target) => setDetailScheduleId(target.id)}
+            />
           </div>
-
-          <div className="flex flex-col justify-between rounded-xl border border-line bg-surface p-4">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-ink-tertiary">
-                {t('schedules.metrics.active')}
-              </span>
-              <span className="grid size-7 place-items-center rounded-lg border border-success/25 bg-success/10 text-success">
-                <Activity size={14} />
-              </span>
-            </div>
-            <div className="mt-2.5">
-              <div className="font-mono text-[1.45rem] leading-none font-bold text-ink tabular-nums">
-                {activeSchedules.length}
-              </div>
-              <div className="mt-1.5 text-3xs text-ink-quaternary tabular-nums">
-                {t('schedules.metrics.activeDetail', {
-                  recurring: recurringActiveCount,
-                  once: onceActiveCount,
-                })}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-col justify-between rounded-xl border border-line bg-surface p-4">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-ink-tertiary">
-                {t('schedules.metrics.pausedAndDone')}
-              </span>
-              <span className="grid size-7 place-items-center rounded-lg border border-line bg-surface-muted text-ink-secondary">
-                <PauseCircle size={14} />
-              </span>
-            </div>
-            <div className="mt-2.5 flex items-baseline gap-3">
-              <div>
-                <div className="font-mono text-[1.45rem] leading-none font-bold text-ink tabular-nums">
-                  {pausedSchedules.length}
-                </div>
-                <div className="mt-1.5 text-3xs text-ink-quaternary">
-                  {t('schedules.metrics.pausedCount')}
-                </div>
-              </div>
-              <span className="h-6 w-px bg-line" aria-hidden />
-              <div>
-                <div className="font-mono text-[1.45rem] leading-none font-bold text-ink-tertiary tabular-nums">
-                  {finishedSchedules.length}
-                </div>
-                <div className="mt-1.5 text-3xs text-ink-quaternary">
-                  {t('schedules.metrics.doneCount')}
-                </div>
-              </div>
-            </div>
+          <div className="lg:col-span-5">
+            <DesktopScheduleOverview
+              schedules={schedules}
+              occurrences={occurrences}
+              nowMs={nowMs}
+              locale={locale}
+            />
           </div>
         </section>
 
-        {/* Filter & Search Toolbar */}
+        {/* Filter Toolbar & Schedule Card Grid */}
         <section aria-label={t('schedules.title')}>
-          <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2.5">
-            <div
-              role="tablist"
-              aria-label={t('schedules.title')}
-              className="inline-flex overflow-x-auto rounded-lg border border-line bg-surface-muted/70 p-0.5"
-            >
-              {filterTabs.map((tab) => {
-                const active = filter === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setFilter(tab.id)}
-                    className={cn(
-                      'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[6px] px-2.5 text-xs whitespace-nowrap transition-colors',
-                      active
-                        ? 'bg-surface font-medium text-ink shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
-                        : 'text-ink-tertiary hover:text-ink',
-                    )}
-                  >
-                    <span>{tab.label}</span>
-                    <span className="font-mono text-[10px] text-ink-quaternary tabular-nums">
-                      {tab.count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex w-full items-center gap-2 sm:w-auto">
-              <span className="hidden rounded-md bg-surface-muted/80 px-2 py-1 font-mono text-3xs text-ink-quaternary lg:inline-flex">
-                {currentZone}
-              </span>
-              <label className="flex h-8 w-full items-center gap-2 rounded-lg border border-line bg-surface px-2.5 text-ink-quaternary focus-within:border-accent sm:w-[240px]">
-                <Search size={14} />
-                <input
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  placeholder={t('schedules.searchPlaceholder')}
-                  className="min-w-0 flex-1 bg-transparent text-xs text-ink outline-none placeholder:text-ink-quaternary"
-                />
-                {query ? (
-                  <button
-                    type="button"
-                    onClick={() => setQuery('')}
-                    aria-label={t('schedules.clearSearch')}
-                    className="rounded p-0.5 text-ink-quaternary hover:text-ink"
-                  >
-                    <X size={12} />
-                  </button>
-                ) : null}
-              </label>
-            </div>
-          </div>
+          <DesktopFilterBar
+            filter={filter}
+            onFilter={setFilter}
+            counts={counts}
+            query={query}
+            onQuery={setQuery}
+            currentZone={currentZone}
+          />
 
           {error && !dialogOpen ? (
             <p
@@ -454,57 +357,96 @@ export function SchedulesView() {
             </p>
           ) : null}
 
-          {/* Schedule Cards or Empty/Template Experience */}
           {visibleSchedules.length > 0 ? (
             filter === 'all' ? (
-              <div>
-                {liveVisibleSchedules.length > 0 ? (
-                  <div className="space-y-2.5">{liveVisibleSchedules.map(renderScheduleCard)}</div>
+              <div className="space-y-5">
+                {sortedRunning.length > 0 ? (
+                  <div>
+                    <div className="mb-2.5 flex items-center gap-2 px-0.5 text-2xs font-medium">
+                      <span className="inline-flex items-center gap-1.5 text-success">
+                        <span className="size-1.5 rounded-full bg-success ring-[3px] ring-success/15" />
+                        <span>{t('schedules.status.active')}</span>
+                      </span>
+                      <span className="rounded-full bg-success/10 px-1.5 py-px font-mono text-3xs font-semibold text-success tabular-nums">
+                        {sortedRunning.length}
+                      </span>
+                      <span className="h-px flex-1 bg-line" />
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                      {sortedRunning.map(renderScheduleCard)}
+                    </div>
+                  </div>
                 ) : null}
 
-                {finishedVisibleSchedules.length > 0 ? (
-                  <div className={cn(liveVisibleSchedules.length > 0 && 'mt-5')}>
+                {sortedPaused.length > 0 ? (
+                  <div>
+                    <div className="mb-2.5 flex items-center gap-2 px-0.5 text-2xs font-medium">
+                      <span className="inline-flex items-center gap-1.5 text-warning">
+                        <span className="size-1.5 rounded-full bg-warning ring-[3px] ring-warning/15" />
+                        <span>{t('schedules.status.paused')}</span>
+                      </span>
+                      <span className="rounded-full bg-warning/10 px-1.5 py-px font-mono text-3xs font-semibold text-warning tabular-nums">
+                        {sortedPaused.length}
+                      </span>
+                      <span className="h-px flex-1 bg-line" />
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                      {sortedPaused.map(renderScheduleCard)}
+                    </div>
+                  </div>
+                ) : null}
+
+                {sortedFinished.length > 0 ? (
+                  <div>
                     <button
                       type="button"
                       aria-expanded={finishedSectionOpen}
                       onClick={toggleFinishedSection}
-                      className="flex w-full items-center justify-between gap-3 rounded-xl border border-line bg-surface-muted/45 px-4 py-2.5 text-left transition-colors hover:border-line-strong hover:bg-surface-muted/70"
+                      className="group mb-2.5 flex w-full items-center gap-2 px-0.5 py-0.5 text-left text-2xs font-medium"
                     >
-                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-ink-tertiary transition-colors group-hover:text-ink-secondary">
+                        <span className="size-1.5 rounded-full bg-ink-quaternary ring-[3px] ring-surface-muted" />
+                        <span>{t('schedules.finishedSection.title')}</span>
+                      </span>
+                      <span className="rounded-full bg-surface-muted px-1.5 py-px font-mono text-3xs font-semibold text-ink-tertiary tabular-nums">
+                        {sortedFinished.length}
+                      </span>
+                      {finishedBreakdown ? (
+                        <span className="font-normal text-ink-quaternary">{finishedBreakdown}</span>
+                      ) : null}
+                      <span className="h-px flex-1 bg-line" />
+                      <span className="inline-flex shrink-0 items-center gap-1 text-3xs text-ink-quaternary transition-colors group-hover:text-ink-secondary">
+                        <span>
+                          {finishedSectionOpen
+                            ? t('schedules.finishedSection.collapse')
+                            : t('schedules.finishedSection.expand')}
+                        </span>
                         <ChevronDown
-                          size={15}
+                          size={13}
                           className={cn(
-                            'shrink-0 text-ink-tertiary transition-transform duration-150',
+                            'transition-transform duration-150',
                             !finishedSectionOpen && '-rotate-90',
                           )}
                         />
-                        <span className="text-xs-plus font-medium text-ink-secondary">
-                          {t('schedules.finishedSection.title')}
-                        </span>
-                        <span className="rounded-full border border-line bg-surface px-2 py-0.5 font-mono text-[11px] font-medium text-ink-tertiary tabular-nums">
-                          {finishedVisibleSchedules.length}
-                        </span>
-                        {finishedBreakdown ? (
-                          <span className="text-2xs text-ink-quaternary">{finishedBreakdown}</span>
-                        ) : null}
-                      </div>
-                      <span className="shrink-0 text-2xs text-ink-quaternary">
-                        {finishedSectionOpen
-                          ? t('schedules.finishedSection.collapse')
-                          : t('schedules.finishedSection.expand')}
                       </span>
                     </button>
 
                     {finishedSectionOpen ? (
-                      <div className="mt-2.5 space-y-2.5">
-                        {finishedVisibleSchedules.map(renderScheduleCard)}
+                      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                        {sortedFinished.map(renderScheduleCard)}
                       </div>
                     ) : null}
                   </div>
                 ) : null}
               </div>
+            ) : filter === 'finished' ? (
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {sortedFinished.map(renderScheduleCard)}
+              </div>
             ) : (
-              <div className="space-y-2.5">{visibleSchedules.map(renderScheduleCard)}</div>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {sortedLive.map(renderScheduleCard)}
+              </div>
             )
           ) : schedules.length === 0 ? (
             <div className="rounded-2xl border border-line bg-surface px-6 py-9">
@@ -559,7 +501,7 @@ export function SchedulesView() {
           ) : (
             <div className="flex flex-col items-center justify-center rounded-2xl border border-line bg-surface px-6 py-12 text-center">
               <span className="mb-3 grid size-10 place-items-center rounded-full bg-surface-muted text-ink-quaternary">
-                <CalendarClock size={18} />
+                <SearchX size={18} aria-hidden="true" />
               </span>
               <p className="text-sm font-medium text-ink">{t('schedules.empty.noMatchTitle')}</p>
               <p className="mt-1 text-xs text-ink-tertiary">
@@ -579,6 +521,18 @@ export function SchedulesView() {
           )}
         </section>
       </div>
+
+      <ScheduleDetailDrawer
+        schedule={detailSchedule}
+        occurrences={detailSchedule ? (occurrences[detailSchedule.id] ?? []) : []}
+        nowMs={nowMs}
+        locale={locale}
+        onClose={() => setDetailScheduleId(null)}
+        onEdit={openEdit}
+        onTogglePause={(target) => void toggleStatus(target)}
+        onDuplicate={openDuplicate}
+        onCancelSchedule={(target) => void cancelSchedule(target)}
+      />
 
       <ScheduleDialog
         open={dialogOpen}

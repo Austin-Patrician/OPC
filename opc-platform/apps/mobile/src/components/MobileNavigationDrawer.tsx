@@ -1,330 +1,355 @@
-import { useCallback, useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import {
-  CalendarClock,
-  Globe,
-  MessageCircle,
-  Monitor,
-  RefreshCw,
-  SlidersHorizontal,
-  X,
+  ArrowDown,
+  ArrowUp,
+  Check,
+  PlusSquare,
+  Search,
+  Settings,
+  SquarePen,
 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { getOrderedTabs, navigateWithTransition } from '../app/mobileNavigation';
 import { useRemote } from '../app/RemoteContext';
 import { hapticTap } from '../native/androidBridge';
-import { MobileBuddyMark } from './MobileBuddyMark';
+import { useMobileI18n } from '../shared/mobileI18n';
+import type { MobileTabId } from '../styles/mobileAppearance';
 
 interface MobileNavigationDrawerProps {
   open: boolean;
-  onOpenChange: (open: boolean) => void;
+  onClose: () => void;
+  onOpenSearch: () => void;
+  onRequestNewChat: () => void;
 }
 
-const NAV_ITEMS = [
-  { path: '/chat', label: '对话画布', subtitle: '与助手即时协作与语音交流', icon: MessageCircle },
-  { path: '/schedules', label: '定时计划', subtitle: '自动化巡检与周期简报', icon: CalendarClock },
-  { path: '/browser', label: '远程浏览器', subtitle: '直接点选桌面 Chrome 画面', icon: Globe },
-  { path: '/settings', label: '外观与通用设置', subtitle: '字体、字号、主题、桌宠与手感', icon: SlidersHorizontal },
-  { path: '/host', label: '电脑主机与连接', subtitle: '局域网直连、中继与配对安全', icon: Monitor },
-] as const;
+const LONG_PRESS_MS = 280;
 
 /**
- * Swipe-driven native <dialog> navigation drawer following Modern Web Guidance
- * (`navigation-drawer`: scroll-snap-type x mandatory + IntersectionObserver + scroll-timeline fallback).
+ * Meta Muse push-reveal left navigation drawer:
+ * - Bold assistant brand title + subtle single-line connection status
+ * - Reorderable 5-tab list (`TABS` — long-press any item to reorder)
+ * - Accent quick action (`+ 探索新灵感` / `Explore ideas`)
+ * - Fixed bottom triple bar (`Settings` / `Search` pill / `New Chat`)
  */
-export function MobileNavigationDrawer({ open, onOpenChange }: MobileNavigationDrawerProps) {
+export function MobileNavigationDrawer({
+  open,
+  onClose,
+  onOpenSearch,
+  onRequestNewChat,
+}: MobileNavigationDrawerProps) {
   const location = useLocation();
   const navigate = useNavigate();
-  const { bridge, connection, assistantDisplayName, prefs, updatePrefs } = useRemote();
+  const { connection, assistantDisplayName, prefs, updatePrefs } = useRemote();
+  const { isEn, t } = useMobileI18n();
 
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
-  const scrollerRef = useRef<HTMLDivElement | null>(null);
-  const sheetRef = useRef<HTMLElement | null>(null);
+  const asideRef = useRef<HTMLElement | null>(null);
   const titleId = useId();
-  const onOpenChangeRef = useRef(onOpenChange);
-  onOpenChangeRef.current = onOpenChange;
-  const openingRef = useRef(false);
-  const openTimerRef = useRef<number | null>(null);
-  const closeFallbackRef = useRef<number | null>(null);
 
-  const finalizeClose = useCallback(() => {
-    if (openTimerRef.current !== null) {
-      window.clearTimeout(openTimerRef.current);
-      openTimerRef.current = null;
-    }
-    if (closeFallbackRef.current !== null) {
-      window.clearTimeout(closeFallbackRef.current);
-      closeFallbackRef.current = null;
-    }
-    const dialog = dialogRef.current;
-    if (dialog) {
-      dialog.removeAttribute('data-closing');
-      if (dialog.open) {
-        dialog.close();
-        dialog.returnValue = '';
-      }
-    }
-    onOpenChangeRef.current(false);
-  }, []);
+  const [reordering, setReordering] = useState(false);
+  const [draggingTab, setDraggingTab] = useState<MobileTabId | null>(null);
 
-  const closeDrawer = useCallback(() => {
-    openingRef.current = false;
-    if (openTimerRef.current !== null) {
-      window.clearTimeout(openTimerRef.current);
-      openTimerRef.current = null;
+  const pressTimerRef = useRef<number | null>(null);
+  const pressOriginYRef = useRef(0);
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  // Keep closed drawer non-focusable (`inert`) so keyboard/screen-reader focus never enters off-stage.
+  useEffect(() => {
+    const aside = asideRef.current;
+    if (!aside) return;
+    aside.inert = !open;
+    if (!open) {
+      setReordering(false);
+      setDraggingTab(null);
     }
-    const dialog = dialogRef.current;
-    if (!dialog || !dialog.open) {
-      finalizeClose();
-      return;
-    }
-    const prefersReduced =
-      typeof window !== 'undefined' &&
-      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
-    if (prefersReduced) {
-      finalizeClose();
-      return;
-    }
-    dialog.setAttribute('data-closing', 'true');
-    if (closeFallbackRef.current !== null) window.clearTimeout(closeFallbackRef.current);
-    closeFallbackRef.current = window.setTimeout(finalizeClose, 200);
-  }, [finalizeClose]);
+  }, [open]);
 
   useEffect(() => {
     return () => {
-      if (openTimerRef.current !== null) window.clearTimeout(openTimerRef.current);
-      if (closeFallbackRef.current !== null) window.clearTimeout(closeFallbackRef.current);
+      if (pressTimerRef.current !== null) window.clearTimeout(pressTimerRef.current);
     };
   }, []);
 
-  // Observe sheet visibility inside dialog so swipe/programmatic close converge cleanly.
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    const sheet = sheetRef.current;
-    const scroller = scrollerRef.current;
-    if (!dialog || !sheet || !scroller) return undefined;
+  const orderedTabs = getOrderedTabs(prefs.tabOrder);
 
-    const visibleThreshold = Math.max(0.01, 1 / Math.max(320, window.innerWidth));
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[entries.length - 1];
-        if (!entry) return;
-        if (entry.intersectionRatio >= visibleThreshold) {
-          openingRef.current = false;
-          return;
-        }
-        if (openingRef.current) return;
-        if (entry.intersectionRatio < visibleThreshold && dialog.open) {
-          finalizeClose();
-        }
-      },
-      { root: dialog, threshold: [visibleThreshold, 1] },
-    );
-    observer.observe(sheet);
+  const moveTabByOffset = (tabId: MobileTabId, delta: -1 | 1) => {
+    const current = orderedTabs.map((t) => t.id);
+    const idx = current.indexOf(tabId);
+    const target = idx + delta;
+    if (idx < 0 || target < 0 || target >= current.length) return;
+    const next = [...current];
+    const [moved] = next.splice(idx, 1);
+    if (!moved) return;
+    next.splice(target, 0, moved);
+    void hapticTap('light');
+    updatePrefs({ tabOrder: next });
+  };
 
-    const supportsScrollTimeline =
-      typeof CSS !== 'undefined' && CSS.supports?.('animation-timeline: scroll()');
-    const onScroll = () => {
-      if (supportsScrollTimeline) return;
-      const width = sheet.offsetWidth || 1;
-      const ratio = Math.max(0, Math.min(1, 1 - scroller.scrollLeft / width));
-      dialog.style.setProperty('--drawer-backdrop', String(ratio));
-    };
-    scroller.addEventListener('scroll', onScroll, { passive: true });
-
-    return () => {
-      observer.disconnect();
-      scroller.removeEventListener('scroll', onScroll);
-    };
-  }, [finalizeClose]);
-
-  // Open/close sync driven by React `open` prop.
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    const scroller = scrollerRef.current;
-    if (!dialog || !scroller) return;
-
-    if (open && !dialog.open) {
-      let active = true;
-      openingRef.current = true;
-      dialog.removeAttribute('data-closing');
-      dialog.showModal();
-      // Reset scrollLeft synchronously and again post-layout so scroll-initial-target never hides the drawer.
-      scroller.scrollTo({ left: 0, behavior: 'instant' });
-      openTimerRef.current = window.setTimeout(() => {
-        openTimerRef.current = null;
-        if (active && dialog.open) {
-          scroller.scrollTo({ left: 0, behavior: 'instant' });
-          const supportsTimeline =
-            typeof CSS !== 'undefined' && CSS.supports?.('animation-timeline', 'scroll()');
-          if (!supportsTimeline) {
-            dialog.style.setProperty('--drawer-backdrop', '1');
-          }
-          openingRef.current = false;
-        }
-      }, 24);
-      return () => {
-        active = false;
-        if (openTimerRef.current !== null) {
-          window.clearTimeout(openTimerRef.current);
-          openTimerRef.current = null;
-        }
-      };
-    } else if (!open && dialog.open) {
-      closeDrawer();
+  const clearLongPress = () => {
+    if (pressTimerRef.current !== null) {
+      window.clearTimeout(pressTimerRef.current);
+      pressTimerRef.current = null;
     }
-    return undefined;
-  }, [open, closeDrawer]);
+  };
 
-  const channelLabel =
+  const handleRowPointerDown = (tabId: MobileTabId, clientY: number) => {
+    if (reordering) {
+      setDraggingTab(tabId);
+      pressOriginYRef.current = clientY;
+      return;
+    }
+    clearLongPress();
+    pressOriginYRef.current = clientY;
+    pressTimerRef.current = window.setTimeout(() => {
+      pressTimerRef.current = null;
+      void hapticTap('medium');
+      setReordering(true);
+      setDraggingTab(tabId);
+    }, LONG_PRESS_MS);
+  };
+
+  const handleRowPointerMove = (clientY: number) => {
+    if (!reordering && Math.abs(clientY - pressOriginYRef.current) > 10) {
+      clearLongPress();
+      return;
+    }
+    if (!reordering || !draggingTab || !listRef.current) return;
+    const deltaY = clientY - pressOriginYRef.current;
+    if (Math.abs(deltaY) < 42) return;
+    moveTabByOffset(draggingTab, deltaY > 0 ? 1 : -1);
+    pressOriginYRef.current = clientY;
+  };
+
+  const handleRowPointerUp = () => {
+    clearLongPress();
+    setDraggingTab(null);
+  };
+
+  const hostSummary =
     connection.phase === 'connected'
-      ? connection.activeEndpoint?.endpoint.kind === 'lan'
-        ? `局域网直连${connection.rttMs ? ` · ${connection.rttMs}ms` : ''}`
-        : connection.activeEndpoint?.endpoint.kind === 'relay'
-          ? 'E2EE 加密中继'
-          : '外网直连'
+      ? `${connection.host?.hostName || 'Buddy Desktop'} · ${
+          connection.activeEndpoint?.endpoint.kind === 'lan'
+            ? connection.rttMs
+              ? `${t('局域网', 'LAN')} ${connection.rttMs}ms`
+              : t('局域网直连', 'LAN Direct')
+            : connection.activeEndpoint?.endpoint.kind === 'relay'
+              ? t('E2EE 中继', 'E2EE Relay')
+              : t('已加密直连', 'Encrypted')
+        }`
       : connection.phase === 'reconnecting'
-        ? '重连桌面主机中…'
-        : '未连接到电脑端';
+        ? t('重连桌面主机中…', 'Reconnecting…')
+        : t('未连接桌面主机', 'Desktop offline');
 
   return (
-    <dialog
-      ref={dialogRef}
+    <aside
+      ref={asideRef}
+      aria-label={t('导航侧边栏', 'Navigation drawer')}
       aria-labelledby={titleId}
-      onClick={(event) => {
-        if (sheetRef.current && !sheetRef.current.contains(event.target as Node)) {
-          closeDrawer();
-        }
-      }}
-      onCancel={(event) => {
-        if (event.cancelable) {
-          event.preventDefault();
-          closeDrawer();
-        }
-      }}
-      className="m-drawer"
+      aria-hidden={!open}
+      className="m-push-drawer mobile-safe-top mobile-safe-bottom px-5 pt-4 pb-3"
     >
-      <div ref={scrollerRef} className="m-drawer-scroller">
-        <aside ref={sheetRef} className="m-drawer-sheet mobile-safe-top mobile-safe-bottom px-4 pt-3 pb-4">
-          {/* Drawer Header & Host Summary */}
-          <div className="flex items-center justify-between pb-3">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <MobileBuddyMark size="sm" animated={prefs.buddyAnimated} showShadow={false} />
-              <div className="min-w-0">
-                <h1 id={titleId} className="truncate text-sm font-semibold text-[var(--m-ink)]">
-                  {assistantDisplayName}
-                </h1>
-                <p className="truncate text-[11px] text-[var(--m-ink-tertiary)]">
-                  {connection.host?.hostName || '桌面 Buddy'}
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              aria-label="关闭导航菜单"
-              onClick={closeDrawer}
-              className="mobile-touch-target inline-flex items-center justify-center rounded-xl text-[var(--m-ink-tertiary)] hover:bg-[var(--m-surface-hover)] hover:text-[var(--m-ink)]"
-            >
-              <X size={18} />
-            </button>
-          </div>
+      {/* Brand Title + Minimal Single-Line Status */}
+      <div className="shrink-0 pt-1 pb-4">
+        <h1
+          id={titleId}
+          className="truncate text-[26px] leading-tight font-bold tracking-[-0.025em] text-[var(--m-ink)]"
+        >
+          {assistantDisplayName}
+        </h1>
+        <div className="mt-1 flex items-center gap-1.5 text-[12px] text-[var(--m-ink-tertiary)]">
+          <span
+            className={`size-1.5 shrink-0 rounded-full ${
+              connection.phase === 'connected'
+                ? 'bg-[var(--m-success)]'
+                : 'bg-[var(--m-warning)]'
+            }`}
+          />
+          <span className="truncate">{hostSummary}</span>
+        </div>
+      </div>
 
-          {/* Connection status card */}
-          <div className="mb-4 flex items-center justify-between gap-2 rounded-2xl border border-[var(--m-border)] bg-[var(--m-surface-muted)] px-3 py-2.5">
-            <div className="flex min-w-0 items-center gap-2">
-              <span
-                className={`size-2 shrink-0 rounded-full ${
-                  connection.phase === 'connected'
-                    ? 'bg-[var(--m-success)]'
-                    : 'bg-[var(--m-warning)]'
-                }`}
-              />
-              <span className="truncate text-xs font-medium text-[var(--m-ink-secondary)]">
-                {channelLabel}
-              </span>
-            </div>
-            <button
-              type="button"
-              aria-label="重新连接桌面端"
-              onClick={() => {
-                void hapticTap('light');
-                void bridge.reconnectNow();
-              }}
-              className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg bg-[var(--m-surface)] text-[var(--m-ink-secondary)] shadow-2xs"
-            >
-              <RefreshCw size={14} />
-            </button>
+      {/* Scrollable Drawer Content */}
+      <div className="m-scroll min-h-0 flex-1 overflow-y-auto pr-0.5">
+        {/* TABS Section */}
+        <div>
+          <div className="flex items-center justify-between">
+            <span className="text-[11.5px] font-semibold tracking-[0.06em] text-[var(--m-ink-tertiary)] uppercase">
+              {t('标签页', 'TABS')}
+            </span>
+            {reordering ? (
+              <button
+                type="button"
+                onClick={() => {
+                  void hapticTap('light');
+                  setReordering(false);
+                  setDraggingTab(null);
+                }}
+                className="inline-flex items-center gap-1 rounded-full bg-[var(--m-ink)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--m-bg)]"
+              >
+                <Check size={11} strokeWidth={2.6} />
+                {t('完成', 'Done')}
+              </button>
+            ) : null}
           </div>
+          <p className="mt-1 mb-2.5 text-[12.5px] text-[var(--m-ink-tertiary)]">
+            {reordering
+              ? t('拖动或点击箭头调整底部菜单顺序', 'Drag or tap arrows to reorder tabs')
+              : t('长按标签可自由调整底部顺序', 'You can reorder with long press')}
+          </p>
 
-          {/* Route Menu Items */}
-          <nav aria-label="路由菜单栏" className="flex-1 space-y-1">
-            {NAV_ITEMS.map((item) => {
-              const active = location.pathname.startsWith(item.path);
+          <div
+            ref={listRef}
+            onPointerMove={(e) => handleRowPointerMove(e.clientY)}
+            onPointerUp={handleRowPointerUp}
+            onPointerCancel={handleRowPointerUp}
+            className="space-y-1"
+          >
+            {orderedTabs.map((item, idx) => {
+              const active =
+                item.path === '/chat'
+                  ? location.pathname === '/' || location.pathname.startsWith('/chat')
+                  : location.pathname.startsWith(item.path);
               const Icon = item.icon;
-              const disabledTakeover =
-                item.path === '/browser' && connection.tier !== 'browser_takeover';
+              const isDragging = draggingTab === item.id;
+              const displayLabel = isEn ? item.labelEn : item.label;
               return (
-                <button
-                  key={item.path}
-                  type="button"
-                  aria-current={active ? 'page' : undefined}
-                  onClick={() => {
-                    void hapticTap('light');
-                    navigate(item.path);
-                    closeDrawer();
-                  }}
-                  className={`mobile-touch-target flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left transition ${
-                    active
-                      ? 'bg-[var(--m-accent-soft)] text-[var(--m-accent-text)]'
-                      : 'text-[var(--m-ink)] hover:bg-[var(--m-surface-hover)]'
+                <div
+                  key={item.id}
+                  onPointerDown={(e) => handleRowPointerDown(item.id, e.clientY)}
+                  className={`flex min-h-[46px] items-center gap-3 rounded-2xl px-3 transition select-none ${
+                    isDragging
+                      ? 'scale-[1.01] bg-[var(--m-surface-muted)] shadow-sm'
+                      : active && !reordering
+                        ? 'bg-[var(--m-surface-muted)] font-semibold text-[var(--m-ink)]'
+                        : 'text-[var(--m-ink)] hover:bg-[var(--m-surface-muted)]/60'
                   }`}
                 >
-                  <span
-                    className={`inline-flex size-9 shrink-0 items-center justify-center rounded-xl ${
-                      active
-                        ? 'bg-[var(--m-accent)] text-[var(--m-primary-text)]'
-                        : 'bg-[var(--m-surface-muted)] text-[var(--m-ink-secondary)]'
-                    }`}
+                  <button
+                    type="button"
+                    aria-current={active ? 'page' : undefined}
+                    onClick={() => {
+                      if (reordering) return;
+                      void hapticTap('light');
+                      navigate(item.path);
+                      onClose();
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-3.5 py-2 text-left"
                   >
-                    <Icon size={17} strokeWidth={2} />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[13.5px] font-semibold">
-                      {item.label}
+                    <Icon
+                      size={20}
+                      strokeWidth={active ? 2.2 : 1.85}
+                      fill={
+                        active && (item.id === 'chat' || item.id === 'ideas')
+                          ? 'currentColor'
+                          : 'none'
+                      }
+                      className="text-[var(--m-ink)]"
+                    />
+                    <span className={`truncate text-[15.5px] ${active ? 'font-semibold' : 'font-medium'}`}>
+                      {displayLabel}
                     </span>
-                    <span className="block truncate text-[11px] text-[var(--m-ink-tertiary)]">
-                      {disabledTakeover ? '需桌面端开启接管授权' : item.subtitle}
-                    </span>
-                  </span>
-                </button>
+                  </button>
+
+                  {reordering ? (
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        aria-label={t(`上移 ${displayLabel}`, `Move ${displayLabel} up`)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          moveTabByOffset(item.id, -1);
+                        }}
+                        className="inline-flex size-8 items-center justify-center rounded-full bg-[var(--m-surface)] text-[var(--m-ink)] shadow-2xs disabled:opacity-30"
+                      >
+                        <ArrowUp size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === orderedTabs.length - 1}
+                        aria-label={t(`下移 ${displayLabel}`, `Move ${displayLabel} down`)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          moveTabByOffset(item.id, 1);
+                        }}
+                        className="inline-flex size-8 items-center justify-center rounded-full bg-[var(--m-surface)] text-[var(--m-ink)] shadow-2xs disabled:opacity-30"
+                      >
+                        <ArrowDown size={14} />
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
               );
             })}
-          </nav>
-
-          {/* Quick Theme Switcher Footer */}
-          <div className="mt-4 border-t border-[var(--m-border)] pt-3">
-            <div className="mb-2 text-[11px] font-medium text-[var(--m-ink-tertiary)]">快速切换外观</div>
-            <div className="grid grid-cols-3 gap-1 rounded-xl bg-[var(--m-surface-muted)] p-1">
-              {(['system', 'light', 'dark'] as const).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  aria-pressed={prefs.theme === mode}
-                  onClick={() => {
-                    void hapticTap('light');
-                    updatePrefs({ theme: mode });
-                  }}
-                  className={`min-h-[34px] rounded-lg text-xs font-medium transition ${
-                    prefs.theme === mode
-                      ? 'bg-[var(--m-surface)] text-[var(--m-ink)] shadow-2xs'
-                      : 'text-[var(--m-ink-tertiary)]'
-                  }`}
-                >
-                  {mode === 'system' ? '跟随' : mode === 'light' ? '浅色' : '深色'}
-                </button>
-              ))}
-            </div>
           </div>
-        </aside>
+        </div>
+
+        <div className="my-5 h-px bg-[var(--m-border)]" />
+
+        {/* Accent Quick Action: Explore curated Ideas */}
+        <div>
+          <button
+            type="button"
+            onClick={() => {
+              void hapticTap('light');
+              navigate('/ideas');
+              onClose();
+            }}
+            className="flex w-full items-center gap-3 py-1 text-left text-[15.5px] font-semibold text-[var(--m-action-link)] active:opacity-70"
+          >
+            <PlusSquare size={20} strokeWidth={1.9} />
+            <span>{t('探索新灵感', 'Explore ideas')}</span>
+          </button>
+          <p className="mt-2 text-[13px] leading-relaxed text-[var(--m-ink-tertiary)]">
+            {t(
+              `随时让 ${assistantDisplayName} 帮你整理电脑文件、调研专题或定时推送，长按上方标签可定制底部顺序。`,
+              `Browse ready-to-run workflows for ${assistantDisplayName}, or long-press any tab above to reorder.`,
+            )}
+          </p>
+        </div>
       </div>
-    </dialog>
+
+      {/* Fixed Bottom 3-Control Bar (Gear / Search Pill / Compose) */}
+      <div className="flex shrink-0 items-center gap-2.5 pt-3">
+        <button
+          type="button"
+          aria-label={t('打开设置', 'Open settings')}
+          onClick={() => {
+            void hapticTap('light');
+            onClose();
+            navigateWithTransition(navigate, '/settings', 'forward');
+          }}
+          className="inline-flex size-[46px] shrink-0 items-center justify-center rounded-full bg-[var(--m-surface-muted)] text-[var(--m-ink)] transition active:scale-95"
+        >
+          <Settings size={20} strokeWidth={1.85} />
+        </button>
+
+        <button
+          type="button"
+          aria-label={t('搜索', 'Search')}
+          onClick={() => {
+            void hapticTap('light');
+            onClose();
+            onOpenSearch();
+          }}
+          className="flex h-[46px] min-w-0 flex-1 items-center gap-2.5 rounded-full bg-[var(--m-surface-muted)] px-4 text-left text-[15px] text-[var(--m-ink-secondary)] transition active:scale-[0.99]"
+        >
+          <Search size={18} strokeWidth={1.9} className="shrink-0 text-[var(--m-ink)]" />
+          <span className="truncate">{t('搜索', 'Search')}</span>
+        </button>
+
+        <button
+          type="button"
+          aria-label={t('开启新对话', 'New chat')}
+          onClick={() => {
+            void hapticTap('light');
+            onClose();
+            onRequestNewChat();
+          }}
+          className="inline-flex size-[46px] shrink-0 items-center justify-center rounded-full bg-[var(--m-surface-muted)] text-[var(--m-ink)] transition active:scale-95"
+        >
+          <SquarePen size={19} strokeWidth={1.85} />
+        </button>
+      </div>
+    </aside>
   );
 }

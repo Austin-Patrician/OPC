@@ -47,6 +47,10 @@ import type {
   ShellExecutionSettings,
   ShellExecutionStatus,
   ApprovalPermitScope,
+  SpeechStreamEvent,
+  SpeechStreamStartInput,
+  SpeechStreamStartResult,
+  SpeechStreamStopResult,
   SpeechSynthesizeInput,
   SpeechSynthesizeResult,
   SpeechTranscribeInput,
@@ -137,6 +141,11 @@ export const IPC = {
   speech: {
     transcribe: "speech:transcribe",
     synthesize: "speech:synthesize",
+    startStream: "speech:startStream",
+    pushAudio: "speech:pushAudio",
+    stopStream: "speech:stopStream",
+    cancelStream: "speech:cancelStream",
+    streamEvent: "speech:streamEvent",
   },
   decisions: {
     classify: "decisions:classify",
@@ -243,6 +252,21 @@ export const IPC = {
     capturePreview: "desktop:capturePreview",
     changedEvent: "desktop:changed",
     installProgressEvent: "desktop:installProgress",
+  },
+  douyin: {
+    status: "douyin:status",
+    install: "douyin:install",
+    uninstall: "douyin:uninstall",
+    checkUpdate: "douyin:checkUpdate",
+    upgrade: "douyin:upgrade",
+    getSettings: "douyin:getSettings",
+    setSettings: "douyin:setSettings",
+    beginLogin: "douyin:beginLogin",
+    completeLogin: "douyin:completeLogin",
+    refreshTakeoverQr: "douyin:refreshTakeoverQr",
+    logout: "douyin:logout",
+    changedEvent: "douyin:changed",
+    installProgressEvent: "douyin:installProgress",
   },
   watchdog: {
     incidents: "watchdog:incidents",
@@ -1161,6 +1185,9 @@ export interface ChatMediaBridge {
     url?: string;
     taskId?: string;
     relPath?: string;
+    messageId?: string;
+    attachmentId?: string;
+    conversationId?: string;
   }): Promise<{ ok: boolean; url?: string; error?: string }>;
 }
 
@@ -1350,11 +1377,16 @@ export interface RuntimeBridge {
 
 /**
  * Speech runs in the main process because the API key never leaves it. The
- * renderer records WAV and plays back the returned bytes; it never sees the key.
+ * renderer streams 16 kHz PCM16 frames (or sends WAV) and never sees keys.
  */
 export interface SpeechBridge {
   transcribe(input: SpeechTranscribeInput): Promise<SpeechTranscribeResult>;
   synthesize(input: SpeechSynthesizeInput): Promise<SpeechSynthesizeResult>;
+  startStream(input?: SpeechStreamStartInput): Promise<SpeechStreamStartResult>;
+  pushAudio(sessionId: string, pcm16: Uint8Array): void;
+  stopStream(sessionId: string): Promise<SpeechStreamStopResult>;
+  cancelStream(sessionId: string): Promise<void>;
+  onStreamEvent(listener: (event: SpeechStreamEvent) => void): () => void;
 }
 
 /**
@@ -1552,6 +1584,7 @@ export interface OpcBridge {
   mcp: McpBridge;
   browser: BrowserBridge;
   desktop: DesktopBridge;
+  douyin: DouyinBridge;
   buddy: BuddyBridge;
   watchdog: WatchdogBridge;
   observatory: ObservatoryBridge;
@@ -2114,6 +2147,104 @@ export interface DesktopBridge {
   onChanged(listener: (status: DesktopStatus) => void): () => void;
   onInstallProgress(
     listener: (progress: DesktopInstallProgress | null) => void,
+  ): () => void;
+}
+
+export type DouyinInstallState =
+  | "uninstalled"
+  | "installing"
+  | "ready"
+  | "disabled"
+  | "error";
+
+export type DouyinAuthState =
+  | "unknown"
+  | "logged_out"
+  | "pending"
+  | "authenticated"
+  | "error";
+
+export type DouyinInstallPhase =
+  | "version"
+  | "download"
+  | "verify"
+  | "extract"
+  | "finalizing";
+
+export interface DouyinInstallProgress {
+  phase: DouyinInstallPhase;
+  percent: number;
+  message: string;
+  downloadedBytes?: number;
+  totalBytes?: number;
+}
+
+export interface DouyinSettings {
+  enabled: boolean;
+  requireApprovalForWrites: boolean;
+}
+
+export interface DouyinStatus {
+  installState: DouyinInstallState;
+  authState: DouyinAuthState;
+  enabled: boolean;
+  healthy: boolean;
+  binary?: string;
+  version?: string;
+  latestVersion?: string;
+  updateAvailable?: boolean;
+  configDir: string;
+  skillDir: string;
+  skillReady: boolean;
+  accountLabel?: string;
+  diskUsageBytes?: number;
+  error?: string;
+}
+
+export interface DouyinAuthBeginResult {
+  status: "authenticated" | "pending" | "error";
+  qrDataUrl?: string;
+  verificationUrl?: string;
+  expiresAt?: string;
+  retryAfterSeconds?: number;
+  accountLabel?: string;
+  message?: string;
+}
+
+export interface DouyinAuthCompleteResult {
+  status: "authenticated" | "pending" | "error";
+  retryAfterSeconds?: number;
+  accountLabel?: string;
+  message?: string;
+}
+
+export interface DouyinTakeoverPreviewResult {
+  ok: boolean;
+  taskId?: string;
+  relPath?: string;
+  verificationUrl?: string;
+  expiresAt?: string;
+  retryAfterSeconds?: number;
+  authenticated?: boolean;
+  accountLabel?: string;
+  error?: string;
+}
+
+export interface DouyinBridge {
+  status(): Promise<DouyinStatus>;
+  install(): Promise<DouyinStatus>;
+  uninstall(deleteConfig?: boolean): Promise<DouyinStatus>;
+  checkUpdate(): Promise<DouyinStatus>;
+  upgrade(): Promise<DouyinStatus>;
+  getSettings(): Promise<DouyinSettings>;
+  setSettings(patch: Partial<DouyinSettings>): Promise<DouyinSettings>;
+  beginLogin(force?: boolean): Promise<DouyinAuthBeginResult>;
+  completeLogin(): Promise<DouyinAuthCompleteResult>;
+  refreshTakeoverQr(taskId: string): Promise<DouyinTakeoverPreviewResult>;
+  logout(): Promise<DouyinStatus>;
+  onChanged(listener: (status: DouyinStatus) => void): () => void;
+  onInstallProgress(
+    listener: (progress: DouyinInstallProgress | null) => void,
   ): () => void;
 }
 

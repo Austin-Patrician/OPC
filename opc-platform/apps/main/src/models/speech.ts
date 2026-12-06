@@ -1,9 +1,11 @@
 import { defaultNetworkClient, type NetworkClient } from '../network/networkClient';
+import {
+  SPEECH_PROTOCOLS,
+  normalizeSpeechProtocol,
+  type SpeechProtocol,
+} from '@opc/shared/domain';
 
-/** Wire protocols a speech model can speak. Mirrors `ModelOption.api`. */
-export const SPEECH_PROTOCOLS = ['xiaomi-audio', 'openai-audio'] as const;
-
-export type SpeechProtocol = (typeof SPEECH_PROTOCOLS)[number];
+export { SPEECH_PROTOCOLS, type SpeechProtocol };
 
 interface SpeechRequestBase {
   baseUrl: string;
@@ -22,6 +24,8 @@ export interface TranscribeRequest extends SpeechRequestBase {
   audio: Uint8Array;
   mimeType: string;
   language?: 'auto' | 'zh' | 'en';
+  /** Optional incremental transcript callback when the endpoint streams SSE. */
+  onDelta?: (partialText: string) => void;
 }
 
 export interface TranscribedAudio {
@@ -63,25 +67,24 @@ export interface SynthesizedAudio {
  * model can be pointed at a relay by editing the base URL.
  */
 export async function transcribeAudio(input: TranscribeRequest): Promise<TranscribedAudio> {
-  switch (normalizeProtocol(input.protocol)) {
+  const protocol = normalizeSpeechProtocol(input.protocol);
+  switch (protocol) {
     case 'openai-audio':
       return transcribeOpenAi(input);
-    default:
+    case 'xiaomi-audio':
       return transcribeXiaomi(input);
+    default:
+      throw new Error(`模型协议 ${protocol} 仅支持实时流式语音输入，不支持直接转写音频文件`);
   }
 }
 
 export async function synthesizeSpeech(input: SynthesizeRequest): Promise<SynthesizedAudio> {
-  switch (normalizeProtocol(input.protocol)) {
+  switch (normalizeSpeechProtocol(input.protocol)) {
     case 'openai-audio':
       return synthesizeOpenAi(input);
     default:
       return synthesizeXiaomi(input);
   }
-}
-
-function normalizeProtocol(value: string | undefined): SpeechProtocol {
-  return SPEECH_PROTOCOLS.find((protocol) => protocol === value) ?? 'xiaomi-audio';
 }
 
 /** Xiaomi accepts mp3/wav only; anything else has to be converted first. */
@@ -102,6 +105,10 @@ function xiaomiAudioFormat(mimeType: string): {
 async function transcribeXiaomi(input: TranscribeRequest): Promise<TranscribedAudio> {
   const audio = xiaomiAudioFormat(input.mimeType);
   const dataUrl = `data:${audio.mimeType};base64,${Buffer.from(input.audio).toString('base64')}`;
+
+  if (input.onDelta) {
+    return transcribeXiaomiStreaming(input, audio, dataUrl);
+  }
 
   const { payload, responseBytes } = await postJson(input, {
     url: `${trimBase(input.baseUrl)}/chat/completions`,
@@ -135,6 +142,127 @@ async function transcribeXiaomi(input: TranscribeRequest): Promise<TranscribedAu
     text,
     model: input.model,
     seconds: (payload as ChatCompletion).usage?.seconds,
+    responseBytes,
+  };
+}
+
+async function transcribeXiaomiStreaming(
+  input: TranscribeRequest,
+  audio: { format: 'mp3' | 'wav'; mimeType: string },
+  dataUrl: string,
+): Promise<TranscribedAudio> {
+  const network = input.network ?? defaultNetworkClient;
+  const response = await network.fetch(
+    `${trimBase(input.baseUrl)}/chat/completions`,
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${input.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: input.model,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'input_audio',
+                input_audio: { data: dataUrl, format: audio.format },
+              },
+            ],
+          },
+        ],
+        asr_options: { language: input.language ?? 'auto' },
+        stream: true,
+      }),
+      signal: input.signal ?? AbortSignal.timeout(180_000),
+    },
+    { purpose: 'speech', providerId: input.providerId },
+  );
+
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(`语音接口 HTTP ${response.status}: ${text.slice(0, 300)}`);
+  }
+
+  const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';
+  if (!contentType.includes('text/event-stream') || !response.body) {
+    const raw = await response.text();
+    const payload = parseJson<ChatCompletion>(raw, '语音识别');
+    const text = typeof payload.choices?.[0]?.message?.content === 'string'
+      ? payload.choices[0].message.content.trim()
+      : '';
+    if (!text) {
+      const reason = payload.choices?.[0]?.finish_reason;
+      throw new Error(`语音识别没有返回文本${reason ? `（${reason}）` : ''}`);
+    }
+    input.onDelta?.(text);
+    return {
+      text,
+      model: input.model,
+      seconds: payload.usage?.seconds,
+      responseBytes: raw.length,
+    };
+  }
+
+  const decoder = new TextDecoder();
+  const reader = response.body.getReader();
+  let buffer = '';
+  let responseBytes = 0;
+  let accumulated = '';
+  let finishReason: string | undefined;
+  let seconds: number | undefined;
+
+  const consumeLine = (line: string) => {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data:')) return;
+    const data = trimmed.slice(5).trim();
+    if (!data || data === '[DONE]') return;
+    try {
+      const chunk = JSON.parse(data) as ChatCompletionChunk;
+      if (typeof chunk.usage?.seconds === 'number') seconds = chunk.usage.seconds;
+      const choice = chunk.choices?.[0];
+      if (choice?.finish_reason) finishReason = choice.finish_reason;
+      const delta =
+        typeof choice?.delta?.content === 'string'
+          ? choice.delta.content
+          : typeof choice?.message?.content === 'string'
+            ? choice.message.content
+            : '';
+      if (delta) {
+        accumulated += delta;
+        input.onDelta?.(accumulated.trimStart());
+      }
+    } catch {
+      // Ignore malformed/keepalive SSE frames inside stream.
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      responseBytes += value.byteLength;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? '';
+      for (const line of lines) consumeLine(line);
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) consumeLine(buffer);
+  } finally {
+    reader.releaseLock();
+  }
+
+  const finalText = accumulated.trim();
+  if (!finalText) {
+    throw new Error(`语音识别没有返回文本${finishReason ? `（${finishReason}）` : ''}`);
+  }
+  return {
+    text: finalText,
+    model: input.model,
+    seconds,
     responseBytes,
   };
 }
@@ -264,6 +392,15 @@ interface ChatCompletion {
       content?: string;
       audio?: { data?: string; transcript?: string | null };
     };
+  }[];
+  usage?: { seconds?: number };
+}
+
+interface ChatCompletionChunk {
+  choices?: {
+    finish_reason?: string;
+    delta?: { content?: string };
+    message?: { content?: string };
   }[];
   usage?: { seconds?: number };
 }

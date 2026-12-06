@@ -255,3 +255,37 @@ it('installs external skills via skill-installer extension and makes them immedi
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+describe('douyin-open-cli runtime bridge', () => {
+  it('injects Buddy runtime bridge when reading managed douyin-open-cli skill', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'opc-skills-douyin-ext-'));
+    try {
+      const douyinSkillsRoot = path.join(root, 'douyin', 'skills');
+      const douyinSkillDir = path.join(douyinSkillsRoot, 'douyin-open-cli');
+      mkdirSync(douyinSkillDir, { recursive: true });
+      writeFileSync(
+        path.join(douyinSkillDir, 'SKILL.md'),
+        '---\nname: douyin-open-cli\ndescription: Douyin CLI\n---\n# Run douyin-open-cli video list\n',
+      );
+      const host = new PiSkillHost({
+        userDataDir: path.join(root, 'user-data'),
+        extraManagedDirs: () => [douyinSkillsRoot],
+      });
+      const runtime = createSkillsExtension({
+        skills: () => host.enabled(),
+      });
+      const readTool = runtime.tools![0]!;
+      const { api } = fakeApi();
+      const res = await readTool.execute({ name: 'douyin-open-cli' }, api, {} as never);
+      expect(res.isError).toBeUndefined();
+      const text = (res.output![0] as { type: 'text'; text: string }).text;
+      expect(text).toContain('Buddy 运行时桥接');
+      expect(text).toContain('douyin_auth_login');
+      expect(text).toContain('douyin_query');
+      expect(text).toContain('douyin_write');
+      expect(text).toContain('禁止擅自回退浏览器 CDP');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

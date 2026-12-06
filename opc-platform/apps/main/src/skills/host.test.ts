@@ -217,6 +217,35 @@ describe('PiSkillHost', () => {
     expect(installerSkill?.scope).toBe('bundled');
     expect(installerSkill?.title).toBe('技能安装器');
   });
+
+  it('dynamically loads and unloads managed extraManagedDirs skills (e.g. douyin-open-cli)', () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'opc-skills-extra-'));
+    try {
+      const douyinSkillsRoot = path.join(dir, 'douyin', 'skills');
+      const douyinSkillDir = path.join(douyinSkillsRoot, 'douyin-open-cli');
+      mkdirSync(douyinSkillDir, { recursive: true });
+      writeFileSync(
+        path.join(douyinSkillDir, 'SKILL.md'),
+        '---\nname: douyin-open-cli\ndescription: Manage Douyin videos and account.\n---\n# Douyin CLI\n',
+      );
+      let enabled = false;
+      const instance = new PiSkillHost({
+        userDataDir: path.join(dir, 'user-data'),
+        extraManagedDirs: () => (enabled ? [douyinSkillsRoot] : []),
+      });
+      expect(instance.enabled().some((entry) => entry.name === 'douyin-open-cli')).toBe(false);
+
+      enabled = true;
+      instance.invalidateCache();
+      expect(instance.enabled().some((entry) => entry.name === 'douyin-open-cli')).toBe(true);
+
+      enabled = false;
+      instance.invalidateCache();
+      expect(instance.enabled().some((entry) => entry.name === 'douyin-open-cli')).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('skillSummary / promptTokens', () => {

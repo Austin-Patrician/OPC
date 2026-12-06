@@ -9,7 +9,6 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
-  Smartphone,
   Trash2,
   Wifi,
   X,
@@ -21,6 +20,7 @@ import type {
   RemoteSettingsView,
   RemoteStatusView,
 } from '@opc/shared/ipc';
+import { ChannelBrandIcon } from '@/shared/icons/ChannelBrandIcon';
 import {
   buttonClass,
   KeyTag,
@@ -275,7 +275,7 @@ export function RemoteDevicesPage() {
     <div className="space-y-5">
       <PageHeader
         crumbs={['连接与渠道', '手机远程连接']}
-        icon={<Smartphone size={20} className="text-accent" />}
+        icon={<ChannelBrandIcon channelId="remote" className="size-6 shrink-0" />}
         title="手机远程连接（Android）"
         description="让你的安卓手机通过端到端加密（ECDH + AES-256-GCM）安全连接本机 Buddy，随时随地对话、审批、预览成品及远程接管浏览器。模型 API Key 永不离开本机。"
         actions={

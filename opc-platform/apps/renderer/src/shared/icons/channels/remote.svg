@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-18 -18 276 276">
+  <defs>
+    <linearGradient id="remote-bg" x1="120" y1="0" x2="120" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#22C55E"/>
+      <stop offset="1" stop-color="#168352"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="240" height="240" rx="64" fill="url(#remote-bg)"/>
+  <rect x="74" y="42" width="92" height="156" rx="18" fill="none" stroke="#FFFFFF" stroke-width="14"/>
+  <line x1="106" y1="64" x2="134" y2="64" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round"/>
+  <circle cx="120" cy="176" r="7.5" fill="#FFFFFF"/>
+</svg>

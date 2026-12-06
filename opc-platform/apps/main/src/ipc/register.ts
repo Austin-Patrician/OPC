@@ -77,7 +77,7 @@ import type { MemoryReflector } from "../memory/memoryReflector";
 import type { AuthService } from "../models/authService";
 import type { CompanyService } from "../company/companyService";
 import { readImageArtifact } from "../work/artifacts";
-import { registerArtifactMedia, registerRemoteMedia } from "../chat/mediaProtocol";
+import { registerArtifactMedia, registerLocalMediaFile, registerRemoteMedia } from "../chat/mediaProtocol";
 import type { DocPreviewService } from "../preview/docPreviewService";
 import { appPaths } from "../paths";
 import { clearMcpFailureBackoff, closeAllMcpConnections, isSystemNpxAvailable } from "../mcp/connection";
@@ -118,6 +118,7 @@ import type { WorkService } from "../work/workService";
 import type { BillingSettingsService } from "../work/billingSettings";
 import type { BrowserBroker } from "../browser/broker";
 import type { DesktopBroker } from "../desktop/broker";
+import type { DouyinBroker } from "../douyin/broker";
 import type { AssistantToolsService } from "../assistant/assistantTools";
 import type { UsageRepository } from "../data/usageRepository";
 import type { RouterScheduleRepository } from "../data/routerScheduleRepository";
@@ -202,6 +203,7 @@ interface RegisterOptions {
   skillPacks?: SkillPackService;
   browser?: BrowserBroker;
   desktop?: DesktopBroker;
+  douyin?: DouyinBroker;
   /** Interrupt and context hygiene controls for the live Router session. */
   routerControls?: {
     interrupt(reason?: string): Promise<{ ok: boolean; abortedThreads: number }>;
@@ -261,6 +263,7 @@ export function registerIpc({
   watchdog,
   browser,
   desktop,
+  douyin,
   routerControls,
   observatory,
   docPreview,
@@ -1026,6 +1029,64 @@ export function registerIpc({
     });
   });
 
+  const watchedSpeechOwners = new Set<number>();
+  ipcMain.handle(IPC.speech.startStream, (event, input: unknown) => {
+    const raw =
+      typeof input === "object" && input !== null
+        ? (input as Record<string, unknown>)
+        : {};
+    if (raw.modelId !== undefined && typeof raw.modelId !== "string") {
+      throw new Error("speech:startStream modelId 非法");
+    }
+    const language =
+      raw.language === "auto" || raw.language === "zh" || raw.language === "en"
+        ? raw.language
+        : undefined;
+    const sender = event.sender;
+    const ownerId = sender.id;
+    if (!watchedSpeechOwners.has(ownerId)) {
+      watchedSpeechOwners.add(ownerId);
+      sender.once("destroyed", () => {
+        watchedSpeechOwners.delete(ownerId);
+        speech.cancelStreamsForOwner(ownerId);
+      });
+    }
+    return speech.startStream(
+      ownerId,
+      {
+        language,
+        modelId: raw.modelId as string | undefined,
+      },
+      (streamEvent) => {
+        if (!sender.isDestroyed()) {
+          sender.send(IPC.speech.streamEvent, streamEvent);
+        }
+      },
+    );
+  });
+
+  const handleSpeechPushAudio = (_event: Electron.IpcMainEvent, input: unknown) => {
+    if (typeof input !== "object" || input === null) return;
+    const raw = input as Record<string, unknown>;
+    if (typeof raw.sessionId !== "string" || !raw.sessionId) return;
+    const pcm16 = toBytes(raw.pcm16);
+    if (!pcm16 || pcm16.byteLength === 0) return;
+    speech.pushAudio(raw.sessionId, pcm16);
+  };
+  ipcMain.on(IPC.speech.pushAudio, handleSpeechPushAudio);
+
+  ipcMain.handle(IPC.speech.stopStream, (_event, sessionId: unknown) => {
+    if (typeof sessionId !== "string" || !sessionId) {
+      throw new Error("speech:stopStream 需要 sessionId");
+    }
+    return speech.stopStream(sessionId);
+  });
+
+  ipcMain.handle(IPC.speech.cancelStream, (_event, sessionId: unknown) => {
+    if (typeof sessionId !== "string" || !sessionId) return;
+    speech.cancelStream(sessionId);
+  });
+
   ipcMain.handle(IPC.decisions.classify, (_event, input: unknown) => {
     if (typeof input !== "object" || input === null)
       throw new Error("decisions:classify 参数非法");
@@ -1720,6 +1781,86 @@ export function registerIpc({
     });
   }
 
+  let unsubscribeDouyin: (() => void) | undefined;
+  if (douyin) {
+    const douyinBroadcast = () => broadcast(IPC.douyin.changedEvent, douyin.status());
+    unsubscribeDouyin = douyin.onChanged((status) => broadcast(IPC.douyin.changedEvent, status));
+    ipcMain.handle(IPC.douyin.status, () => douyin.status());
+    ipcMain.handle(IPC.douyin.install, async () => {
+      try {
+        const result = await douyin.install((progress) => {
+          douyinBroadcast();
+          broadcast(IPC.douyin.installProgressEvent, progress);
+        });
+        piSkills.invalidateCache();
+        await work.invalidateAllHarnesses();
+        return result;
+      } finally {
+        broadcast(IPC.douyin.installProgressEvent, null);
+        douyinBroadcast();
+      }
+    });
+    ipcMain.handle(IPC.douyin.uninstall, async (_event, deleteConfig: unknown) => {
+      const result = douyin.uninstall(deleteConfig === true);
+      piSkills.invalidateCache();
+      await work.invalidateAllHarnesses();
+      douyinBroadcast();
+      return result;
+    });
+    ipcMain.handle(IPC.douyin.checkUpdate, async () => {
+      const result = await douyin.checkUpdate();
+      douyinBroadcast();
+      return result;
+    });
+    ipcMain.handle(IPC.douyin.upgrade, async () => {
+      try {
+        const result = await douyin.upgrade((progress) => {
+          douyinBroadcast();
+          broadcast(IPC.douyin.installProgressEvent, progress);
+        });
+        piSkills.invalidateCache();
+        await work.invalidateAllHarnesses();
+        return result;
+      } finally {
+        broadcast(IPC.douyin.installProgressEvent, null);
+        douyinBroadcast();
+      }
+    });
+    ipcMain.handle(IPC.douyin.getSettings, () => douyin.settings());
+    ipcMain.handle(IPC.douyin.setSettings, async (_event, patch: unknown) => {
+      if (!patch || typeof patch !== "object") throw new Error("douyin:setSettings 参数非法");
+      const next = douyin.setSettings(patch as Record<string, unknown>);
+      piSkills.invalidateCache();
+      await work.invalidateAllHarnesses();
+      douyinBroadcast();
+      return next;
+    });
+    ipcMain.handle(IPC.douyin.beginLogin, async (_event, force: unknown) => {
+      const res = await douyin.beginLogin(force === true);
+      const { qrImagePath: _internalQrPath, ...safe } = res;
+      douyinBroadcast();
+      return safe;
+    });
+    ipcMain.handle(IPC.douyin.completeLogin, async () => {
+      const res = await douyin.completeLogin();
+      douyinBroadcast();
+      return res;
+    });
+    ipcMain.handle(IPC.douyin.refreshTakeoverQr, async (_event, taskId: unknown) => {
+      if (typeof taskId !== "string" || !taskId.trim()) {
+        throw new Error("douyin:refreshTakeoverQr 需要 taskId");
+      }
+      const res = await douyin.refreshTakeoverQr(taskId.trim());
+      douyinBroadcast();
+      return res;
+    });
+    ipcMain.handle(IPC.douyin.logout, async () => {
+      const result = await douyin.logout();
+      douyinBroadcast();
+      return result;
+    });
+  }
+
   ipcMain.handle(IPC.threads.answer, async (_event, raw: unknown) => {
     if (typeof raw !== "object" || raw === null)
       throw new Error("threads:answer 参数非法");
@@ -1771,11 +1912,53 @@ export function registerIpc({
     if (!['image', 'video', 'audio'].includes(String(value.kind))) return { ok: false, error: '媒体类型非法' };
     try {
       const kind = value.kind as 'image' | 'video' | 'audio';
-      if (typeof value.url === 'string') return { ok: true, url: await registerRemoteMedia(value.url, kind) };
+      if (typeof value.url === 'string') {
+        const rawUrl = value.url.trim();
+        if (rawUrl.startsWith('opc-file://local?') || /^file:\/\//i.test(rawUrl)) {
+          let localPath: string | null = null;
+          if (rawUrl.startsWith('opc-file://local?')) {
+            localPath = new URL(rawUrl).searchParams.get('path');
+          } else {
+            const parsedFile = new URL(rawUrl);
+            localPath = decodeURIComponent(parsedFile.pathname);
+            if (process.platform === 'win32' && /^\/[A-Za-z]:/.test(localPath)) {
+              localPath = localPath.slice(1);
+            }
+          }
+          if (!localPath) return { ok: false, error: '本地媒体路径无效' };
+          const realTarget = fs.realpathSync(path.resolve(localPath));
+          const realWorkspace = fs.realpathSync(path.resolve(workspaceRoot));
+          if (realTarget !== realWorkspace && !realTarget.startsWith(`${realWorkspace}${path.sep}`)) {
+            return { ok: false, error: '媒体文件不在授权工作区内' };
+          }
+          return { ok: true, url: registerLocalMediaFile(realTarget, kind) };
+        }
+        return { ok: true, url: await registerRemoteMedia(rawUrl, kind) };
+      }
+      if (typeof value.messageId === 'string' && typeof value.attachmentId === 'string') {
+        if (!docPreview) return { ok: false, error: '文档服务未启用' };
+        const conversationId =
+          typeof value.conversationId === 'string' && value.conversationId.trim()
+            ? value.conversationId.trim()
+            : undefined;
+        const resolved = docPreview.resolveSourceFile({
+          kind: 'attachment',
+          messageId: value.messageId,
+          attachmentId: value.attachmentId,
+          ...(conversationId ? { conversationId } : {}),
+        });
+        if (!resolved.ok) return { ok: false, error: resolved.error };
+        return { ok: true, url: registerLocalMediaFile(resolved.filePath, kind) };
+      }
       if (typeof value.taskId !== 'string' || typeof value.relPath !== 'string') return { ok: false, error: '媒体来源非法' };
       const normalizedRelPath = value.relPath.replace(/\\/g, '/').replace(/^\.\//, '');
       const task = work.getTask(value.taskId);
-      if (!task || !task.artifacts.some((artifact) => artifact.relPath.replace(/\\/g, '/') === normalizedRelPath)) {
+      if (
+        !task ||
+        !task.artifacts.some(
+          (artifact) => artifact.relPath.replace(/\\/g, '/').replace(/^\.\//, '') === normalizedRelPath,
+        )
+      ) {
         return { ok: false, error: '任务产物未登记' };
       }
       return { ok: true, url: registerArtifactMedia(value.taskId, task.workspaceRelPath, normalizedRelPath, kind, workspaceRoot) };
@@ -2263,6 +2446,17 @@ export function registerIpc({
 
   return () => {
     for (const channel of [
+      IPC.speech.transcribe,
+      IPC.speech.synthesize,
+      IPC.speech.startStream,
+      IPC.speech.stopStream,
+      IPC.speech.cancelStream,
+    ]) {
+      ipcMain.removeHandler(channel);
+    }
+    ipcMain.removeListener(IPC.speech.pushAudio, handleSpeechPushAudio);
+    speech.disposeAllStreams();
+    for (const channel of [
       IPC.remote.getStatus,
       IPC.remote.updateSettings,
       IPC.remote.createPairingSession,
@@ -2282,6 +2476,7 @@ export function registerIpc({
     unsubscribeUsage();
     unsubscribeSchedules();
     unsubscribeSkills();
+    unsubscribeDouyin?.();
     ipcMain.removeHandler(IPC.skills.list);
     ipcMain.removeHandler(IPC.skills.setEnabled);
     unsubscribeWorkProgress();
@@ -2334,6 +2529,7 @@ export function registerIpc({
       ipcMain.removeHandler(channel);
     }
     for (const channel of Object.values(IPC.browser)) ipcMain.removeHandler(channel);
+    for (const channel of Object.values(IPC.douyin)) ipcMain.removeHandler(channel);
     for (const channel of Object.values(IPC.buddy)) ipcMain.removeHandler(channel);
     for (const channel of [
       IPC.shortcuts.get,

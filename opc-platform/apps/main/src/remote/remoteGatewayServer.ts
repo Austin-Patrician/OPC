@@ -66,6 +66,8 @@ export interface RemoteGatewayDeps {
   onBrowserTakeoverChanged?: (state: RemoteBrowserTakeoverState) => void;
   /** Optional test hook: auto-approve pairing requests without desktop UI prompt. */
   autoApprovePairingForTest?: boolean;
+  /** Optional cleanup hook fired when a device's last encrypted connection closes. */
+  onDeviceDisconnected?: (deviceId: string) => void;
 }
 
 interface ActivePairingSession {
@@ -136,6 +138,7 @@ async function readRequestBody(req: IncomingMessage, maxBytes: number): Promise<
 }
 
 async function pipeWebResponseToNode(webRes: Response, res: ServerResponse): Promise<void> {
+  if (res.destroyed) return;
   res.statusCode = webRes.status;
   webRes.headers.forEach((value, key) => {
     res.setHeader(key, value);
@@ -146,9 +149,34 @@ async function pipeWebResponseToNode(webRes: Response, res: ServerResponse): Pro
   }
   const nodeStream = Readable.fromWeb(webRes.body as never);
   await new Promise<void>((resolve, reject) => {
-    nodeStream.on('error', reject);
-    res.on('error', reject);
+    const cleanup = () => {
+      nodeStream.off('error', onError);
+      res.off('error', onResError);
+      res.off('finish', resolve);
+      res.off('close', onClose);
+    };
+    const onError = (err: Error & { name?: string }) => {
+      cleanup();
+      if (err?.name === 'AbortError' || res.destroyed) {
+        resolve();
+        return;
+      }
+      reject(err);
+    };
+    const onResError = (err: Error) => {
+      cleanup();
+      nodeStream.destroy();
+      reject(err);
+    };
+    const onClose = () => {
+      cleanup();
+      nodeStream.destroy();
+      resolve();
+    };
+    nodeStream.on('error', onError);
+    res.on('error', onResError);
     res.on('finish', resolve);
+    res.once('close', onClose);
     nodeStream.pipe(res);
   });
 }
@@ -206,6 +234,7 @@ export class RemoteGatewayServer {
   private readonly httpTokens = new Map<string, { deviceId: string; expiresAt: number }>();
   private unsubscribeEvents: (() => void) | null = null;
   private eventSeq = 0;
+  private stopped = false;
 
   constructor(private readonly deps: RemoteGatewayDeps) {
     this.unsubscribeEvents = this.deps.eventHub.subscribe((topic, payload) => {
@@ -283,6 +312,7 @@ export class RemoteGatewayServer {
 
   async start(overridePort?: number): Promise<number> {
     if (this.httpServer) return this.listenPort!;
+    this.stopped = false;
     this.hostIdentity ??= await this.deps.repository.getOrCreateHostIdentity();
     const settings = this.deps.repository.getSettings();
     const bindHost = settings.allowLan ? '0.0.0.0' : '127.0.0.1';
@@ -291,7 +321,7 @@ export class RemoteGatewayServer {
     const server = http.createServer((req, res) => {
       void this.handleHttpRequest(req, res);
     });
-    const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
+    const wss = new WebSocketServer({ noServer: true, maxPayload: 24 * 1024 * 1024 });
     server.on('upgrade', (req, socket, head) => {
       try {
         const url = new URL(req.url || '/', 'http://localhost');
@@ -329,6 +359,7 @@ export class RemoteGatewayServer {
   }
 
   async stop(): Promise<void> {
+    this.stopped = true;
     await this.deps.remoteBrowserStream?.stopStream().catch(() => undefined);
     this.relayClient?.stop();
     this.relayClient = null;
@@ -466,14 +497,59 @@ export class RemoteGatewayServer {
     return updated;
   }
 
+  /** Issues a persistent 12-hour HTTP upload bearer token bound to a paired device. */
+  issueHttpTokenForDevice(deviceId: string): { httpToken: string; expiresAt: number } {
+    this.pruneExpiredHttpTokens();
+    const device = this.deps.repository.getDevice(deviceId);
+    if (!device || device.revokedAt !== null) {
+      throw new Error('设备未配对或已被移除');
+    }
+    const httpToken = randomBytesBase64Url(32);
+    const expiresAt = Date.now() + HTTP_TOKEN_TTL_MS;
+    this.httpTokens.set(httpToken, { deviceId, expiresAt });
+    return { httpToken, expiresAt };
+  }
+
+  /** Persists uploaded attachment bytes in Desktop's upload staging dir and authorizes preview access. */
+  saveUploadedAttachment(bytes: Buffer, rawName: string, mimeType?: string): ChatAttachmentRef {
+    if (bytes.length === 0) {
+      throw new Error('上传文件为空');
+    }
+    if (bytes.length > MAX_CHAT_ATTACHMENT_BYTES) {
+      throw new Error(`文件超过上限（${Math.round(MAX_CHAT_ATTACHMENT_BYTES / (1024 * 1024))} MB）`);
+    }
+    fs.mkdirSync(this.deps.uploadDir, { recursive: true });
+    const id = crypto.randomUUID();
+    const safeName = path.basename(rawName || 'upload.bin').replaceAll(/[^\w.\-\u4e00-\u9fa5 ]/g, '_') || 'attachment.bin';
+    const targetPath = path.join(this.deps.uploadDir, `${id}-${safeName}`);
+    fs.writeFileSync(targetPath, bytes);
+
+    const normalizedMime = mimeType?.split(';')[0]?.trim();
+    const ref: ChatAttachmentRef = {
+      id,
+      name: safeName,
+      path: targetPath,
+      size: bytes.length,
+      ...(normalizedMime ? { mimeType: normalizedMime } : {}),
+      source: 'file',
+      availability: 'available',
+    };
+    this.deps.docPreview?.authorizeStagedAttachments([ref]);
+    return ref;
+  }
+
   async revokeDevice(deviceId: string): Promise<boolean> {
     const revoked = this.deps.repository.revokeDevice(deviceId);
     await this.deps.remoteBrowserStream?.stopStream(deviceId).catch(() => undefined);
+    for (const [token, info] of [...this.httpTokens.entries()]) {
+      if (info.deviceId === deviceId) {
+        this.httpTokens.delete(token);
+      }
+    }
     for (const [connId, conn] of [...this.connections.entries()]) {
       if (conn.deviceId === deviceId) {
         conn.socket.close(4003, 'revoked');
         this.connections.delete(connId);
-        this.httpTokens.delete(conn.httpToken);
       }
     }
     this.syncPowerSaveState();
@@ -600,10 +676,12 @@ export class RemoteGatewayServer {
 
       this.sendJson(res, 404, { ok: false, error: 'Not Found' });
     } catch (error) {
-      this.sendJson(res, 500, {
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      if (!res.headersSent && !res.destroyed) {
+        this.sendJson(res, 500, {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
   }
 
@@ -724,6 +802,7 @@ export class RemoteGatewayServer {
   }
 
   private async handleAttachmentUpload(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    this.pruneExpiredHttpTokens();
     const authHeader = req.headers.authorization ?? '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     const tokenInfo = token ? this.httpTokens.get(token) : undefined;
@@ -737,32 +816,18 @@ export class RemoteGatewayServer {
       return;
     }
 
-    const rawName = decodeURIComponent(String(req.headers['x-file-name'] ?? 'upload.bin'));
+    const headerName = String(req.headers['x-file-name'] ?? 'upload.bin');
+    let rawName: string;
+    try {
+      rawName = decodeURIComponent(headerName);
+    } catch {
+      rawName = headerName;
+    }
     const mimeType = String(req.headers['x-file-mime'] ?? req.headers['content-type'] ?? 'application/octet-stream')
       .split(';')[0]
       ?.trim();
     const bytes = await readRequestBody(req, MAX_CHAT_ATTACHMENT_BYTES);
-    if (bytes.length === 0) {
-      this.sendJson(res, 400, { ok: false, error: '上传文件为空' });
-      return;
-    }
-
-    fs.mkdirSync(this.deps.uploadDir, { recursive: true });
-    const id = crypto.randomUUID();
-    const safeName = path.basename(rawName).replaceAll(/[^\w.\-\u4e00-\u9fa5 ]/g, '_') || 'attachment.bin';
-    const targetPath = path.join(this.deps.uploadDir, `${id}-${safeName}`);
-    fs.writeFileSync(targetPath, bytes);
-
-    const ref: ChatAttachmentRef = {
-      id,
-      name: safeName,
-      path: targetPath,
-      size: bytes.length,
-      ...(mimeType ? { mimeType } : {}),
-      source: 'file',
-      availability: 'available',
-    };
-    this.deps.docPreview?.authorizeStagedAttachments([ref]);
+    const ref = this.saveUploadedAttachment(bytes, rawName, mimeType);
     this.sendJson(res, 200, { ok: true, attachment: ref });
   }
 
@@ -875,9 +940,7 @@ export class RemoteGatewayServer {
             );
 
             clearTimeout(authTimer);
-            const httpToken = randomBytesBase64Url(32);
-            const httpTokenExpiresAt = Date.now() + HTTP_TOKEN_TTL_MS;
-            this.httpTokens.set(httpToken, { deviceId: device.id, expiresAt: httpTokenExpiresAt });
+            const { httpToken, expiresAt: httpTokenExpiresAt } = this.issueHttpTokenForDevice(device.id);
 
             authed = {
               connId: socket.id,
@@ -936,13 +999,17 @@ export class RemoteGatewayServer {
       if (authed) {
         const current = authed;
         this.connections.delete(current.connId);
-        this.httpTokens.delete(current.httpToken);
+        // Keep current.httpToken until HTTP_TOKEN_TTL_MS or revokeDevice() so Android background
+        // transitions (e.g., opening System Photo Picker) never invalidate active upload tokens.
         const stillOnline = [...this.connections.values()].some((c) => c.deviceId === current.deviceId);
         if (!stillOnline) {
           void this.deps.remoteBrowserStream?.stopStream(current.deviceId);
+          this.deps.onDeviceDisconnected?.(current.deviceId);
         }
-        this.syncPowerSaveState();
-        this.emitStatusChanged();
+        if (!this.stopped) {
+          this.syncPowerSaveState();
+          this.emitStatusChanged();
+        }
       }
     });
   }
@@ -1033,6 +1100,15 @@ export class RemoteGatewayServer {
 
   private emitStatusChanged(): void {
     this.deps.onStatusChanged?.(this.getStatus());
+  }
+
+  private pruneExpiredHttpTokens(): void {
+    const now = Date.now();
+    for (const [token, info] of this.httpTokens) {
+      if (info.expiresAt <= now) {
+        this.httpTokens.delete(token);
+      }
+    }
   }
 
   private prunePairingSessions(): void {

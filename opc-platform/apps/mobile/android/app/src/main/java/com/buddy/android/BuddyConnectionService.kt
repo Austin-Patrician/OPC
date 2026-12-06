@@ -7,6 +7,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Color
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -41,6 +42,7 @@ class BuddyConnectionService : Service() {
 
         val notification = NotificationCompat.Builder(this, CHANNEL_KEEPALIVE)
             .setSmallIcon(R.drawable.ic_stat_buddy)
+            .setColor(Color.parseColor("#168352"))
             .setContentTitle("Buddy 已连接")
             .setContentText("正在保持与「$hostName」的端到端加密连接")
             .setOngoing(true)

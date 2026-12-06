@@ -595,9 +595,9 @@ export const PROVIDER_EXTRA_META: Record<
     description: '蚂蚁百灵 Ling 系列模型。',
   },
   bailian: {
-    name: '阿里云百炼（Qwen Image）',
+    name: '阿里云百炼（DashScope）',
     group: 'china',
-    description: '阿里云百炼 / DashScope 平台，提供通义千问 Qwen-Image 系列图像生成模型。',
+    description: '阿里云百炼 / DashScope 平台，提供通义千问 Qwen-Image 生图与 Qwen3-ASR / Fun-ASR 实时语音识别模型。',
   },
   'minimax-cn': {
     name: 'MiniMax（中国站）',
@@ -628,6 +628,11 @@ export const PROVIDER_EXTRA_META: Record<
     name: '火山引擎方舟（Volcengine Ark）',
     group: 'china',
     description: '火山引擎方舟大模型平台，提供豆包 Seedream 生图与 Seedance 视频模型。',
+  },
+  'volcengine-speech': {
+    name: '豆包语音（火山引擎）',
+    group: 'china',
+    description: '火山引擎 OpenSpeech 语音平台，提供豆包 Seed-ASR 2.0 等实时流式语音识别服务。',
   },
   xiaomi: {
     name: 'Xiaomi MiMo',

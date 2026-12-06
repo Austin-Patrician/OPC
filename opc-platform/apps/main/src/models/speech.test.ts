@@ -11,9 +11,8 @@ let baseUrl = '';
 let lastBody: unknown = null;
 let lastContentType = '';
 let lastPath = '';
-type Mode = 'asr' | 'tts' | 'voicedesign' | 'empty' | 'http500';
-
 let mode: Mode = 'asr';
+type Mode = 'asr' | 'asr-sse' | 'tts' | 'voicedesign' | 'empty' | 'http500';
 
 beforeAll(async () => {
   server = http.createServer((request, response) => {
@@ -47,6 +46,13 @@ beforeAll(async () => {
       }
 
       if (request.url === '/v1/chat/completions') {
+        if (mode === 'asr-sse') {
+          response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+          response.write('data: {"choices":[{"delta":{"content":"你好"}}]}\n\n');
+          response.write('data: {"choices":[{"delta":{"content":"，世界"},"finish_reason":"stop"}],"usage":{"seconds":3}}\n\n');
+          response.end('data: [DONE]\n\n');
+          return;
+        }
         if (mode === 'asr') {
           response.writeHead(200, { 'content-type': 'application/json' }).end(
             JSON.stringify({
@@ -252,5 +258,36 @@ describe('speech · openai-audio', () => {
         mimeType: 'audio/wav',
       }),
     ).rejects.toThrow('HTTP 500');
+  });
+
+  it('streams incremental SSE deltas for xiaomi-audio when onDelta is supplied', async () => {
+    mode = 'asr-sse';
+    const partials: string[] = [];
+    const result = await transcribeAudio({
+      baseUrl,
+      apiKey: 'k',
+      model: 'mimo-v2.5-asr',
+      protocol: 'xiaomi-audio',
+      audio: AUDIO,
+      mimeType: 'audio/wav',
+      onDelta: (partial) => partials.push(partial),
+    });
+
+    expect(partials).toEqual(['你好', '你好，世界']);
+    expect(result.text).toBe('你好，世界');
+    expect(result.seconds).toBe(3);
+  });
+
+  it('rejects WebSocket-only streaming protocols on batch file transcribeAudio', async () => {
+    await expect(
+      transcribeAudio({
+        baseUrl,
+        apiKey: 'k',
+        model: 'seed-asr-2.0-streaming',
+        protocol: 'volcengine-sauc-asr',
+        audio: AUDIO,
+        mimeType: 'audio/wav',
+      }),
+    ).rejects.toThrow('仅支持实时流式语音输入');
   });
 });

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   CalendarClock,
+  LayoutGrid,
   MessageCircle,
   Settings,
 } from 'lucide-react';
@@ -32,6 +33,7 @@ export function NavRail() {
   const currentAssistantName = assistantName(profile, t('company.assistantFallback'));
   const chatActive = location.pathname.startsWith('/chat') || location.pathname === '/';
   const schedulesActive = location.pathname.startsWith('/schedules');
+  const libraryActive = location.pathname.startsWith('/library');
   const settingsActive = location.pathname.startsWith('/settings');
   const updateSnapshot = useAppUpdates((state) => state.snapshot);
   const showUpdateDot = hasPendingUpdateBadge(updateSnapshot);
@@ -127,6 +129,16 @@ export function NavRail() {
             className={cn('buddy-rail-button relative', schedulesActive && 'buddy-rail-button-active')}
           >
             <CalendarClock size={18} strokeWidth={1.75} />
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/library')}
+            aria-label={t('nav.library')}
+            aria-current={libraryActive ? 'page' : undefined}
+            title={t('nav.library')}
+            className={cn('buddy-rail-button relative', libraryActive && 'buddy-rail-button-active')}
+          >
+            <LayoutGrid size={18} strokeWidth={1.75} />
           </button>
         </div>
       </div>

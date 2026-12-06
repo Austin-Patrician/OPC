@@ -5,12 +5,14 @@ import { SkillsSection } from '@/features/capabilities/ui/SkillsSection';
 import { useCapabilities } from '@/features/capabilities/model/useCapabilities';
 import { cn } from '@/shared/lib/cn';
 import { buttonClass, PageHeader } from '../kit';
+import { DouyinManageDialog } from './DouyinManageDialog';
 
 /** 技能与工具 · 技能：OPC 专属精选内置技能统一视图。 */
 export function CapabilitiesSkillsPage() {
   const { t } = useTranslation();
   const capabilities = useCapabilities();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [douyinManageOpen, setDouyinManageOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
   const packs = capabilities.skillPacks?.packs ?? [];
@@ -148,8 +150,31 @@ export function CapabilitiesSkillsPage() {
         skills={capabilities.skills}
         busySkill={capabilities.busySkill}
         skillError={capabilities.skillError}
+        douyin={capabilities.douyinStatus}
+        douyinProgress={capabilities.douyinProgress}
+        busyDouyin={capabilities.douyinBusy}
+        douyinError={capabilities.douyinError}
         onTogglePack={(pack, next) => void capabilities.toggleSkillPack(pack, next)}
         onToggleSkill={(entry, next) => void capabilities.toggleSkill(entry, next)}
+        onToggleDouyin={(next) => void capabilities.toggleDouyin(next)}
+        onManageDouyin={() => setDouyinManageOpen(true)}
+      />
+
+      <DouyinManageDialog
+        open={douyinManageOpen}
+        onClose={() => setDouyinManageOpen(false)}
+        status={capabilities.douyinStatus}
+        settings={capabilities.douyinSettings}
+        progress={capabilities.douyinProgress}
+        busy={capabilities.douyinBusy}
+        error={capabilities.douyinError}
+        onInstall={capabilities.installDouyin}
+        onCheckUpdate={capabilities.checkDouyinUpdate}
+        onUpgrade={capabilities.upgradeDouyin}
+        onUninstall={capabilities.uninstallDouyin}
+        onLogout={capabilities.logoutDouyin}
+        onUpdateSettings={capabilities.updateDouyinSettings}
+        onRefresh={capabilities.refreshSnapshots}
       />
     </>
   );

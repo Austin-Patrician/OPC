@@ -99,6 +99,7 @@ const ALIASES: Record<string, string> = {
   'xiaomi-token-plan-sgp': 'xiaomi',
   'minimax-cn': 'minimax',
   'volcengine-ark': 'volcengine',
+  'volcengine-speech': 'volcengine',
   dashscope: 'bailian',
   'openai-video': 'openai',
   'moonshotai-cn': 'moonshotai',

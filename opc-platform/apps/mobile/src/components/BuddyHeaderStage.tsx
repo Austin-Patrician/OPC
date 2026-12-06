@@ -1,20 +1,12 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import {
-  Activity,
-  Globe,
-  Loader2,
-  MoreHorizontal,
-  RefreshCw,
-  RotateCcw,
-  SlidersHorizontal,
-  Square,
-  X,
-} from 'lucide-react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Activity, Loader2, RefreshCw, Square, X } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { TaskTrace, WorkTask } from '@opc/shared/domain';
 import type { AssistantActivityPhase } from '@opc/shared/ipc';
 import { useBuddyListening, useRemote } from '../app/RemoteContext';
 import { hapticTap } from '../native/androidBridge';
+import { useMobileI18n } from '../shared/mobileI18n';
+import type { MobileAvatarBackdrop, MobileAvatarSize } from '../styles/mobileAppearance';
 import { useAnchoredPopover } from '../shared/useAnchoredPopover';
 import { MobileBuddyMark } from './MobileBuddyMark';
 
@@ -26,7 +18,7 @@ const BUSY_PHASES = new Set<AssistantActivityPhase>([
   'typing',
 ]);
 
-const PHASE_COPY: Partial<Record<AssistantActivityPhase, string>> = {
+const PHASE_COPY_ZH: Partial<Record<AssistantActivityPhase, string>> = {
   thinking: '正在思考…',
   delegating: '安排后台任务…',
   working: '后台执行中…',
@@ -37,25 +29,78 @@ const PHASE_COPY: Partial<Record<AssistantActivityPhase, string>> = {
   error: '运行遇到一点问题',
 };
 
-const POKE_LINES = [
+const PHASE_COPY_EN: Partial<Record<AssistantActivityPhase, string>> = {
+  thinking: 'Thinking…',
+  delegating: 'Delegating task…',
+  working: 'Working in background…',
+  organizing: 'Organizing results…',
+  typing: 'Writing reply…',
+  waiting_user: 'Waiting for confirmation',
+  completed: 'Finished a recent run',
+  error: 'Encountered an issue',
+};
+
+const POKE_LINES_ZH = [
   '我一直在看着进度呢 ✨',
   '交给我吧，电脑端随时响应',
   '需要查资料或跑脚本直接说',
-  '点开状态可以查看后台步骤哦',
+  '点开名字可以查看后台步骤哦',
 ];
 
-const ROUTE_TITLES: Record<string, string> = {
+const POKE_LINES_EN = [
+  'Keeping an eye on progress ✨',
+  'On it—your desktop is standing by',
+  'Ask me to research or run scripts anytime',
+  'Tap my name to inspect background steps',
+];
+
+const ROUTE_TITLES_ZH: Record<string, string> = {
+  '/ideas': '灵感',
   '/schedules': '计划',
-  '/settings': '设置',
-  '/host': '主机',
+  '/library': '产出库',
+  '/host': '电脑主机',
+};
+
+const ROUTE_TITLES_EN: Record<string, string> = {
+  '/ideas': 'Ideas',
+  '/schedules': 'Schedules',
+  '/library': 'Library',
+  '/host': 'Host',
+};
+
+const AVATAR_SHELL_SIZE: Record<MobileAvatarSize, { frame: string; mark: 'md' | 'lg' }> = {
+  sm: { frame: 'size-[60px]', mark: 'md' },
+  md: { frame: 'size-[70px]', mark: 'md' },
+  lg: { frame: 'size-[82px]', mark: 'lg' },
+  xl: { frame: 'size-[92px]', mark: 'lg' },
+};
+
+const AVATAR_BACKDROP_CLASS: Record<MobileAvatarBackdrop, string> = {
+  system: 'border border-[var(--m-border)] bg-[var(--m-surface)] shadow-[var(--m-shadow-card)]',
+  warm: 'border border-black/5 bg-[#FBF9F5] shadow-[var(--m-shadow-card)] dark:border-white/10 dark:bg-[#23211E]',
+  tinted: 'border border-[var(--m-border)] bg-[var(--m-avatar-tint)] shadow-[var(--m-shadow-card)]',
+  clear: 'border-0 bg-transparent shadow-none',
 };
 
 interface BuddyHeaderStageProps {
   onOpenDrawer: () => void;
+  onRequestNewChat?: () => void;
   drawerOpen: boolean;
+  floating?: boolean;
+  surface?: 'default' | 'schedules' | 'settings';
+  mode?: 'auto' | 'buddy' | 'compact';
+  rightSlot?: ReactNode;
 }
 
-export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageProps) {
+export function BuddyHeaderStage({
+  onOpenDrawer,
+  onRequestNewChat,
+  drawerOpen,
+  floating = false,
+  surface = 'default',
+  mode = 'auto',
+  rightSlot,
+}: BuddyHeaderStageProps) {
   const location = useLocation();
   const navigate = useNavigate();
   const {
@@ -69,6 +114,7 @@ export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageP
     refreshTasks,
   } = useRemote();
   const buddyListening = useBuddyListening();
+  const { isEn, t } = useMobileI18n();
 
   const [pokeBubble, setPokeBubble] = useState<string | null>(null);
   const [traceTask, setTraceTask] = useState<WorkTask | null>(null);
@@ -78,12 +124,8 @@ export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageP
   const pokeTimerRef = useRef<number | null>(null);
   const pokeSeqRef = useRef(0);
   const taskPopover = useAnchoredPopover('below', 'center');
-  const morePopover = useAnchoredPopover('below', 'end');
   const traceDialogRef = useRef<HTMLDialogElement | null>(null);
-  const confirmResetDialogRef = useRef<HTMLDialogElement | null>(null);
-
   const traceTitleId = useId();
-  const confirmTitleId = useId();
 
   useEffect(() => {
     return () => {
@@ -100,36 +142,41 @@ export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageP
   );
   const pendingApprovals = (conversation?.messages ?? []).reduce((count, msg) => {
     const matches = (msg.content ?? []).filter(
-      (b) => (b.type === 'approval' || (b.type === 'workflow' && b.kind === 'question')) && b.state === 'pending',
+      (b) =>
+        (b.type === 'approval' || (b.type === 'workflow' && b.kind === 'question')) &&
+        b.state === 'pending',
     ).length;
     return count + matches;
   }, 0);
 
   const isBusy = BUSY_PHASES.has(phase) || activeTasks.length > 0;
-  const canBrowserTakeover = connection.tier === 'browser_takeover';
-
   const isChatRoute = location.pathname.startsWith('/chat') || location.pathname === '/';
-  const routeTitle = location.pathname.startsWith('/settings')
-    ? '设置'
-    : ROUTE_TITLES[location.pathname];
+  const routeTitle = (isEn ? ROUTE_TITLES_EN : ROUTE_TITLES_ZH)[location.pathname] ?? '';
+
+  const phaseCopy = isEn ? PHASE_COPY_EN : PHASE_COPY_ZH;
+  const pokeLines = isEn ? POKE_LINES_EN : POKE_LINES_ZH;
 
   const statusText = (() => {
-    if (connection.phase === 'reconnecting') return '重连电脑中…';
-    if (connection.phase !== 'connected') return '未连接电脑';
-    if (buddyListening && !isBusy) return '正在倾听…';
+    if (connection.phase === 'reconnecting') return t('重连电脑中…', 'Reconnecting desktop…');
+    if (connection.phase !== 'connected') return t('未连接电脑', 'Desktop offline');
+    if (buddyListening && !isBusy) return t('正在倾听…', 'Listening…');
     if (progress?.summary && isBusy) return progress.summary;
-    if (PHASE_COPY[phase] && phase !== 'idle') return PHASE_COPY[phase]!;
-    if (activeTasks.length > 0) return `${activeTasks.length} 个后台任务推进中`;
-    if (connection.activeEndpoint?.endpoint.kind === 'lan') {
-      return connection.rttMs ? `局域网 · ${connection.rttMs}ms` : '局域网直连';
+    if (phaseCopy[phase] && phase !== 'idle') return phaseCopy[phase]!;
+    if (activeTasks.length > 0) {
+      return t(`${activeTasks.length} 个后台任务推进中`, `${activeTasks.length} background task(s) running`);
     }
-    if (connection.activeEndpoint?.endpoint.kind === 'relay') return 'E2EE 加密中继';
-    return '已加密就绪';
+    if (connection.activeEndpoint?.endpoint.kind === 'lan') {
+      return connection.rttMs
+        ? t(`局域网 · ${connection.rttMs}ms`, `LAN · ${connection.rttMs}ms`)
+        : t('局域网直连', 'LAN Direct');
+    }
+    if (connection.activeEndpoint?.endpoint.kind === 'relay') return t('E2EE 加密中继', 'E2EE Relay');
+    return t('已加密就绪', 'Encrypted · Ready');
   })();
 
   const handlePoke = () => {
     if (!prefs.buddyBubbles) return;
-    const msg = POKE_LINES[pokeSeqRef.current % POKE_LINES.length]!;
+    const msg = pokeLines[pokeSeqRef.current % pokeLines.length]!;
     pokeSeqRef.current += 1;
     setPokeBubble(msg);
     if (pokeTimerRef.current !== null) window.clearTimeout(pokeTimerRef.current);
@@ -157,43 +204,95 @@ export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageP
 
   const abortWorkerThread = async (threadId: string) => {
     void hapticTap('medium');
-    await bridge.call('work.abortThread', { threadId, reason: '手机端中止后台任务' }).catch(() => undefined);
+    await bridge
+      .call('work.abortThread', { threadId, reason: t('手机端中止后台任务', 'Stopped from mobile') })
+      .catch(() => undefined);
     await refreshTasks();
-  };
-
-  const confirmResetChat = async () => {
-    confirmResetDialogRef.current?.close();
-    void hapticTap('medium');
-    await bridge.call('chat.resetContext', { clearHistory: true }).catch(() => undefined);
-    navigate('/chat');
   };
 
   const attentionDot =
     pendingApprovals > 0 || activeTasks.length > 0 || connection.phase !== 'connected';
+  const avatarSpec = AVATAR_SHELL_SIZE[prefs.avatarSize] ?? AVATAR_SHELL_SIZE.lg;
+  const avatarBackdropCls = AVATAR_BACKDROP_CLASS[prefs.avatarBackdrop] ?? AVATAR_BACKDROP_CLASS.system;
 
-  return (
-    <>
-      <header className="mobile-safe-top relative z-20 shrink-0 border-b border-[var(--m-border)] bg-[var(--m-chrome)] px-3 pb-2.5">
-        <div className="mx-auto grid max-w-2xl grid-cols-[84px_1fr_84px] items-center gap-1">
-          {/* Left: Navigation Drawer Trigger */}
+  // Compact single-row top bar for non-chat tool tabs (`/tasks`, `/schedules`)
+  const showCompactHeader = mode === 'compact' || (mode === 'auto' && !isChatRoute && !floating);
+  if (showCompactHeader) {
+    const bgClass =
+      surface === 'schedules'
+        ? 'bg-[var(--m-sched-paper)]'
+        : surface === 'settings'
+          ? 'bg-[var(--m-settings-bg)]'
+          : 'bg-[var(--m-bg)]';
+    return (
+      <header className={`mobile-safe-top relative z-20 shrink-0 px-3.5 pb-1.5 ${bgClass}`}>
+        <div className="mx-auto grid h-12 max-w-2xl grid-cols-[56px_1fr_56px] items-center">
           <div className="flex items-center justify-start">
             <button
               type="button"
-              aria-label="打开路由与功能菜单"
+              aria-label={t('打开路由与功能菜单', 'Open navigation menu')}
               aria-expanded={drawerOpen}
               onClick={() => {
                 void hapticTap('light');
                 onOpenDrawer();
               }}
-              className="mobile-touch-target relative inline-flex items-center justify-center rounded-xl text-[var(--m-ink-secondary)] transition hover:bg-[var(--m-surface-hover)] hover:text-[var(--m-ink)] active:scale-95"
+              className="m-float-btn relative inline-flex size-[44px] items-center justify-center rounded-full text-[var(--m-ink)] transition active:scale-95"
             >
-              <span className="flex flex-col items-start gap-[5px]" aria-hidden="true">
-                <span className="block h-[1.75px] w-[18px] rounded-full bg-current" />
-                <span className="block h-[1.75px] w-[13px] rounded-full bg-current" />
+              <span className="flex flex-col items-center gap-[5px]" aria-hidden="true">
+                <span className="block h-[1.75px] w-[16px] rounded-full bg-current" />
+                <span className="block h-[1.75px] w-[16px] rounded-full bg-current" />
               </span>
               {attentionDot ? (
                 <span
-                  className={`absolute top-2.5 right-2.5 size-2 rounded-full ring-2 ring-[var(--m-chrome)] ${
+                  className={`absolute top-1.5 right-1.5 size-2 rounded-full ring-2 ring-[var(--m-surface)] ${
+                    connection.phase !== 'connected'
+                      ? 'bg-[var(--m-warning)]'
+                      : pendingApprovals > 0
+                        ? 'bg-[var(--m-danger)]'
+                        : 'bg-[var(--m-accent)]'
+                  }`}
+                />
+              ) : null}
+            </button>
+          </div>
+          <h1 className="truncate text-center text-[17px] font-semibold tracking-tight text-[var(--m-ink)]">
+            {routeTitle}
+          </h1>
+          <div className="flex items-center justify-end">{rightSlot ?? null}</div>
+        </div>
+      </header>
+    );
+  }
+
+  return (
+    <>
+      <header
+        className={
+          floating
+            ? 'mobile-safe-top pointer-events-none absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-[var(--m-bg)] via-[var(--m-bg)]/88 to-transparent px-3.5 pb-4'
+            : 'mobile-safe-top relative z-20 shrink-0 bg-[var(--m-bg)] px-3.5 pb-2'
+        }
+      >
+        <div className="mx-auto grid max-w-2xl grid-cols-[88px_1fr_88px] items-start gap-1">
+          {/* Left: Circular '=' Menu Trigger (Attachment 1) */}
+          <div className="pointer-events-auto flex items-center justify-start pt-0.5">
+            <button
+              type="button"
+              aria-label={t('打开路由与功能菜单', 'Open navigation menu')}
+              aria-expanded={drawerOpen}
+              onClick={() => {
+                void hapticTap('light');
+                onOpenDrawer();
+              }}
+              className="m-float-btn relative inline-flex size-[44px] items-center justify-center rounded-full text-[var(--m-ink)] transition active:scale-95"
+            >
+              <span className="flex flex-col items-center gap-[5px]" aria-hidden="true">
+                <span className="block h-[1.75px] w-[16px] rounded-full bg-current" />
+                <span className="block h-[1.75px] w-[16px] rounded-full bg-current" />
+              </span>
+              {attentionDot ? (
+                <span
+                  className={`absolute top-1.5 right-1.5 size-2 rounded-full ring-2 ring-[var(--m-surface)] ${
                     connection.phase !== 'connected'
                       ? 'bg-[var(--m-warning)]'
                       : pendingApprovals > 0
@@ -205,13 +304,16 @@ export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageP
             </button>
           </div>
 
-          {/* Center: Centered Circular Buddy Medallion + Name Pill Below (matching reference) */}
-          <div className="relative flex flex-col items-center justify-center">
+          {/* Center: Centered Circular Buddy Medallion + Pure-White Name Pill Below (Attachment 1) */}
+          <div className="pointer-events-auto relative flex flex-col items-center justify-center">
             {prefs.buddyVisible ? (
               <div className="flex flex-col items-center">
-                <div className="relative flex size-12 items-center justify-center overflow-hidden rounded-full border border-[var(--m-border)] bg-[var(--m-surface)] shadow-[var(--m-shadow-card)]">
+                <div
+                  className={`relative z-20 flex items-center justify-center overflow-hidden rounded-full transition-[width,height] duration-200 ${avatarSpec.frame} ${avatarBackdropCls}`}
+                >
                   <MobileBuddyMark
-                    size="md"
+                    size={avatarSpec.mark}
+                    fill
                     phase={phase}
                     listening={buddyListening}
                     animated={prefs.buddyAnimated}
@@ -228,21 +330,13 @@ export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageP
                     taskPopover.triggerProps.onClick?.();
                     void refreshTasks();
                   }}
-                  aria-label="查看连接与后台任务进展"
-                  className="group relative z-10 -mt-2.5 inline-flex max-w-[168px] items-center gap-1.5 rounded-2xl border border-[var(--m-border)] bg-[var(--m-surface-muted)]/95 px-3 py-0.5 text-[12px] font-semibold tracking-[-0.01em] text-[var(--m-ink)] shadow-2xs backdrop-blur-md transition active:scale-95"
+                  aria-label={t('查看连接与后台任务进展', 'View connection and background tasks')}
+                  className="m-float-pill relative z-10 -mt-3.5 inline-flex max-w-[172px] items-center gap-1.5 rounded-full px-4 pt-3 pb-1 text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--m-ink)] transition active:scale-95"
                 >
-                  <span
-                    className={`size-1.5 shrink-0 rounded-full ${
-                      connection.phase !== 'connected'
-                        ? 'bg-[var(--m-warning)]'
-                        : isBusy
-                          ? 'bg-[var(--m-accent)]'
-                          : 'bg-[var(--m-success)]'
-                    }`}
-                  />
-                  <span className="truncate">
-                    {!isChatRoute && routeTitle ? `${assistantDisplayName} · ${routeTitle}` : assistantDisplayName}
-                  </span>
+                  {connection.phase !== 'connected' ? (
+                    <span className="size-1.5 shrink-0 rounded-full bg-[var(--m-warning)]" />
+                  ) : null}
+                  <span className="truncate">{assistantDisplayName}</span>
                   {isBusy ? (
                     <span className="buddy-assistant-status-dots inline-flex shrink-0 gap-0.5" aria-hidden="true">
                       <i />
@@ -260,8 +354,8 @@ export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageP
                   taskPopover.triggerProps.onClick?.();
                   void refreshTasks();
                 }}
-                aria-label="查看连接与后台任务进展"
-                className="inline-flex max-w-[180px] items-center gap-1.5 rounded-2xl border border-[var(--m-border)] bg-[var(--m-surface-muted)] px-3.5 py-1 text-[13px] font-semibold text-[var(--m-ink)] shadow-2xs"
+                aria-label={t('查看连接与后台任务进展', 'View connection and background tasks')}
+                className="m-float-pill mt-0.5 inline-flex h-[44px] max-w-[180px] items-center gap-1.5 rounded-full px-4 text-[14px] font-semibold text-[var(--m-ink)]"
               >
                 <span
                   className={`size-1.5 shrink-0 rounded-full ${
@@ -272,46 +366,45 @@ export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageP
                         : 'bg-[var(--m-success)]'
                   }`}
                 />
-                <span className="truncate">
-                  {!isChatRoute && routeTitle ? `${assistantDisplayName} · ${routeTitle}` : assistantDisplayName}
-                </span>
+                <span className="truncate">{assistantDisplayName}</span>
               </button>
             )}
 
             {pokeBubble ? (
               <div
                 role="status"
-                className="pointer-events-none absolute top-full left-1/2 z-30 mt-1.5 -translate-x-1/2 whitespace-nowrap rounded-full border border-[var(--m-border)] bg-[var(--m-surface)] px-3 py-1 text-xs font-medium text-[var(--m-ink)] shadow-[var(--m-shadow-popover)]"
+                className="pointer-events-none absolute top-full left-1/2 z-30 mt-1.5 -translate-x-1/2 whitespace-nowrap rounded-full bg-[var(--m-surface)] px-3 py-1 text-xs font-medium text-[var(--m-ink)] shadow-[var(--m-shadow-popover)]"
               >
                 {pokeBubble}
               </div>
             ) : null}
           </div>
 
-          {/* Right: Compact contextual actions */}
-          <div className="flex shrink-0 items-center justify-end gap-0.5">
-            {canBrowserTakeover ? (
+          {/* Right: Custom slot (e.g. Library '•••') or '新对话' Pill Button */}
+          <div className="pointer-events-auto flex shrink-0 items-center justify-end pt-0.5">
+            {rightSlot !== undefined ? (
+              rightSlot
+            ) : (
               <button
                 type="button"
-                aria-label="远程桌面浏览器"
+                aria-label={t('开启新对话', 'Start a new chat')}
                 onClick={() => {
                   void hapticTap('light');
-                  navigate('/browser');
+                  onRequestNewChat?.();
                 }}
-                className="mobile-touch-target inline-flex items-center justify-center rounded-xl text-[var(--m-ink-secondary)] transition hover:bg-[var(--m-surface-hover)] hover:text-[var(--m-ink)]"
+                className="m-float-pill relative inline-flex h-[44px] items-center justify-center rounded-full px-4 text-[14px] font-semibold text-[var(--m-ink)] transition active:scale-95"
               >
-                <Globe size={18} strokeWidth={1.85} />
+                <span>{t('新对话', 'New')}</span>
+                {pendingApprovals > 0 || connection.phase !== 'connected' ? (
+                  <span
+                    aria-hidden="true"
+                    className={`absolute -top-0.5 right-0.5 size-2.5 rounded-full ring-2 ring-[var(--m-bg)] ${
+                      pendingApprovals > 0 ? 'bg-[var(--m-action-link)]' : 'bg-[var(--m-warning)]'
+                    }`}
+                  />
+                ) : null}
               </button>
-            ) : null}
-
-            <button
-              type="button"
-              {...morePopover.triggerProps}
-              aria-label="更多操作"
-              className="mobile-touch-target inline-flex items-center justify-center rounded-xl text-[var(--m-ink-secondary)] transition hover:bg-[var(--m-surface-hover)] hover:text-[var(--m-ink)]"
-            >
-              <MoreHorizontal size={19} strokeWidth={1.9} />
-            </button>
+            )}
           </div>
         </div>
       </header>
@@ -323,29 +416,39 @@ export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageP
             <Activity size={15} className="text-[var(--m-accent)]" />
             <span className="text-xs font-semibold text-[var(--m-ink)]">{statusText}</span>
           </div>
-          <span className="rounded-full bg-[var(--m-surface-muted)] px-2 py-0.5 text-[11px] text-[var(--m-ink-secondary)]">
+          <span className="rounded-full bg-[var(--m-surface-muted)] px-2.5 py-0.5 text-[11px] text-[var(--m-ink-secondary)]">
             {connection.phase === 'connected'
               ? connection.activeEndpoint?.endpoint.kind === 'lan'
-                ? `局域网 ${connection.rttMs ?? '--'}ms`
+                ? t(`局域网 ${connection.rttMs ?? '--'}ms`, `LAN ${connection.rttMs ?? '--'}ms`)
                 : connection.activeEndpoint?.endpoint.kind === 'relay'
-                  ? 'E2EE 中继'
-                  : '外网直连'
-              : connection.phase}
+                  ? t('E2EE 中继', 'E2EE Relay')
+                  : t('外网直连', 'Direct HTTPS')
+              : connection.phase === 'reconnecting'
+                ? t('重连中', 'Reconnecting')
+                : connection.phase === 'connecting'
+                  ? t('连接中', 'Connecting')
+                  : t('未连接', 'Offline')}
           </span>
         </div>
 
         {activeTasks.length === 0 ? (
-          <div className="rounded-xl bg-[var(--m-surface-muted)] px-3 py-3 text-xs text-[var(--m-ink-secondary)]">
+          <div className="rounded-2xl bg-[var(--m-surface-muted)] px-3.5 py-3 text-xs text-[var(--m-ink-secondary)]">
             {tasks.length > 0
-              ? `当前无进行中的后台任务（最近完成：${tasks[0]!.title}）。`
-              : '目前没有后台运行中的长任务，发句话给我就立刻开工。'}
+              ? t(
+                  `当前无进行中的后台任务（最近完成：${tasks[0]!.title}）。`,
+                  `No active background tasks right now (Latest: ${tasks[0]!.title}).`,
+                )
+              : t(
+                  '目前没有后台运行中的长任务，发句话给我就立刻开工。',
+                  'No background tasks running. Send a message to get started.',
+                )}
           </div>
         ) : (
           <div className="max-h-60 space-y-2 overflow-y-auto">
             {activeTasks.map((task) => (
               <div
                 key={task.id}
-                className="rounded-xl border border-[var(--m-border)] bg-[var(--m-bg)] p-2.5 text-xs"
+                className="rounded-2xl bg-[var(--m-surface-muted)] p-3 text-xs"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
@@ -354,23 +457,23 @@ export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageP
                       {task.assigneeName} · {task.status}
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
+                  <div className="flex shrink-0 items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => void openTaskTrace(task)}
-                      className="rounded-lg bg-[var(--m-surface-muted)] px-2 py-1 text-[11px] font-medium text-[var(--m-ink-secondary)]"
+                      className="rounded-full bg-[var(--m-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--m-ink-secondary)] shadow-2xs"
                     >
-                      轨迹
+                      {t('轨迹', 'Trace')}
                     </button>
                     {task.threadId ? (
                       <button
                         type="button"
-                        aria-label={`停止任务 ${task.title}`}
+                        aria-label={t(`停止任务 ${task.title}`, `Stop task ${task.title}`)}
                         onClick={() => void abortWorkerThread(task.threadId!)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-[var(--m-danger)]/12 px-2 py-1 text-[11px] font-medium text-[var(--m-danger)]"
+                        className="inline-flex items-center gap-1 rounded-full bg-[var(--m-danger)]/12 px-2.5 py-1 text-[11px] font-medium text-[var(--m-danger)]"
                       >
                         <Square size={10} fill="currentColor" />
-                        停止
+                        {t('停止', 'Stop')}
                       </button>
                     ) : null}
                   </div>
@@ -380,63 +483,26 @@ export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageP
           </div>
         )}
 
-        <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--m-border)] pt-2.5">
+        <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--m-border)] pt-2.5">
           <button
             type="button"
             onClick={() => {
               taskPopover.close();
-              navigate('/host');
+              navigate('/library');
             }}
-            className="text-xs font-medium text-[var(--m-ink-secondary)] hover:text-[var(--m-ink)]"
+            className="text-xs font-medium text-[var(--m-action-link)]"
           >
-            管理电脑连接 →
+            {t('查看产出库 →', 'Open Library →')}
           </button>
           <button
             type="button"
             onClick={() => void bridge.reconnectNow()}
-            className="inline-flex items-center gap-1 rounded-lg bg-[var(--m-surface-muted)] px-2.5 py-1 text-xs font-medium text-[var(--m-ink)]"
+            className="inline-flex items-center gap-1 rounded-full bg-[var(--m-surface-muted)] px-3 py-1 text-xs font-medium text-[var(--m-ink)]"
           >
             <RefreshCw size={12} />
-            刷新重连
+            {t('刷新重连', 'Reconnect')}
           </button>
         </div>
-      </>)}
-
-      {/* Header More Actions Popover */}
-      {morePopover.renderPanel('w-48 p-1.5', <>
-        <button
-          type="button"
-          onClick={() => {
-            morePopover.close();
-            confirmResetDialogRef.current?.showModal();
-          }}
-          className="mobile-touch-target flex w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-[var(--m-ink)] hover:bg-[var(--m-surface-hover)]"
-        >
-          <RotateCcw size={15} className="text-[var(--m-ink-secondary)]" />
-          开启新对话
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            morePopover.close();
-            navigate('/settings');
-          }}
-          className="mobile-touch-target flex w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-[var(--m-ink)] hover:bg-[var(--m-surface-hover)]"
-        >
-          <SlidersHorizontal size={15} className="text-[var(--m-ink-secondary)]" />
-          外观与通用配置
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            morePopover.close();
-            void bridge.reconnectNow();
-          }}
-          className="mobile-touch-target flex w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-[var(--m-ink)] hover:bg-[var(--m-surface-hover)]"
-        >
-          <RefreshCw size={15} className="text-[var(--m-ink-secondary)]" />
-          重连桌面主机
-        </button>
       </>)}
 
       {/* Layer 3 Deep Dive Modal: Worker Trace Steps */}
@@ -448,20 +514,25 @@ export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageP
         }}
         className="m-sheet"
       >
-        <div className="flex items-center justify-between border-b border-[var(--m-border)] px-4 py-3">
+        <div className="flex items-center justify-between border-b border-[var(--m-border)] px-5 py-3.5">
           <div className="min-w-0">
             <h1 id={traceTitleId} className="truncate text-sm font-semibold">
-              {traceTask?.title || '执行轨迹'}
+              {traceTask?.title || t('执行轨迹', 'Execution Trace')}
             </h1>
             <p className="text-[11px] text-[var(--m-ink-tertiary)]">
-              {traceTask ? `${traceTask.assigneeName} · 工具与执行步骤审计` : ''}
+              {traceTask
+                ? t(
+                    `${traceTask.assigneeName} · 工具与执行步骤审计`,
+                    `${traceTask.assigneeName} · Tool & step audit log`,
+                  )
+                : ''}
             </p>
           </div>
           <button
             type="button"
-            aria-label="关闭轨迹弹窗"
+            aria-label={t('关闭轨迹弹窗', 'Close trace dialog')}
             onClick={() => traceDialogRef.current?.close()}
-            className="mobile-touch-target inline-flex items-center justify-center rounded-xl px-2 text-[var(--m-ink-secondary)]"
+            className="mobile-touch-target inline-flex items-center justify-center rounded-full text-[var(--m-ink-secondary)]"
           >
             <X size={18} />
           </button>
@@ -470,17 +541,17 @@ export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageP
           {traceLoading ? (
             <div className="flex items-center justify-center gap-2 py-8 text-xs text-[var(--m-ink-tertiary)]">
               <Loader2 size={16} className="animate-spin" />
-              正在拉取桌面执行轨迹…
+              {t('正在拉取桌面执行轨迹…', 'Loading desktop execution trace…')}
             </div>
           ) : traces.length === 0 ? (
-            <div className="rounded-xl bg-[var(--m-surface-muted)] p-4 text-center text-xs text-[var(--m-ink-tertiary)]">
-              暂无可展示的轨迹记录
+            <div className="rounded-2xl bg-[var(--m-surface-muted)] p-4 text-center text-xs text-[var(--m-ink-tertiary)]">
+              {t('暂无可展示的轨迹记录', 'No trace steps available')}
             </div>
           ) : (
             traces.map((step) => (
               <div
                 key={step.id}
-                className="flex items-start gap-2.5 rounded-xl border border-[var(--m-border)] bg-[var(--m-bg)] px-3 py-2 text-xs"
+                className="flex items-start gap-2.5 rounded-2xl bg-[var(--m-surface-muted)] px-3.5 py-2.5 text-xs"
               >
                 <span
                   className={`mt-1 size-2 shrink-0 rounded-full ${
@@ -507,40 +578,6 @@ export function BuddyHeaderStage({ onOpenDrawer, drawerOpen }: BuddyHeaderStageP
               </div>
             ))
           )}
-        </div>
-      </dialog>
-
-      {/* Native Confirm Modal for New Chat */}
-      <dialog
-        ref={confirmResetDialogRef}
-        aria-labelledby={confirmTitleId}
-        onClose={() => {
-          if (confirmResetDialogRef.current) confirmResetDialogRef.current.returnValue = '';
-        }}
-        className="m-auto w-[calc(100%-2.5rem)] max-w-sm rounded-2xl border border-[var(--m-border)] bg-[var(--m-surface)] p-5 text-[var(--m-ink)] shadow-[var(--m-shadow-popover)] backdrop:bg-black/45"
-      >
-        <h1 id={confirmTitleId} className="text-base font-semibold">
-          开启新对话？
-        </h1>
-        <p className="mt-1.5 text-xs leading-relaxed text-[var(--m-ink-secondary)]">
-          将开启一轮全新会话并清空当前对话窗口展示（桌面端长期记忆与产出文件都会完整保留）。
-        </p>
-        <div className="mt-4 flex items-center justify-end gap-2">
-          <button
-            type="button"
-            autoFocus
-            onClick={() => confirmResetDialogRef.current?.close()}
-            className="mobile-touch-target rounded-xl border border-[var(--m-border)] bg-[var(--m-bg)] px-4 text-xs font-medium text-[var(--m-ink)]"
-          >
-            保留当前
-          </button>
-          <button
-            type="button"
-            onClick={() => void confirmResetChat()}
-            className="mobile-touch-target rounded-xl bg-[var(--m-primary-bg)] px-4 text-xs font-semibold text-[var(--m-primary-text)]"
-          >
-            开启新对话
-          </button>
         </div>
       </dialog>
     </>

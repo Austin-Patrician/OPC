@@ -11,7 +11,7 @@ import type { Agent } from '@/entities/agent/model/types';
 import type { Message } from '@/entities/message/model/types';
 import type { ChatAttachmentRef } from '@opc/shared/domain';
 import type { ChatMessagePage } from '@opc/shared/ipc';
-import { getFileIcon } from '@/shared/file-icon/file-icons';
+import { formatFileSize, getFileIcon } from '@/shared/file-icon/file-icons';
 import { openDocPreview } from '@/shared/model/docPreviewStore';
 import { RichText } from '@/entities/message/ui/RichText';
 import {
@@ -543,7 +543,7 @@ const AttachmentList = memo(function AttachmentList({
               <span className="buddy-sent-attachment-icon" dangerouslySetInnerHTML={{ __html: getFileIcon(extension, file.name) }} aria-hidden="true" />
               <span className="buddy-sent-attachment-meta">
                 <span className="buddy-sent-attachment-name" title={file.name}>{file.name}</span>
-                <span className="buddy-sent-attachment-detail">{formatMessageAttachmentSize(file.size)} · 文件不可用</span>
+                <span className="buddy-sent-attachment-detail">{formatFileSize(file.size)} · 文件不可用</span>
               </span>
             </div>
           );
@@ -570,7 +570,7 @@ const AttachmentList = memo(function AttachmentList({
             <span className="buddy-sent-attachment-icon" dangerouslySetInnerHTML={{ __html: getFileIcon(extension, file.name) }} aria-hidden="true" />
             <span className="buddy-sent-attachment-meta">
               <span className="buddy-sent-attachment-name" title={file.name}>{file.name}</span>
-              <span className="buddy-sent-attachment-detail">{formatMessageAttachmentSize(file.size)}</span>
+              <span className="buddy-sent-attachment-detail">{formatFileSize(file.size)}</span>
             </span>
           </button>
         );
@@ -578,13 +578,6 @@ const AttachmentList = memo(function AttachmentList({
     </div>
   );
 });
-
-function formatMessageAttachmentSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;
-  return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`;
-}
 
 const UserMessageFooter = memo(function UserMessageFooter({ text }: { text: string }) {
   const { t } = useTranslation();

@@ -1,8 +1,5 @@
-import type { Agent } from 'node:http';
-import { HttpsProxyAgent } from 'https-proxy-agent';
-import { getProxyForUrl } from 'proxy-from-env';
-import { SocksProxyAgent } from 'socks-proxy-agent';
 import WebSocket, { type RawData } from 'ws';
+import { createWsProxyAgent } from '../../network/wsProxyAgent';
 
 export interface SlackSocketEnvelope {
   type?: string;
@@ -24,16 +21,6 @@ export interface SlackSocketHooks {
 const PING_INTERVAL_MS = 30_000;
 const BASE_BACKOFF_MS = 1000;
 const MAX_BACKOFF_MS = 30_000;
-
-function createProxyAgent(wssUrl: string): Agent | undefined {
-  const httpEquivalent = wssUrl.replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:');
-  const proxyUrl = getProxyForUrl(httpEquivalent);
-  if (!proxyUrl) return undefined;
-  if (/^socks/i.test(proxyUrl)) {
-    return new SocksProxyAgent(proxyUrl);
-  }
-  return new HttpsProxyAgent(proxyUrl);
-}
 
 /**
  * Lightweight Slack Socket Mode client supporting HTTP/HTTPS/SOCKS5 proxies via
@@ -112,7 +99,7 @@ export class SlackSocketClient {
     if (this.stopped) return;
 
     await new Promise<void>((resolve, reject) => {
-      const agent = createProxyAgent(url);
+      const agent = createWsProxyAgent(url);
       const ws = new WebSocket(url, agent ? { agent } : undefined);
       this.ws = ws;
       let settled = false;

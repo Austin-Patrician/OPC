@@ -250,10 +250,10 @@ const DIRECT_IMAGE_BASE_URLS: Record<string, string> = {
 /**
  * Speech models pi does not ship in its registry.
  *
- * Xiaomi serves ASR and TTS over the same [OI]-compatible
- * `/v1/chat/completions` endpoint as its chat models, so the existing provider
- * row (base URL + key) is reused. `api: 'xiaomi-audio'` selects that wire
- * protocol in `speech.ts`; a relay can still override the base URL from the UI.
+ * Includes real-time WebSocket streaming ASR providers (Volcengine/Doubao OpenSpeech,
+ * Alibaba Bailian Qwen3-ASR/Fun-ASR, OpenAI Realtime) alongside HTTP/VAD chunked
+ * models (Xiaomi MiMo, OpenAI Whisper, Groq Whisper). Base URL lives on the
+ * provider row so official regional endpoints or relays can override cleanly.
  */
 const DIRECT_VOICE_MODELS: Record<string, CatalogModel[]> = {
   xiaomi: [
@@ -282,11 +282,77 @@ const DIRECT_VOICE_MODELS: Record<string, CatalogModel[]> = {
       api: 'xiaomi-audio',
     },
   ],
+  'volcengine-speech': [
+    {
+      id: 'seed-asr-2.0-streaming',
+      name: '豆包 Seed-ASR 2.0 实时流式',
+      type: 'asr',
+      api: 'volcengine-sauc-asr',
+    },
+    {
+      id: 'bigasr-streaming',
+      name: '豆包 流式大模型 ASR 1.0',
+      type: 'asr',
+      api: 'volcengine-sauc-asr',
+    },
+  ],
+  bailian: [
+    {
+      id: 'qwen3-asr-flash-realtime',
+      name: 'Qwen3 ASR Flash Realtime',
+      type: 'asr',
+      api: 'dashscope-realtime-asr',
+    },
+    {
+      id: 'fun-asr-realtime',
+      name: 'Fun-ASR Realtime',
+      type: 'asr',
+      api: 'dashscope-funasr-realtime',
+    },
+  ],
+  openai: [
+    {
+      id: 'gpt-4o-transcribe',
+      name: 'GPT-4o Transcribe (Realtime)',
+      type: 'asr',
+      api: 'openai-realtime-asr',
+    },
+    {
+      id: 'gpt-4o-mini-transcribe',
+      name: 'GPT-4o Mini Transcribe (Realtime)',
+      type: 'asr',
+      api: 'openai-realtime-asr',
+    },
+    {
+      id: 'whisper-1',
+      name: 'Whisper-1',
+      type: 'asr',
+      api: 'openai-audio',
+    },
+  ],
+  groq: [
+    {
+      id: 'whisper-large-v3-turbo',
+      name: 'Whisper Large V3 Turbo',
+      type: 'asr',
+      api: 'openai-audio',
+    },
+    {
+      id: 'whisper-large-v3',
+      name: 'Whisper Large V3',
+      type: 'asr',
+      api: 'openai-audio',
+    },
+  ],
 };
 
 /** Fallback when a voice-only provider is missing from pi's provider list. */
 const DIRECT_VOICE_BASE_URLS: Record<string, string> = {
   xiaomi: 'https://api.xiaomimimo.com/v1',
+  'volcengine-speech': 'https://openspeech.bytedance.com',
+  bailian: 'https://dashscope.aliyuncs.com/api/v1',
+  openai: 'https://api.openai.com/v1',
+  groq: 'https://api.groq.com/openai/v1',
 };
 
 /**
@@ -414,63 +480,39 @@ export async function getCatalog(): Promise<CatalogProvider[]> {
     });
   }
 
-  // Defensive: keep first-party image providers reachable even if pi renames or
-  // drops their provider entry.
+  // Defensive: keep direct image/video/voice providers reachable even if pi
+  // does not ship a built-in entry for them (e.g. Bailian, Volcengine, Kling).
   const covered = new Set(providers.map((provider) => provider.id));
-  for (const [providerId, imageModels] of Object.entries(DIRECT_IMAGE_MODELS)) {
+  const directProviderIds = new Set([
+    ...Object.keys(DIRECT_IMAGE_MODELS),
+    ...Object.keys(DIRECT_VIDEO_MODELS),
+    ...Object.keys(DIRECT_VOICE_MODELS),
+  ]);
+  for (const providerId of directProviderIds) {
     if (covered.has(providerId)) continue;
+    const imageModels = (DIRECT_IMAGE_MODELS[providerId] ?? []).map((model) =>
+      directImageWithPrice(model, providerId),
+    );
     const videoModels = (DIRECT_VIDEO_MODELS[providerId] ?? []).map((model) => ({ ...model }));
-    const models = [
-      ...imageModels.map((model) => directImageWithPrice(model, providerId)),
-      ...videoModels,
-    ];
+    const voiceModels = (DIRECT_VOICE_MODELS[providerId] ?? []).map((model) => ({ ...model }));
+    const models = [...imageModels, ...videoModels, ...voiceModels];
     providers.push({
       id: providerId,
-      baseUrl: DIRECT_IMAGE_BASE_URLS[providerId] ?? DIRECT_VIDEO_BASE_URLS[providerId] ?? '',
+      baseUrl:
+        DIRECT_IMAGE_BASE_URLS[providerId] ??
+        DIRECT_VIDEO_BASE_URLS[providerId] ??
+        DIRECT_VOICE_BASE_URLS[providerId] ??
+        '',
       apis: Array.from(new Set(models.map((model) => model.api))).sort(),
       counts: {
         chat: 0,
         image: imageModels.length,
         video: videoModels.length,
         classifier: 0,
-        asr: 0,
-        tts: 0,
-      },
-      models,
-    });
-    covered.add(providerId);
-  }
-
-  // Video-only providers (fal.ai, Volcengine Ark Seedance, Kling, OpenAI-compatible gateway).
-  for (const [providerId, videoModels] of Object.entries(DIRECT_VIDEO_MODELS)) {
-    if (covered.has(providerId)) continue;
-    providers.push({
-      id: providerId,
-      baseUrl: DIRECT_VIDEO_BASE_URLS[providerId] ?? '',
-      apis: Array.from(new Set(videoModels.map((model) => model.api))).sort(),
-      counts: { chat: 0, image: 0, video: videoModels.length, classifier: 0, asr: 0, tts: 0 },
-      models: videoModels.map((model) => ({ ...model })),
-    });
-    covered.add(providerId);
-  }
-
-  // Same guard for speech: a voice-only provider must stay configurable even if
-  // pi's provider list changes.
-  for (const [providerId, voiceModels] of Object.entries(DIRECT_VOICE_MODELS)) {
-    if (covered.has(providerId)) continue;
-    providers.push({
-      id: providerId,
-      baseUrl: DIRECT_VOICE_BASE_URLS[providerId] ?? '',
-      apis: Array.from(new Set(voiceModels.map((model) => model.api))).sort(),
-      counts: {
-        chat: 0,
-        image: 0,
-        video: 0,
-        classifier: 0,
         asr: voiceModels.filter((model) => model.type === 'asr').length,
         tts: voiceModels.filter((model) => model.type === 'tts').length,
       },
-      models: voiceModels.map((model) => ({ ...model })),
+      models,
     });
     covered.add(providerId);
   }

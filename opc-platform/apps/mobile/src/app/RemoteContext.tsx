@@ -24,6 +24,7 @@ import {
   notifyMobileAlert,
   setAndroidKeepAlive,
   setHapticsPreference,
+  subscribeAndroidKeyboard,
   subscribeAndroidLifecycle,
 } from '../native/androidBridge';
 import { applyMobileAppearance } from '../styles/mobileAppearance';
@@ -79,6 +80,11 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [pendingShare, setPendingShare] = useState<IncomingSharePayload | null>(null);
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
+  const baseViewportHeightRef = useRef(
+    typeof window !== 'undefined' ? window.innerHeight : 0,
+  );
   const listenTimerRef = useRef<number | null>(null);
   const profileRequestRef = useRef(0);
   const prependedMessagesRef = useRef<Map<string, Message[]>>(new Map());
@@ -106,20 +112,28 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
 
     setChatSnapshot((prev) => {
       const merged = mergeConv(rawSnap);
-      if (prev && document.visibilityState !== 'visible') {
+      if (
+        prev &&
+        document.visibilityState !== 'visible' &&
+        prefsRef.current.notificationsEnabled
+      ) {
         const prevCount = prev.conversations.reduce((n, c) => n + c.messages.length, 0);
         const nextCount = merged.conversations.reduce((n, c) => n + c.messages.length, 0);
         if (nextCount > prevCount) {
           const latestConv = merged.conversations[0];
           const latestMsg = latestConv?.messages[latestConv.messages.length - 1];
-          const hasApproval = latestMsg?.content?.some(
-            (b) => (b.type === 'approval' || b.type === 'workflow') && b.state === 'pending',
+          const hasApproval = Boolean(
+            latestMsg?.content?.some(
+              (b) => (b.type === 'approval' || b.type === 'workflow') && b.state === 'pending',
+            ),
           );
-          void notifyMobileAlert({
-            title: hasApproval ? 'Buddy 需要你确认' : 'Buddy 发来新回复',
-            body: latestMsg?.text || '点击查看最新进展',
-            urgent: Boolean(hasApproval),
-          });
+          if (!prefsRef.current.notifyApprovalsOnly || hasApproval) {
+            void notifyMobileAlert({
+              title: hasApproval ? 'Buddy 需要你确认' : 'Buddy 发来新回复',
+              body: latestMsg?.text || '点击查看最新进展',
+              urgent: hasApproval,
+            });
+          }
         }
       }
       return merged;
@@ -155,19 +169,37 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('storage', onStorage);
   }, []);
 
-  // Track mobile soft keyboard visibility so optional floating docks yield space cleanly.
+  const syncViewportKeyboard = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    const vvHeight = window.visualViewport?.height ?? window.innerHeight;
+    const liveHeight = Math.min(window.innerHeight, vvHeight);
+    baseViewportHeightRef.current = Math.max(
+      baseViewportHeightRef.current,
+      window.innerHeight,
+      vvHeight,
+    );
+    const shrunk = baseViewportHeightRef.current - liveHeight > 140;
+    setKeyboardOpen(shrunk);
+    if (!shrunk) {
+      window.scrollTo(0, 0);
+    }
+  }, []);
+
+  // Track mobile soft keyboard visibility (both window/visualViewport resize + native @capacitor/keyboard).
   useEffect(() => {
     const vv = window.visualViewport;
-    if (!vv) return undefined;
-    const baseHeightRef = { current: Math.max(window.innerHeight, vv.height) };
-    const onResize = () => {
-      baseHeightRef.current = Math.max(baseHeightRef.current, window.innerHeight);
-      const shrunk = baseHeightRef.current - vv.height > 140;
-      setKeyboardOpen(shrunk);
+    vv?.addEventListener('resize', syncViewportKeyboard, { passive: true });
+    window.addEventListener('resize', syncViewportKeyboard, { passive: true });
+    const unsubNative = subscribeAndroidKeyboard((open) => {
+      setKeyboardOpen(open);
+      if (!open) window.scrollTo(0, 0);
+    });
+    return () => {
+      vv?.removeEventListener('resize', syncViewportKeyboard);
+      window.removeEventListener('resize', syncViewportKeyboard);
+      unsubNative();
     };
-    vv.addEventListener('resize', onResize, { passive: true });
-    return () => vv.removeEventListener('resize', onResize);
-  }, []);
+  }, [syncViewportKeyboard]);
 
   useEffect(() => {
     return () => {
@@ -220,8 +252,18 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
       void bridge.connect(saved);
     }
 
+    let resumeKeyboardTimer: number | null = null;
+    const scheduleResumeKeyboardSync = () => {
+      if (resumeKeyboardTimer !== null) window.clearTimeout(resumeKeyboardTimer);
+      resumeKeyboardTimer = window.setTimeout(() => {
+        resumeKeyboardTimer = null;
+        syncViewportKeyboard();
+      }, 120);
+    };
+
     const unsubLifecycle = subscribeAndroidLifecycle({
       onResume: () => {
+        scheduleResumeKeyboardSync();
         if (bridge.getState().phase === 'connected') {
           void refreshCompanyProfile();
         } else if (loadPairedHost()) {
@@ -238,11 +280,15 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
       },
     });
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') void refreshCompanyProfile();
+      if (document.visibilityState === 'visible') {
+        scheduleResumeKeyboardSync();
+        if (!isAndroidNative()) void refreshCompanyProfile();
+      }
     };
-    if (!isAndroidNative()) document.addEventListener('visibilitychange', onVisibility);
+    document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
+      if (resumeKeyboardTimer !== null) window.clearTimeout(resumeKeyboardTimer);
       profileRequestRef.current += 1;
       unsubState();
       unsubChat();
@@ -254,7 +300,7 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
       document.removeEventListener('visibilitychange', onVisibility);
       bridge.disconnect('offline');
     };
-  }, [applySnapshot, bridge, refreshCompanyProfile]);
+  }, [applySnapshot, bridge, refreshCompanyProfile, syncViewportKeyboard]);
 
   const refreshTasks = useCallback(async () => {
     if (bridge.getState().phase !== 'connected') return;

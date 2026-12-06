@@ -528,9 +528,30 @@ const WORDLESS_DECISION_MODELS: readonly CatalogModel[] = [
   },
 ];
 
+const WORDLESS_ASR_MODELS: readonly CatalogModel[] = [
+  {
+    id: 'whisper-1',
+    name: 'Whisper-1',
+    type: 'asr',
+    api: 'openai-audio',
+  },
+  {
+    id: 'gpt-4o-mini-transcribe',
+    name: 'GPT-4o Mini Transcribe (Realtime)',
+    type: 'asr',
+    api: 'openai-realtime-asr',
+  },
+  {
+    id: 'gpt-4o-transcribe',
+    name: 'GPT-4o Transcribe (Realtime)',
+    type: 'asr',
+    api: 'openai-realtime-asr',
+  },
+];
+
 /**
  * Starter catalog models exposed by the built-in Wordless aggregation gateway
- * across LLM (chat), Image, and Decision pages.
+ * across LLM (chat), Image, Voice (ASR), and Decision pages.
  *
  * Chat models speak `openai-completions` by default (matching New API's
  * `/v1/chat/completions` & `/v1/models` conventions) and can also be refreshed live
@@ -540,6 +561,7 @@ export const WORDLESS_CATALOG_MODELS: readonly CatalogModel[] = [
   ...WORDLESS_CHAT_SPECS.map(chat),
   ...WORDLESS_IMAGE_MODELS,
   ...WORDLESS_DECISION_MODELS,
+  ...WORDLESS_ASR_MODELS,
 ];
 
 /** Ordered protocols advertised by Wordless; `openai-completions` stays first so `/models` & chat default to OpenAI compat. */
@@ -553,6 +575,8 @@ export const WORDLESS_APIS: readonly string[] = [
   'google-images',
   'openai-decisions',
   'typesafe-system-one',
+  'openai-audio',
+  'openai-realtime-asr',
 ];
 
 export const WORDLESS_PROVIDER_PRESET: Omit<ProviderDraft, 'apiKey'> = {

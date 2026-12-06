@@ -230,6 +230,39 @@ describe('getCatalog speech entries', () => {  it('adds Xiaomi ASR/TTS models to
     // The chat provider row is reused, so the base URL must stay the MiMo API.
     expect(xiaomi?.baseUrl).toBe('https://api.xiaomimimo.com/v1');
   });
+
+  it('exposes real-time WebSocket and chunked ASR models for Doubao, Bailian, OpenAI, and Groq', async () => {
+    const catalog = await getCatalog();
+
+    const volcSpeech = catalog.find((provider) => provider.id === 'volcengine-speech');
+    expect(volcSpeech?.baseUrl).toBe('https://openspeech.bytedance.com');
+    expect(volcSpeech?.models.map((model) => [model.id, model.api])).toEqual([
+      ['seed-asr-2.0-streaming', 'volcengine-sauc-asr'],
+      ['bigasr-streaming', 'volcengine-sauc-asr'],
+    ]);
+
+    const bailian = catalog.find((provider) => provider.id === 'bailian');
+    const bailianAsr = bailian?.models.filter((model) => model.type === 'asr') ?? [];
+    expect(bailianAsr.map((model) => [model.id, model.api])).toEqual([
+      ['qwen3-asr-flash-realtime', 'dashscope-realtime-asr'],
+      ['fun-asr-realtime', 'dashscope-funasr-realtime'],
+    ]);
+
+    const openai = catalog.find((provider) => provider.id === 'openai');
+    const openaiAsr = openai?.models.filter((model) => model.type === 'asr') ?? [];
+    expect(openaiAsr.map((model) => [model.id, model.api])).toEqual([
+      ['gpt-4o-transcribe', 'openai-realtime-asr'],
+      ['gpt-4o-mini-transcribe', 'openai-realtime-asr'],
+      ['whisper-1', 'openai-audio'],
+    ]);
+
+    const groq = catalog.find((provider) => provider.id === 'groq');
+    const groqAsr = groq?.models.filter((model) => model.type === 'asr') ?? [];
+    expect(groqAsr.map((model) => [model.id, model.api])).toEqual([
+      ['whisper-large-v3-turbo', 'openai-audio'],
+      ['whisper-large-v3', 'openai-audio'],
+    ]);
+  });
 });
 
 describe('getCatalog default Wordless gateway', () => {

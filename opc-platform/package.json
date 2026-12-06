@@ -29,6 +29,7 @@
     "mobile:build": "pnpm --filter @opc/mobile build",
     "mobile:sync:android": "pnpm --filter @opc/mobile cap:sync",
     "mobile:open:android": "pnpm --filter @opc/mobile cap:open",
+    "mobile:apk:android": "pnpm --filter @opc/mobile android:apk",
     "format": "prettier --write .",
     "postinstall": "electron-builder install-app-deps && node scripts/fetch-ocr-assets.mjs"
   },

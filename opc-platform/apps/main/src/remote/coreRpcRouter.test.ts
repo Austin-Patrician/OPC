@@ -1,0 +1,182 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { CoreRpcRouter } from './coreRpcRouter';
+
+function makeRouter(speechOverrides: Record<string, unknown> = {}) {
+  const emitDeviceEvent = vi.fn();
+  const owners = new Map<string, number | string>();
+  const speech = {
+    startStream: vi.fn(async (ownerId: number | string, _input: unknown, emit: (e: unknown) => void) => {
+      owners.set('sess-1', ownerId);
+      emit({ sessionId: 'sess-1', type: 'partial', itemId: 's1', text: 'hello' });
+      return { ok: true, sessionId: 'sess-1', mode: 'realtime', sampleRate: 16000, model: 'test-asr' };
+    }),
+    getStreamOwnerId: vi.fn((sessionId: string) => owners.get(sessionId)),
+    pushAudio: vi.fn(),
+    stopStream: vi.fn(async () => ({ ok: true })),
+    cancelStream: vi.fn(),
+    ...speechOverrides,
+  };
+
+  const router = new CoreRpcRouter(
+    {
+      chat: {} as never,
+      work: {} as never,
+      threads: {} as never,
+      schedules: {} as never,
+      company: {} as never,
+      speech: speech as never,
+      workspaceRoot: '/tmp',
+      getAppInfo: () => ({ name: 'Buddy', version: '0.1.0', platform: 'darwin' }) as never,
+      startGoal: vi.fn() as never,
+      signRemoteAssetPath: (p) => p,
+      issueHttpToken: (dev) => ({ httpToken: `tok-${dev}`, expiresAt: Date.now() + 60_000 }),
+      saveUploadedAttachment: (bytes, name, mimeType) => ({
+        id: 'att-up-1',
+        name,
+        path: `/tmp/${name}`,
+        size: bytes.length,
+        ...(mimeType ? { mimeType } : {}),
+        source: 'file',
+        availability: 'available',
+      }),
+      emitDeviceEvent,
+    },
+    ['/tmp'],
+  );
+
+  return { router, speech, emitDeviceEvent };
+}
+
+describe('CoreRpcRouter remote speech streaming', () => {
+  it('routes speech.startStream events to the owning device and enforces stream ownership', async () => {
+    const { router, speech, emitDeviceEvent } = makeRouter();
+    const devA = { deviceId: 'dev-a', deviceName: 'Phone A', tier: 'standard' as const };
+    const devB = { deviceId: 'dev-b', deviceName: 'Phone B', tier: 'standard' as const };
+
+    const startRes = await router.dispatch('speech.startStream', { language: 'auto' }, devA);
+    expect(startRes).toMatchObject({ ok: true, sessionId: 'sess-1', sampleRate: 16000 });
+    expect(emitDeviceEvent).toHaveBeenCalledWith('dev-a', 'speech:stream', {
+      sessionId: 'sess-1',
+      type: 'partial',
+      itemId: 's1',
+      text: 'hello',
+    });
+
+    const pcmB64 = Buffer.from([10, 20, 30, 40]).toString('base64');
+    await expect(
+      router.dispatch('speech.pushAudio', { sessionId: 'sess-1', pcm16Base64: pcmB64 }, devB),
+    ).resolves.toEqual({ ok: false });
+    expect(speech.pushAudio).not.toHaveBeenCalled();
+
+    await expect(
+      router.dispatch('speech.pushAudio', { sessionId: 'sess-1', pcm16Base64: pcmB64 }, devA),
+    ).resolves.toEqual({ ok: true });
+    expect(speech.pushAudio).toHaveBeenCalledWith('sess-1', new Uint8Array([10, 20, 30, 40]));
+
+    await expect(router.dispatch('speech.cancelStream', { sessionId: 'sess-1' }, devB)).resolves.toEqual({ ok: true });
+    expect(speech.cancelStream).not.toHaveBeenCalled();
+
+    await expect(router.dispatch('speech.stopStream', { sessionId: 'sess-1' }, devA)).resolves.toEqual({ ok: true });
+    expect(speech.stopStream).toHaveBeenCalledWith('sess-1');
+  });
+
+  it('supports auth.refreshHttpToken, attachments.upload, and chatMedia.read for Relay/WebView fallback', async () => {
+    const devA = { deviceId: 'dev-a', deviceName: 'Phone A', tier: 'standard' as const };
+    const { router } = makeRouter();
+
+    await expect(router.dispatch('auth.refreshHttpToken', {}, devA)).resolves.toMatchObject({
+      httpToken: 'tok-dev-a',
+    });
+
+    const uploadRes = await router.dispatch(
+      'attachments.upload',
+      {
+        name: 'note.md',
+        mimeType: 'text/markdown',
+        dataBase64: Buffer.from('# Hello', 'utf8').toString('base64'),
+      },
+      devA,
+    );
+    expect(uploadRes).toMatchObject({
+      ok: true,
+      attachment: {
+        id: 'att-up-1',
+        name: 'note.md',
+        size: 7,
+      },
+    });
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-media-read-'));
+    try {
+      const taskRel = path.join('tasks', 't1');
+      const mediaFile = path.join(tmpRoot, taskRel, 'out.png');
+      fs.mkdirSync(path.dirname(mediaFile), { recursive: true });
+      const pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+      fs.writeFileSync(mediaFile, pngBytes);
+
+      const mediaRouter = new CoreRpcRouter(
+        {
+          chat: {} as never,
+          work: {
+            getTask: (id: string) =>
+              id === 't1'
+                ? { id: 't1', workspaceRelPath: taskRel, artifacts: [{ id: 'a1', relPath: 'out.png', bytes: pngBytes.length, sha256: 'x' }] }
+                : undefined,
+          } as never,
+          threads: {} as never,
+          schedules: {} as never,
+          company: {} as never,
+          speech: {} as never,
+          workspaceRoot: tmpRoot,
+          getAppInfo: () => ({ name: 'Buddy', version: '0.1.0', platform: 'darwin' }) as never,
+          startGoal: vi.fn() as never,
+          signRemoteAssetPath: (p) => p,
+        },
+        [tmpRoot],
+      );
+
+      const readRes = await mediaRouter.dispatch(
+        'chatMedia.read',
+        { kind: 'image', taskId: 't1', relPath: './out.png' },
+        devA,
+      );
+      expect(readRes).toEqual({
+        ok: true,
+        mimeType: 'image/png',
+        dataUrl: `data:image/png;base64,${pngBytes.toString('base64')}`,
+      });
+
+      const docRouter = new CoreRpcRouter(
+        {
+          chat: {} as never,
+          work: {} as never,
+          threads: {} as never,
+          schedules: {} as never,
+          company: {} as never,
+          speech: {} as never,
+          workspaceRoot: tmpRoot,
+          docPreview: {
+            resolveProtocolFile: (id: string) =>
+              id === 'doc-sess-1' ? { filePath: mediaFile, mimeType: 'image/png' } : undefined,
+          } as never,
+          getAppInfo: () => ({ name: 'Buddy', version: '0.1.0', platform: 'darwin' }) as never,
+          startGoal: vi.fn() as never,
+          signRemoteAssetPath: (p) => p,
+        },
+        [tmpRoot],
+      );
+      await expect(
+        docRouter.dispatch('docPreview.readAsset', { sessionId: 'doc-sess-1' }, devA),
+      ).resolves.toEqual({
+        ok: true,
+        mimeType: 'image/png',
+        base64: pngBytes.toString('base64'),
+      });
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});

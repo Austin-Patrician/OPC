@@ -6,6 +6,11 @@ import {
 } from '@opc/remote-protocol';
 import {
   DEFAULT_MOBILE_PREFS,
+  normalizeMobileTabOrder,
+  type MobileAvatarBackdrop,
+  type MobileAvatarSize,
+  type MobileChatThemeId,
+  type MobilePaletteId,
   type MobilePrefs,
 } from '../styles/mobileAppearance';
 
@@ -14,6 +19,8 @@ export type { MobilePrefs };
 const IDENTITY_STORAGE_KEY = 'buddy.mobile.device_identity.v1';
 const HOST_STORAGE_KEY = 'buddy.mobile.paired_host.v1';
 const PREFS_STORAGE_KEY = 'buddy.mobile.prefs.v1';
+const NAV_MODE_EXPLICIT_KEY = 'buddy.mobile.nav_mode_explicit.v2';
+const CHAT_STYLE_EXPLICIT_KEY = 'buddy.mobile.chat_style_explicit.v2';
 
 export interface MobileDeviceIdentity {
   deviceId: string;
@@ -33,28 +40,97 @@ export interface StoredPairedHost {
 const VALID_FONTS = new Set(['inter', 'jakarta', 'serif', 'noto', 'mono', 'system']);
 const VALID_SCALES = new Set(['sm', 'md', 'lg', 'xl']);
 const VALID_PALETTES = new Set(['buddy', 'mist', 'obsidian']);
+const VALID_CHAT_THEMES = new Set(['sky', 'glacier', 'obsidian', 'sand', 'emerald', 'lavender', 'rose']);
+const VALID_AVATAR_SIZES = new Set(['sm', 'md', 'lg', 'xl']);
+const VALID_AVATAR_BACKDROPS = new Set(['system', 'warm', 'tinted', 'clear']);
+
+function readStorageFlag(key: string): boolean {
+  try {
+    return globalThis.localStorage?.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeStorageFlag(key: string): void {
+  try {
+    globalThis.localStorage?.setItem(key, '1');
+  } catch {
+    // Ignore storage quota / SSR errors.
+  }
+}
+
+function migrateLegacyChatTheme(palette: MobilePaletteId): MobileChatThemeId {
+  if (palette === 'mist') return 'glacier';
+  if (palette === 'obsidian') return 'obsidian';
+  return DEFAULT_MOBILE_PREFS.chatTheme;
+}
 
 export function loadMobilePrefs(): MobilePrefs {
   const saved = readJson<Partial<MobilePrefs>>(PREFS_STORAGE_KEY);
+  const explicitDrawer = saved?.navMode === 'drawer' && readStorageFlag(NAV_MODE_EXPLICIT_KEY);
+  const explicitBuddyStyle = saved?.chatStyle === 'buddy' && readStorageFlag(CHAT_STYLE_EXPLICIT_KEY);
+  const palette: MobilePaletteId =
+    saved?.palette && VALID_PALETTES.has(saved.palette) ? saved.palette : DEFAULT_MOBILE_PREFS.palette;
+  const chatTheme: MobileChatThemeId =
+    saved?.chatTheme && VALID_CHAT_THEMES.has(saved.chatTheme)
+      ? saved.chatTheme
+      : migrateLegacyChatTheme(palette);
+  const avatarSize: MobileAvatarSize =
+    saved?.avatarSize && VALID_AVATAR_SIZES.has(saved.avatarSize)
+      ? saved.avatarSize
+      : DEFAULT_MOBILE_PREFS.avatarSize;
+  const avatarBackdrop: MobileAvatarBackdrop =
+    saved?.avatarBackdrop && VALID_AVATAR_BACKDROPS.has(saved.avatarBackdrop)
+      ? saved.avatarBackdrop
+      : DEFAULT_MOBILE_PREFS.avatarBackdrop;
+
   return {
     theme: saved?.theme === 'light' || saved?.theme === 'dark' ? saved.theme : DEFAULT_MOBILE_PREFS.theme,
-    palette: saved?.palette && VALID_PALETTES.has(saved.palette) ? saved.palette : DEFAULT_MOBILE_PREFS.palette,
+    palette,
+    chatTheme,
     fontFamily: saved?.fontFamily && VALID_FONTS.has(saved.fontFamily) ? saved.fontFamily : DEFAULT_MOBILE_PREFS.fontFamily,
     fontScale: saved?.fontScale && VALID_SCALES.has(saved.fontScale) ? saved.fontScale : DEFAULT_MOBILE_PREFS.fontScale,
-    chatStyle: saved?.chatStyle === 'bubble' ? 'bubble' : DEFAULT_MOBILE_PREFS.chatStyle,
+    chatStyle: explicitBuddyStyle ? 'buddy' : DEFAULT_MOBILE_PREFS.chatStyle,
     buddyVisible: saved?.buddyVisible !== false,
     buddyAnimated: saved?.buddyAnimated !== false,
     buddyBubbles: saved?.buddyBubbles !== false,
-    navMode: saved?.navMode === 'dock' ? 'dock' : DEFAULT_MOBILE_PREFS.navMode,
+    avatarSize,
+    avatarBackdrop,
+    navMode: explicitDrawer ? 'drawer' : DEFAULT_MOBILE_PREFS.navMode,
+    tabOrder: normalizeMobileTabOrder(saved?.tabOrder),
     enterBehavior: saved?.enterBehavior === 'newline' ? 'newline' : DEFAULT_MOBILE_PREFS.enterBehavior,
     hapticsEnabled: saved?.hapticsEnabled !== false,
+    voiceEngine: saved?.voiceEngine === 'desktop' ? 'desktop' : DEFAULT_MOBILE_PREFS.voiceEngine,
     autoSendVoice: Boolean(saved?.autoSendVoice),
     keepAliveEnabled: saved?.keepAliveEnabled !== false,
+    language:
+      saved?.language === 'zh-CN' || saved?.language === 'en-US' || saved?.language === 'system'
+        ? saved.language
+        : DEFAULT_MOBILE_PREFS.language,
+    speechLanguage:
+      saved?.speechLanguage === 'zh' || saved?.speechLanguage === 'en' || saved?.speechLanguage === 'auto'
+        ? saved.speechLanguage
+        : DEFAULT_MOBILE_PREFS.speechLanguage,
+    notificationsEnabled: saved?.notificationsEnabled !== false,
+    notifyApprovalsOnly: Boolean(saved?.notifyApprovalsOnly),
+    showTimestamps: saved?.showTimestamps !== false,
+    autoScrollChat: saved?.autoScrollChat !== false,
+    compactMessageDensity: Boolean(saved?.compactMessageDensity),
+    mediaAutoLoad: saved?.mediaAutoLoad !== false,
   };
 }
 
 export function saveMobilePrefs(patch: Partial<MobilePrefs>): MobilePrefs {
-  const next = { ...loadMobilePrefs(), ...patch };
+  if ('navMode' in patch && (patch.navMode === 'drawer' || patch.navMode === 'dock')) {
+    writeStorageFlag(NAV_MODE_EXPLICIT_KEY);
+  }
+  if ('chatStyle' in patch && (patch.chatStyle === 'buddy' || patch.chatStyle === 'bubble')) {
+    writeStorageFlag(CHAT_STYLE_EXPLICIT_KEY);
+  }
+  const normalizedPatch: Partial<MobilePrefs> =
+    'tabOrder' in patch ? { ...patch, tabOrder: normalizeMobileTabOrder(patch.tabOrder) } : patch;
+  const next = { ...loadMobilePrefs(), ...normalizedPatch };
   writeJson(PREFS_STORAGE_KEY, next);
   return next;
 }

@@ -101,6 +101,8 @@ import { BrowserInstallService } from './browser/install';
 import { BrowserBroker } from './browser/broker';
 import { DesktopInstallService } from './desktop/install';
 import { DesktopBroker } from './desktop/broker';
+import { DouyinInstallService } from './douyin/install';
+import { DouyinBroker } from './douyin/broker';
 import { AssistantToolsService } from './assistant/assistantTools';
 import { UsageRepository } from './data/usageRepository';
 import { RouterScheduleRepository } from './data/routerScheduleRepository';
@@ -183,6 +185,7 @@ let work: WorkService | null = null;
 let ocrService: OcrService | null = null;
 let browserBroker: BrowserBroker | null = null;
 let desktopBroker: DesktopBroker | null = null;
+let douyinBroker: DouyinBroker | null = null;
 let activeCompanyDb: CompanyDatabase | null = null;
 /** Kept at module scope so IPC can trigger a manual wake (§7.2 P0). */
 let disposeIpc: (() => void) | null = null;
@@ -719,9 +722,17 @@ async function bootstrap(): Promise<void> {
   if (isHeadlessMode) {
     await skillPacks.initialize();
   }
+  const bundledSkillsDir = resolveBundledSkillsDir({
+    packaged: app.isPackaged,
+    appPath: app.getAppPath(),
+    resourcesPath: process.resourcesPath,
+  });
   runtimeService.registerSkillEnvProvider({
     envOverlay: () => skillPacks.envOverlay(),
-    sandboxRoots: () => skillPacks.sandboxReadOnlyRoots(),
+    sandboxRoots: () => [
+      ...skillPacks.sandboxReadOnlyRoots(),
+      ...(existsSync(bundledSkillsDir) ? [bundledSkillsDir] : []),
+    ],
   });
   const browserInstall = new BrowserInstallService(db, appPaths.userData);
   browserBroker = new BrowserBroker(browserInstall, appPaths.artifactsDir);
@@ -730,6 +741,7 @@ async function bootstrap(): Promise<void> {
   if (isHeadlessMode) {
     await desktopBroker.initialize();
   }
+  const douyinInstall = new DouyinInstallService(db, appPaths.userData);
 
   const ocrSettings = new OcrSettingsStore(db);
   const ocr = ensureOcr(ocrSettings);
@@ -742,15 +754,22 @@ async function bootstrap(): Promise<void> {
   // available unless you switches them off.
   const piSkills = new PiSkillHost({
     userDataDir: appPaths.userData,
-    bundledDir: resolveBundledSkillsDir({
-      packaged: app.isPackaged,
-      appPath: app.getAppPath(),
-      resourcesPath: process.resourcesPath,
-    }),
+    bundledDir: bundledSkillsDir,
     managedDir: skillPacks.managedSkillsDir,
+    extraManagedDirs: () =>
+      douyinInstall.settings().enabled && douyinInstall.isSkillReady()
+        ? [douyinInstall.skillsRootDir]
+        : [],
     reservedNames: skillPacks.reservedSkillNames(),
   });
   skillPacks.onSkillsChanged = () => piSkills.invalidateCache();
+  douyinInstall.onSkillsChanged = () => piSkills.invalidateCache();
+  douyinBroker = new DouyinBroker(douyinInstall, {
+    onSkillFilesUpdated: () => piSkills.invalidateCache(),
+  });
+  if (isHeadlessMode) {
+    await douyinBroker.initialize();
+  }
   // 外部能力（MCP）：读 `<userData>/mcp.json`，再读 pi 的 `~/.pi/agent/mcp.json`。
   // 一个服务器连不上只会让它的工具不在，不影响别的、也不影响这个应用能不能开。
   // OAuth 的 token 存在 userData 下（加密）：和模型的凭据分开放，两件事生命周期不一样。
@@ -770,7 +789,7 @@ async function bootstrap(): Promise<void> {
     faults: systemEvents,
     paths: appPaths,
     upsertTaskCard: () => undefined,
-    onApprovalCard: ({ report, task, tool, browser, desktop, shell, mcp }) => {
+    onApprovalCard: ({ report, task, tool, browser, desktop, douyin, shell, mcp }) => {
       const conversationId = chat?.ensureAssistant();
       if (!conversationId) return;
       chat?.appendApprovalCard(conversationId, {
@@ -782,6 +801,7 @@ async function bootstrap(): Promise<void> {
         ...(mcp ? { mcp } : {}),
         ...(browser ? { browser } : {}),
         ...(desktop ? { desktop } : {}),
+        ...(douyin ? { douyin } : {}),
         ...(shell ? { shell } : {}),
         title: report.title,
         body: report.body,
@@ -833,6 +853,7 @@ async function bootstrap(): Promise<void> {
     wakeRouter: () => wakeRouter(),
     browser: browserBroker,
     desktop: desktopBroker,
+    douyin: douyinBroker,
   });
   const seenTaskStatus = new Map<string, string>();
   for (const row of db
@@ -1318,6 +1339,17 @@ async function bootstrap(): Promise<void> {
         if (!remoteGatewayRef.current) throw new Error('RemoteGatewayServer not initialized');
         return remoteGatewayRef.current.signRemoteAssetPath(pathname, deviceId);
       },
+      issueHttpToken: (deviceId) => {
+        if (!remoteGatewayRef.current) throw new Error('RemoteGatewayServer not initialized');
+        return remoteGatewayRef.current.issueHttpTokenForDevice(deviceId);
+      },
+      saveUploadedAttachment: (bytes, fileName, mimeType) => {
+        if (!remoteGatewayRef.current) throw new Error('RemoteGatewayServer not initialized');
+        return remoteGatewayRef.current.saveUploadedAttachment(bytes, fileName, mimeType);
+      },
+      emitDeviceEvent: (deviceId, topic, payload) => {
+        remoteGatewayRef.current?.sendDeviceEvent(deviceId, topic, payload);
+      },
     },
     [remoteUploadDir, channelAttachmentsDir],
   );
@@ -1337,6 +1369,9 @@ async function bootstrap(): Promise<void> {
     docProtocolOptions,
     remoteBrowserStream,
     appVersion: app.getVersion(),
+    onDeviceDisconnected: (deviceId) => {
+      speechService.cancelStreamsForOwner(`remote:${deviceId}`);
+    },
     setPowerSaveActive: (active) => {
       if (active && remotePowerBlockerId === null) {
         remotePowerBlockerId = powerSaveBlocker.start('prevent-app-suspension');
@@ -1373,6 +1408,7 @@ async function bootstrap(): Promise<void> {
     memoryReflector,
     browser: browserBroker,
     desktop: desktopBroker,
+    douyin: douyinBroker,
     favicons: faviconService,
     buddy: buddyWindowService,
     shortcuts: shortcutService,
@@ -1889,6 +1925,15 @@ async function bootstrap(): Promise<void> {
         .then(() => markBoot('desktop-broker-ready'))
         .catch((error) => {
           console.warn('[desktop] 后台初始化失败', error);
+        });
+      void douyinBroker
+        ?.initialize()
+        .then(() => {
+          piSkills.invalidateCache();
+          markBoot('douyin-broker-ready');
+        })
+        .catch((error) => {
+          console.warn('[douyin] 后台初始化失败', error);
         });
       void work
         ?.recover()
@@ -3032,6 +3077,7 @@ if (!hasLock) {
     browserBroker = null;
     const currentDesktop = desktopBroker;
     desktopBroker = null;
+    douyinBroker = null;
 
     const tasks: Array<() => Promise<unknown>> = [
       ...asyncQuitCleanups.splice(0),

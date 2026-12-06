@@ -1,11 +1,9 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowDown, History, Loader2, Sparkles, X } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import type { ChatAttachmentRef, Message } from '@opc/shared/domain';
 import type { DocPreviewSource } from '@opc/shared/ipc';
 import { useRemote } from '../app/RemoteContext';
-import { hapticTap } from '../native/androidBridge';
-import { DocPreviewDialog } from '../shared/DocPreviewDialog';
 import { MobileBuddyMark } from '../components/MobileBuddyMark';
 import { MobileComposer, type MobileComposerHandle } from '../components/MobileComposer';
 import {
@@ -17,14 +15,31 @@ import {
   RemoteAttachmentMedia,
   RemoteMediaBlock,
 } from '../components/MessageBlocks';
+import { hapticTap } from '../native/androidBridge';
+import { DocPreviewDialog } from '../shared/DocPreviewDialog';
+import { useMobileI18n } from '../shared/mobileI18n';
+import type { MobileAvatarSize } from '../styles/mobileAppearance';
 
 const EMPTY_MESSAGES: Message[] = [];
 
-const QUICK_PROMPTS = [
+const QUICK_PROMPTS_ZH = [
   '帮我总结一下今天电脑上的工作进度',
   '看看当前桌面浏览器正在打开什么页面',
   '每天早上 9 点帮我整理一份行业早报',
 ] as const;
+
+const QUICK_PROMPTS_EN = [
+  'Summarize my workspace progress on desktop today',
+  'Check what pages are open in my desktop browser',
+  'Send me a morning industry briefing at 9 AM daily',
+] as const;
+
+const HEADER_TOP_PAD: Record<MobileAvatarSize, string> = {
+  sm: 'pt-[calc(env(safe-area-inset-top,0px)+6.25rem)]',
+  md: 'pt-[calc(env(safe-area-inset-top,0px)+6.75rem)]',
+  lg: 'pt-[calc(env(safe-area-inset-top,0px)+7.5rem)]',
+  xl: 'pt-[calc(env(safe-area-inset-top,0px)+8rem)]',
+};
 
 function messagePlainText(msg: Message): string {
   if (msg.content && msg.content.length > 0) {
@@ -37,6 +52,7 @@ function messagePlainText(msg: Message): string {
 }
 
 export function MobileChatPage() {
+  const location = useLocation();
   const navigate = useNavigate();
   const {
     bridge,
@@ -49,12 +65,16 @@ export function MobileChatPage() {
     loadOlderMessages,
     loadingOlder,
   } = useRemote();
+  const { isEn, t } = useMobileI18n();
 
   const composerRef = useRef<MobileComposerHandle>(null);
   const [stagedAttachments, setStagedAttachments] = useState<ChatAttachmentRef[]>([]);
   const [uploading, setUploading] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
-  const [previewSource, setPreviewSource] = useState<{ source: DocPreviewSource; title: string } | null>(null);
+  const [previewSource, setPreviewSource] = useState<{
+    source: DocPreviewSource;
+    title: string;
+  } | null>(null);
   const [imageModal, setImageModal] = useState<{ src: string; title: string } | null>(null);
   const [atBottom, setAtBottom] = useState(true);
 
@@ -62,6 +82,7 @@ export function MobileChatPage() {
   const listEndRef = useRef<HTMLDivElement | null>(null);
   const imageDialogRef = useRef<HTMLDialogElement | null>(null);
   const lastCountRef = useRef(0);
+  const handledPrefillKeyRef = useRef<string | null>(null);
 
   const conversation = chatSnapshot?.conversations[0];
   const hasOlderMessages = Boolean(
@@ -73,6 +94,10 @@ export function MobileChatPage() {
     Boolean(activity) &&
     ['thinking', 'delegating', 'working', 'organizing', 'typing'].includes(activity!.phase);
   const canBrowserTakeover = connection.tier === 'browser_takeover';
+  const showTimestamps = prefs.showTimestamps ?? true;
+  const autoScrollChat = prefs.autoScrollChat ?? true;
+  const compactDensity = prefs.compactMessageDensity ?? false;
+  const quickPrompts = isEn ? QUICK_PROMPTS_EN : QUICK_PROMPTS_ZH;
 
   // Consume Android Share Intent payloads directly into composer.
   useEffect(() => {
@@ -83,7 +108,9 @@ export function MobileChatPage() {
       const bin = atob(pendingShare.dataBase64);
       const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-      const blob = new Blob([bytes], { type: pendingShare.mimeType || 'application/octet-stream' });
+      const blob = new Blob([bytes], {
+        type: pendingShare.mimeType || 'application/octet-stream',
+      });
       void bridge
         .uploadAttachment(blob, pendingShare.fileName, pendingShare.mimeType)
         .then((ref) => setStagedAttachments((prev) => [...prev, ref]))
@@ -93,11 +120,15 @@ export function MobileChatPage() {
   }, [bridge, connection.phase, consumePendingShare, pendingShare]);
 
   useEffect(() => {
+    if (!autoScrollChat) {
+      lastCountRef.current = messages.length;
+      return;
+    }
     if (atBottom || messages.length > lastCountRef.current) {
       listEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
     lastCountRef.current = messages.length;
-  }, [atBottom, messages.length, activity?.phase]);
+  }, [activity?.phase, atBottom, autoScrollChat, messages.length]);
 
   useEffect(() => {
     if (imageModal && imageDialogRef.current && !imageDialogRef.current.open) {
@@ -137,15 +168,16 @@ export function MobileChatPage() {
     }
   };
 
-  const handleSend = async (draft: string, attachments: ChatAttachmentRef[]) => {
+  const handleSend = useCallback(async (draft: string, attachments: ChatAttachmentRef[]) => {
     if (connection.phase !== 'connected') {
-      setBannerError('当前未连接到桌面端，请等待重连后再发送');
+      setBannerError(t('当前未连接到桌面端，请等待重连后再发送', 'Not connected to desktop Buddy yet'));
       return false;
     }
     void hapticTap('light');
     setBannerError(null);
     try {
-      const conversationId = conversation?.id || (await bridge.call<string>('chat.ensureAssistant'));
+      const conversationId =
+        conversation?.id || (await bridge.call<string>('chat.ensureAssistant'));
       setAtBottom(true);
       await bridge.call('chat.sendMessage', {
         conversationId,
@@ -154,14 +186,36 @@ export function MobileChatPage() {
       });
       if (attachments.length > 0) {
         const sentIds = new Set(attachments.map((attachment) => attachment.id));
-        setStagedAttachments((current) => current.filter((attachment) => !sentIds.has(attachment.id)));
+        setStagedAttachments((current) =>
+          current.filter((attachment) => !sentIds.has(attachment.id)),
+        );
       }
+      requestAnimationFrame(() => listEndRef.current?.scrollIntoView({ behavior: 'smooth' }));
       return true;
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : String(err));
       return false;
     }
-  };
+  }, [bridge, connection.phase, conversation?.id, t]);
+
+  // Consume Idea / deep-link prefill payload from router location.state once.
+  useEffect(() => {
+    const state = location.state as { prefillPrompt?: string; autoSend?: boolean } | null;
+    const prompt = state?.prefillPrompt?.trim();
+    if (!prompt) return;
+    if (handledPrefillKeyRef.current === location.key) return;
+    handledPrefillKeyRef.current = location.key;
+
+    const shouldAutoSend = Boolean(state?.autoSend);
+    navigate('/chat', { replace: true, state: null });
+    if (shouldAutoSend && connection.phase === 'connected') {
+      void handleSend(prompt, []).then((ok) => {
+        if (!ok) composerRef.current?.fillDraft(prompt, 'replace', { focus: false });
+      });
+    } else {
+      composerRef.current?.fillDraft(prompt, 'replace', { focus: true });
+    }
+  }, [connection.phase, handleSend, location.key, location.state, navigate]);
 
   const handleStop = async () => {
     void hapticTap('medium');
@@ -169,16 +223,25 @@ export function MobileChatPage() {
   };
 
   const openBrowser = useCallback(() => navigate('/browser'), [navigate]);
-  const previewImage = useCallback((src: string, title: string) => setImageModal({ src, title }), []);
-  const previewDoc = useCallback((source: DocPreviewSource, title: string) => setPreviewSource({ source, title }), []);
+  const previewImage = useCallback(
+    (src: string, title: string) => setImageModal({ src, title }),
+    [],
+  );
+  const previewDoc = useCallback(
+    (source: DocPreviewSource, title: string) => setPreviewSource({ source, title }),
+    [],
+  );
   const useBubbleAgent = prefs.chatStyle === 'bubble';
+  const topPadClass = prefs.buddyVisible
+    ? (HEADER_TOP_PAD[prefs.avatarSize] ?? HEADER_TOP_PAD.lg)
+    : 'pt-[calc(env(safe-area-inset-top,0px)+4rem)]';
 
   return (
     <div className="relative flex h-full min-h-0 flex-col bg-[var(--m-bg)]">
       {bannerError ? (
         <div
           role="alert"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--m-danger)]/20 bg-[var(--m-danger)]/10 px-4 py-2 text-xs text-[var(--m-danger)]"
+          className="relative z-30 flex shrink-0 items-center justify-between gap-2 border-b border-[var(--m-danger)]/20 bg-[var(--m-danger)]/10 px-4 py-2 text-xs text-[var(--m-danger)]"
         >
           <span className="min-w-0 flex-1">{bannerError}</span>
           <button
@@ -192,13 +255,17 @@ export function MobileChatPage() {
         </div>
       ) : null}
 
-      {/* Scrollable conversation stream */}
+      {/* Scrollable conversation stream (clears floating Buddy mascot smoothly) */}
       <main
         ref={scrollerRef}
         onScroll={handleScroll}
-        className="mobile-scroll-pane m-scroll min-h-0 flex-1 overflow-y-auto px-4 py-4"
+        className={`mobile-scroll-pane m-scroll min-h-0 flex-1 overflow-y-auto px-4 pb-5 ${topPadClass}`}
       >
-        <div className="mx-auto flex min-h-full max-w-2xl flex-col space-y-5">
+        <div
+          className={`mx-auto flex min-h-full max-w-2xl flex-col ${
+            compactDensity ? 'space-y-3' : 'space-y-5'
+          }`}
+        >
           {messages.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center py-6 text-center">
               <MobileBuddyMark
@@ -208,14 +275,17 @@ export function MobileChatPage() {
                 interactive
               />
               <h2 className="mt-4 text-lg font-semibold tracking-tight text-[var(--m-ink)]">
-                你好，我是 {assistantDisplayName}
+                {t(`你好，我是 ${assistantDisplayName}`, `Hi, I'm ${assistantDisplayName}`)}
               </h2>
               <p className="mt-1.5 max-w-xs text-[0.8125rem] leading-relaxed text-[var(--m-ink-tertiary)]">
-                随时给电脑发一条指令、拍照片或传文档，成品结果会直接送回手机查阅。
+                {t(
+                  '随时给电脑发一条指令、拍照片或传文档，成品结果会直接送回手机查阅。',
+                  'Send instructions, photos, or documents anytime—results sync right back to your phone.',
+                )}
               </p>
 
-              <div className="mt-6 flex w-full max-w-sm flex-col gap-2">
-                {QUICK_PROMPTS.map((prompt) => (
+              <div className="mt-6 flex w-full max-w-sm flex-col gap-2.5">
+                {quickPrompts.map((prompt) => (
                   <button
                     key={prompt}
                     type="button"
@@ -223,9 +293,9 @@ export function MobileChatPage() {
                       void hapticTap('light');
                       composerRef.current?.fillDraft(prompt);
                     }}
-                    className="mobile-touch-target flex items-center gap-2.5 rounded-2xl border border-[var(--m-border)] bg-[var(--m-surface)] px-3.5 py-2.5 text-left text-[0.8125rem] font-medium text-[var(--m-ink-secondary)] shadow-[var(--m-shadow-card)] transition hover:border-[var(--m-border-strong)] hover:text-[var(--m-ink)] active:scale-[0.99]"
+                    className="m-dashed-prompt-btn mobile-touch-target flex items-center gap-2.5 px-4 py-3 text-left text-[0.875rem] font-medium active:scale-[0.99]"
                   >
-                    <Sparkles size={14} className="shrink-0 text-[var(--m-accent)]" />
+                    <Sparkles size={15} className="shrink-0 text-[var(--m-action-link)]" />
                     <span className="min-w-0 flex-1">{prompt}</span>
                   </button>
                 ))}
@@ -239,14 +309,16 @@ export function MobileChatPage() {
                     type="button"
                     disabled={loadingOlder || connection.phase !== 'connected'}
                     onClick={() => void loadOlderMessages(conversation.id)}
-                    className="mobile-touch-target inline-flex items-center gap-1.5 rounded-full border border-[var(--m-border)] bg-[var(--m-surface)] px-3.5 text-xs font-medium text-[var(--m-ink-secondary)] shadow-[var(--m-shadow-card)] disabled:opacity-50"
+                    className="mobile-touch-target inline-flex items-center gap-1.5 rounded-full bg-[var(--m-surface-muted)] px-4 text-xs font-medium text-[var(--m-ink-secondary)] disabled:opacity-50"
                   >
                     {loadingOlder ? (
                       <Loader2 size={13} className="animate-spin" />
                     ) : (
                       <History size={13} />
                     )}
-                    {loadingOlder ? '正在同步更早历史记录…' : '加载更早消息与历史媒体'}
+                    {loadingOlder
+                      ? t('正在同步更早历史记录…', 'Syncing earlier messages…')
+                      : t('加载更早消息与历史媒体', 'Load earlier messages & media')}
                   </button>
                 </div>
               ) : null}
@@ -256,6 +328,8 @@ export function MobileChatPage() {
                 conversationId={conversation?.id}
                 assistantDisplayName={assistantDisplayName}
                 useBubbleAgent={useBubbleAgent}
+                showTimestamps={showTimestamps}
+                compactDensity={compactDensity}
                 canBrowserTakeover={canBrowserTakeover}
                 onPreviewImage={previewImage}
                 onPreviewDoc={previewDoc}
@@ -268,34 +342,38 @@ export function MobileChatPage() {
         </div>
       </main>
 
-      {/* Jump to latest button matching desktop MessageStream */}
-      {!atBottom && messages.length > 0 ? (
-        <button
-          type="button"
-          onClick={jumpToBottom}
-          aria-label="回到底部最新消息"
-          className="absolute bottom-[calc(env(safe-area-inset-bottom,0px)+6.75rem)] left-1/2 z-10 inline-flex min-h-[34px] -translate-x-1/2 items-center gap-1.5 rounded-full border border-[var(--m-border)] bg-[var(--m-surface)] px-3.5 text-xs font-medium text-[var(--m-ink-secondary)] shadow-[var(--m-shadow-popover)]"
-        >
-          <ArrowDown size={14} />
-          回到底部
-        </button>
-      ) : null}
+      {/* Composer anchor wrapper so Jump-to-latest hovers cleanly above input capsule */}
+      <div className="relative shrink-0">
+        {!atBottom && messages.length > 0 ? (
+          <button
+            type="button"
+            onClick={jumpToBottom}
+            aria-label={t('回到底部最新消息', 'Scroll to bottom')}
+            className="absolute -top-14 left-1/2 z-10 inline-flex size-10 -translate-x-1/2 items-center justify-center rounded-full bg-[var(--m-bubble-user)] text-[var(--m-bubble-user-ink)] ring-1 ring-[var(--m-border)] shadow-[var(--m-shadow-float)] transition active:scale-92"
+          >
+            <ArrowDown size={19} strokeWidth={2.2} aria-hidden="true" />
+          </button>
+        ) : null}
 
-      <MobileComposer
-        ref={composerRef}
-        stagedAttachments={stagedAttachments}
-        onRemoveAttachment={(id) =>
-          setStagedAttachments((prev) => prev.filter((item) => item.id !== id))
-        }
-        onUploadFiles={handleUploadFiles}
-        onSend={handleSend}
-        onStop={handleStop}
-        onOpenBrowser={openBrowser}
-        onError={setBannerError}
-        uploading={uploading}
-        isBusy={isBusy}
-        canBrowserTakeover={canBrowserTakeover}
-      />
+        <MobileComposer
+          ref={composerRef}
+          stagedAttachments={stagedAttachments}
+          onRemoveAttachment={(id) =>
+            setStagedAttachments((prev) => prev.filter((item) => item.id !== id))
+          }
+          onPreviewAttachment={(att) =>
+            previewDoc({ kind: 'staged', attachmentId: att.id }, att.name)
+          }
+          onUploadFiles={handleUploadFiles}
+          onSend={handleSend}
+          onStop={handleStop}
+          onOpenBrowser={openBrowser}
+          onError={setBannerError}
+          uploading={uploading}
+          isBusy={isBusy}
+          canBrowserTakeover={canBrowserTakeover}
+        />
+      </div>
 
       <DocPreviewDialog
         source={previewSource?.source ?? null}
@@ -311,14 +389,14 @@ export function MobileChatPage() {
           if (imageDialogRef.current) imageDialogRef.current.returnValue = '';
           setImageModal(null);
         }}
-        className="m-auto max-h-[88dvh] max-w-[94vw] rounded-2xl border border-[var(--m-border)] bg-[var(--m-surface)] p-2 shadow-2xl backdrop:bg-black/75"
+        className="m-auto max-h-[88dvh] max-w-[94vw] rounded-[24px] bg-[var(--m-surface)] p-2 shadow-2xl backdrop:bg-black/75"
       >
         {imageModal ? (
           <div className="relative">
             <img
               src={imageModal.src}
               alt={imageModal.title}
-              className="max-h-[80dvh] rounded-xl object-contain"
+              className="max-h-[80dvh] rounded-2xl object-contain"
             />
             <button
               type="button"
@@ -340,6 +418,8 @@ interface MobileMessageListProps {
   conversationId?: string;
   assistantDisplayName: string;
   useBubbleAgent: boolean;
+  showTimestamps: boolean;
+  compactDensity: boolean;
   canBrowserTakeover: boolean;
   onPreviewImage: (src: string, title: string) => void;
   onPreviewDoc: (source: DocPreviewSource, title: string) => void;
@@ -352,12 +432,17 @@ const MobileMessageList = memo(function MobileMessageList({
   conversationId,
   assistantDisplayName,
   useBubbleAgent,
+  showTimestamps,
+  compactDensity,
   canBrowserTakeover,
   onPreviewImage,
   onPreviewDoc,
   onOpenBrowser,
   onError,
 }: MobileMessageListProps) {
+  let lastShownTime = '';
+  const rowGapCls = compactDensity ? 'space-y-1.5' : 'space-y-2.5';
+
   return (
     <>
       {messages.map((msg) => {
@@ -366,20 +451,143 @@ const MobileMessageList = memo(function MobileMessageList({
         if (msg.kind === 'system') {
           return (
             <div key={msg.id} className="flex justify-center py-1">
-              <span className="rounded-full border border-[var(--m-border)] bg-[var(--m-surface-muted)] px-3 py-1 text-[0.6875rem] text-[var(--m-ink-tertiary)]">
+              <span className="rounded-full bg-[var(--m-surface-muted)] px-3 py-1 text-[0.6875rem] text-[var(--m-ink-tertiary)]">
                 {msg.text}
               </span>
             </div>
           );
         }
 
+        const timeDivider = showTimestamps
+          ? msg.timeHeader ||
+            (msg.timestamp && msg.timestamp !== lastShownTime ? msg.timestamp : null)
+          : null;
+        if (msg.timestamp) {
+          lastShownTime = msg.timestamp;
+        }
+
         if (isUser) {
           return (
-            <div key={msg.id} className="flex flex-col items-end">
-              <div className="buddy-user-bubble max-w-[85%] rounded-[20px] rounded-br-[6px] px-4 py-2.5 text-[0.9375rem] leading-[1.6] break-words">
-                {msg.text?.trim() ? <div className="whitespace-pre-wrap">{msg.text}</div> : null}
+            <div key={msg.id} className={rowGapCls}>
+              {timeDivider ? (
+                <div className="py-1 text-center text-[12px] font-medium text-[var(--m-ink-tertiary)]">
+                  {timeDivider}
+                </div>
+              ) : null}
+              <div className="flex flex-col items-end">
+                <div className="buddy-user-bubble max-w-[82%] rounded-[22px] px-4 py-2.5 text-[0.96875rem] leading-[1.55] break-words">
+                  {msg.text?.trim() ? <div className="whitespace-pre-wrap">{msg.text}</div> : null}
+                  {msg.attachments && msg.attachments.length > 0 ? (
+                    <div className="mt-2 flex w-full flex-col items-end gap-2">
+                      {msg.attachments.map((att) => (
+                        <RemoteAttachmentMedia
+                          key={att.id}
+                          conversationId={conversationId}
+                          messageId={msg.id}
+                          attachment={att}
+                          onPreviewImage={onPreviewImage}
+                          onOpenDoc={onPreviewDoc}
+                        />
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          );
+        }
+
+        const plainText = messagePlainText(msg);
+        const showIdentityHeader =
+          !useBubbleAgent ||
+          (Boolean(msg.senderName) &&
+            msg.senderId !== 'router' &&
+            msg.senderName !== assistantDisplayName);
+
+        return (
+          <div key={msg.id} className={rowGapCls}>
+            {timeDivider ? (
+              <div className="py-1 text-center text-[12px] font-medium text-[var(--m-ink-tertiary)]">
+                {timeDivider}
+              </div>
+            ) : null}
+            <article
+              className={
+                useBubbleAgent
+                  ? `m-assistant-bubble max-w-[90%] ${compactDensity ? 'px-3.5 py-2.5' : 'px-4 py-3.5'}`
+                  : 'min-w-0 max-w-full'
+              }
+            >
+              {showIdentityHeader ? (
+                <div className="mb-1.5 flex items-center gap-2">
+                  <MobileBuddyMark size="xs" animated={false} showShadow={false} showAura={false} />
+                  <span className="text-xs font-semibold text-[var(--m-ink-secondary)]">
+                    {msg.senderId === 'router'
+                      ? assistantDisplayName
+                      : msg.senderName || assistantDisplayName}
+                  </span>
+                  {showTimestamps && msg.timestamp ? (
+                    <span className="text-[0.6875rem] text-[var(--m-ink-quaternary)]">
+                      {msg.timestamp}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+
+              <div className="min-w-0 space-y-2.5">
+                {msg.content && msg.content.length > 0 ? (
+                  msg.content.map((block, idx) => {
+                    if (block.type === 'markdown') {
+                      return (
+                        <MarkdownProse
+                          key={idx}
+                          content={block.text}
+                          onPreviewImage={onPreviewImage}
+                        />
+                      );
+                    }
+                    if (block.type === 'image' || block.type === 'video' || block.type === 'audio') {
+                      return (
+                        <RemoteMediaBlock
+                          key={idx}
+                          block={block}
+                          onPreview={onPreviewImage}
+                        />
+                      );
+                    }
+                    if (block.type === 'file') {
+                      return (
+                        <ArtifactFileButton
+                          key={idx}
+                          block={block}
+                          onOpenPreview={onPreviewDoc}
+                        />
+                      );
+                    }
+                    if (block.type === 'approval') {
+                      return (
+                        <ApprovalBlockCard
+                          key={block.reportId}
+                          block={block}
+                          canBrowserTakeover={canBrowserTakeover}
+                          onOpenTakeover={onOpenBrowser}
+                        />
+                      );
+                    }
+                    if (block.type === 'workflow' && block.kind === 'question') {
+                      return <QuestionBlockCard key={block.reportId} block={block} />;
+                    }
+                    return null;
+                  })
+                ) : (
+                  <MarkdownProse
+                    content={msg.text || ''}
+                    onPreviewImage={onPreviewImage}
+                  />
+                )}
+
                 {msg.attachments && msg.attachments.length > 0 ? (
-                  <div className="mt-2 flex flex-col items-end gap-2">
+                  <div className="flex flex-col items-start gap-2">
                     {msg.attachments.map((att) => (
                       <RemoteAttachmentMedia
                         key={att.id}
@@ -393,106 +601,12 @@ const MobileMessageList = memo(function MobileMessageList({
                   </div>
                 ) : null}
               </div>
-            </div>
-          );
-        }
 
-        const plainText = messagePlainText(msg);
-        const timeLabel = msg.timestamp || '';
-
-        return (
-          <article
-            key={msg.id}
-            className={
-              useBubbleAgent
-                ? 'max-w-[92%] rounded-[20px] rounded-bl-[6px] border border-[var(--m-border)] bg-[var(--m-surface)] px-4 py-3 shadow-[var(--m-shadow-card)]'
-                : 'min-w-0 max-w-full'
-            }
-          >
-            {/* Subtle Identity Strip (Meta Muse + Desktop Buddy editorial cadence) */}
-            <div className="mb-1.5 flex items-center gap-2">
-              <MobileBuddyMark size="xs" animated={false} showShadow={false} showAura={false} />
-              <span className="text-xs font-semibold text-[var(--m-ink-secondary)]">
-                {msg.senderId === 'router' ? assistantDisplayName : msg.senderName || assistantDisplayName}
-              </span>
-              {timeLabel ? (
-                <span className="text-[0.6875rem] text-[var(--m-ink-quaternary)]">{timeLabel}</span>
+              {!msg.streaming ? (
+                <AssistantMessageFooter plainText={plainText} onError={onError} />
               ) : null}
-            </div>
-
-            <div className="min-w-0 space-y-2.5">
-              {msg.content && msg.content.length > 0 ? (
-                msg.content.map((block, idx) => {
-                  if (block.type === 'markdown') {
-                    return (
-                      <MarkdownProse
-                        key={idx}
-                        content={block.text}
-                        onPreviewImage={onPreviewImage}
-                      />
-                    );
-                  }
-                  if (block.type === 'image' || block.type === 'video' || block.type === 'audio') {
-                    return (
-                      <RemoteMediaBlock
-                        key={idx}
-                        block={block}
-                        onPreview={onPreviewImage}
-                      />
-                    );
-                  }
-                  if (block.type === 'file') {
-                    return (
-                      <ArtifactFileButton
-                        key={idx}
-                        block={block}
-                        onOpenPreview={onPreviewDoc}
-                        onPreviewImage={onPreviewImage}
-                      />
-                    );
-                  }
-                  if (block.type === 'approval') {
-                    return (
-                      <ApprovalBlockCard
-                        key={block.reportId}
-                        block={block}
-                        canBrowserTakeover={canBrowserTakeover}
-                        onOpenTakeover={onOpenBrowser}
-                      />
-                    );
-                  }
-                  if (block.type === 'workflow' && block.kind === 'question') {
-                    return <QuestionBlockCard key={block.reportId} block={block} />;
-                  }
-                  return null;
-                })
-              ) : (
-                <MarkdownProse
-                  content={msg.text || ''}
-                  onPreviewImage={onPreviewImage}
-                />
-              )}
-
-              {msg.attachments && msg.attachments.length > 0 ? (
-                <div className="flex flex-wrap gap-2">
-                  {msg.attachments.map((att) => (
-                    <RemoteAttachmentMedia
-                      key={att.id}
-                      conversationId={conversationId}
-                      messageId={msg.id}
-                      attachment={att}
-                      onPreviewImage={onPreviewImage}
-                      onOpenDoc={onPreviewDoc}
-                    />
-                  ))}
-                </div>
-              ) : null}
-            </div>
-
-            {!msg.streaming ? (
-              <AssistantMessageFooter plainText={plainText} onError={onError} />
-            ) : null}
-          </article>
+            </article>
+          </div>
         );
       })}
     </>

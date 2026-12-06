@@ -133,6 +133,20 @@ export interface QrCodeChatBlock {
   note?: string;
 }
 
+export interface DouyinApprovalMetadata {
+  action: 'takeover' | 'write';
+  kind?: 'login' | 'publish' | 'comment' | 'update' | 'delete' | 'other';
+  accountLabel?: string;
+  instructions?: string;
+  verificationUrl?: string;
+  qrImage?: { taskId: string; relPath: string };
+  expiresAt?: string;
+  retryAfterSeconds?: number;
+  commandPreview?: string;
+  dryRunOutput?: string;
+  mediaPreview?: { taskId: string; relPath: string; kind: 'video' | 'image' };
+}
+
 /** Ordered, renderer-safe content in an assistant reply. */
 export type ChatContentBlock =
   | { type: 'markdown'; text: string }
@@ -164,6 +178,7 @@ export type ChatContentBlock =
         sessionId?: string;
         screenshot?: { taskId: string; relPath: string };
       };
+      douyin?: DouyinApprovalMetadata;
       shell?: { command: string; cwd?: string };
       title: string;
       body: string;
@@ -1179,6 +1194,91 @@ export interface DecisionClassifyResult {
 /** ── Speech (ASR / TTS) ────────────────────────────────────────────────── */
 
 export type SpeechLanguage = 'auto' | 'zh' | 'en';
+
+export type SpeechStreamMode = 'realtime' | 'vad-chunked';
+
+/**
+ * Metadata registry for all ASR wire protocols supported across providers.
+ * Used uniformly by the main speech service, the Settings → Voice page, and
+ * batch-HTTP fallback routing for workspace audio transcription.
+ */
+export const SPEECH_ASR_PROTOCOL_META = {
+  'volcengine-sauc-asr': { mode: 'realtime', batchHttp: false },
+  'dashscope-realtime-asr': { mode: 'realtime', batchHttp: false },
+  'dashscope-funasr-realtime': { mode: 'realtime', batchHttp: false },
+  'openai-realtime-asr': { mode: 'realtime', batchHttp: false },
+  'xiaomi-audio': { mode: 'vad-chunked', batchHttp: true },
+  'openai-audio': { mode: 'vad-chunked', batchHttp: true },
+} as const satisfies Record<string, { mode: SpeechStreamMode; batchHttp: boolean }>;
+
+export type SpeechProtocol = keyof typeof SPEECH_ASR_PROTOCOL_META;
+
+export const SPEECH_PROTOCOLS = Object.keys(
+  SPEECH_ASR_PROTOCOL_META,
+) as readonly SpeechProtocol[];
+
+export function normalizeSpeechProtocol(value: string | undefined): SpeechProtocol {
+  return SPEECH_PROTOCOLS.find((protocol) => protocol === value) ?? 'xiaomi-audio';
+}
+
+export function speechProtocolMode(protocol: string | undefined): SpeechStreamMode {
+  return SPEECH_ASR_PROTOCOL_META[normalizeSpeechProtocol(protocol)].mode;
+}
+
+export function isBatchHttpSpeechProtocol(protocol: string | undefined): boolean {
+  return SPEECH_ASR_PROTOCOL_META[normalizeSpeechProtocol(protocol)].batchHttp;
+}
+
+export interface SpeechStreamStartInput {
+  language?: SpeechLanguage;
+  /** Explicit model; omitted means the configured default ASR model. */
+  modelId?: string;
+}
+
+export interface SpeechStreamStartResult {
+  ok: boolean;
+  sessionId?: string;
+  mode?: SpeechStreamMode;
+  /** Target PCM16 mono sample rate expected from renderer capture (16000 Hz). */
+  sampleRate?: number;
+  model?: string;
+  error?: string;
+}
+
+export interface SpeechStreamStopResult {
+  ok: boolean;
+  error?: string;
+}
+
+export type SpeechStreamEvent =
+  | {
+      sessionId: string;
+      type: 'status';
+      status: 'connecting' | 'listening' | 'flushing';
+    }
+  | {
+      sessionId: string;
+      type: 'partial';
+      itemId: string;
+      text: string;
+    }
+  | {
+      sessionId: string;
+      type: 'commit';
+      itemId: string;
+      text: string;
+    }
+  | {
+      sessionId: string;
+      type: 'error';
+      error: string;
+      fatal: boolean;
+    }
+  | {
+      sessionId: string;
+      type: 'ended';
+      totalSeconds?: number;
+    };
 
 export interface SpeechTranscribeInput {
   /** Raw audio bytes, never a data URL: the renderer records and sends WAV. */

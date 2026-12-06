@@ -1,531 +1,565 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { CalendarClock, Pause, Play, Plus, RefreshCw, Trash2, X } from 'lucide-react';
-import type { RouterSchedule, RouterScheduleRule } from '@opc/shared/domain';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ChevronDown, Plus, RefreshCw, SearchX, Sparkles } from 'lucide-react';
+import type {
+  RouterSchedule,
+  RouterScheduleDraft,
+  RouterScheduleOccurrence,
+} from '@opc/shared/domain';
+import {
+  formatSyncClock,
+  groupVisibleSchedules,
+  isFinishedSchedule,
+  sortSchedulesForDisplay,
+  type ScheduleFilter,
+  type ScheduleTemplatePreset,
+} from '@opc/shared/schedules';
+import { useDockVisible } from '../app/MobileShell';
 import { useRemote } from '../app/RemoteContext';
+import { MobileBuddyMark } from '../components/MobileBuddyMark';
+import { MobileNextRunHero } from '../components/MobileNextRunHero';
+import { MobileScheduleCard } from '../components/MobileScheduleCard';
+import { MobileScheduleDetailSheet } from '../components/MobileScheduleDetailSheet';
+import { MobileScheduleFilterBar } from '../components/MobileScheduleFilterBar';
+import { MobileScheduleOverview } from '../components/MobileScheduleOverview';
+import {
+  MobileScheduleSheet,
+  type MobileScheduleSeedSource,
+} from '../components/MobileScheduleSheet';
 import { hapticTap } from '../native/androidBridge';
-
-const WEEKDAY_ITEMS: readonly { day: number; label: string }[] = [
-  { day: 1, label: '周一' },
-  { day: 2, label: '周二' },
-  { day: 3, label: '周三' },
-  { day: 4, label: '周四' },
-  { day: 5, label: '周五' },
-  { day: 6, label: '周六' },
-  { day: 7, label: '周日' },
-];
-
-const WEEKDAY_SHORT: Record<number, string> = {
-  1: '一',
-  2: '二',
-  3: '三',
-  4: '四',
-  5: '五',
-  6: '六',
-  7: '日',
-};
-
-function describeRule(rule: RouterScheduleRule): string {
-  switch (rule.kind) {
-    case 'once':
-      return `单次 · ${new Date(rule.at).toLocaleString()}`;
-    case 'daily':
-      return `每天 ${rule.time}`;
-    case 'weekdays':
-      return `工作日 ${rule.time}`;
-    case 'weekly':
-      return `每周${rule.daysOfWeek.map((d) => WEEKDAY_SHORT[d] ?? d).join('、')} ${rule.time}`;
-    case 'monthly':
-      return `每月 ${rule.dayOfMonth} 日 ${rule.time}`;
-  }
-}
+import { useMobileI18n } from '../shared/mobileI18n';
+import { MOBILE_SCHEDULE_QUICK_TEMPLATES } from '../shared/mobileScheduleI18n';
 
 /**
- * Scheduled routines & recurring reports manager with native bottom-sheet creation
- * and weekly/daily/weekday/once cadence support.
+ * Editorial Mobile Schedules page aligned with the Figma prototype:
+ * warm paper palette, espresso countdown Hero + 7-day cadence calendar,
+ * 3-column execution overview, sliding filter bar, switchable cards,
+ * rich detail drawer, floating New Plan FAB, and 5-cadence create/edit sheet.
  */
 export function MobileSchedulesPage() {
-  const { bridge, connection } = useRemote();
+  const { bridge, connection, assistantDisplayName } = useRemote();
+  const dockVisible = useDockVisible();
+  const { isEn, t } = useMobileI18n();
   const [schedules, setSchedules] = useState<RouterSchedule[]>([]);
+  const [occurrences, setOccurrences] = useState<Record<string, RouterScheduleOccurrence[]>>({});
   const [loading, setLoading] = useState(false);
+  const [syncedAtMs, setSyncedAtMs] = useState(() => Date.now());
   const [error, setError] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const [createOpen, setCreateOpen] = useState(false);
-  const [title, setTitle] = useState('');
-  const [instruction, setInstruction] = useState('');
-  const [kind, setKind] = useState<'daily' | 'weekdays' | 'weekly' | 'once'>('daily');
-  const [daysOfWeek, setDaysOfWeek] = useState<number[]>([1, 3, 5]);
-  const [time, setTime] = useState('09:00');
-  const [onceAt, setOnceAt] = useState('');
-  const [creating, setCreating] = useState(false);
+  const [filter, setFilter] = useState<ScheduleFilter>('all');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [finishedExpanded, setFinishedExpanded] = useState(false);
+  const [collapsedInSearchQuery, setCollapsedInSearchQuery] = useState<string | null>(null);
 
-  const [cancelTarget, setCancelTarget] = useState<RouterSchedule | null>(null);
+  const [detailScheduleId, setDetailScheduleId] = useState<string | null>(null);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [editing, setEditing] = useState<RouterSchedule | null>(null);
+  const [seed, setSeed] = useState<ScheduleTemplatePreset | MobileScheduleSeedSource | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [sheetError, setSheetError] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
 
-  const createDialogRef = useRef<HTMLDialogElement | null>(null);
-  const cancelDialogRef = useRef<HTMLDialogElement | null>(null);
-  const createTitleId = useId();
-  const cancelTitleId = useId();
-
-  useEffect(() => {
-    const dialog = createDialogRef.current;
-    if (!dialog) return;
-    if (createOpen) {
-      if (!dialog.open) dialog.showModal();
-    } else if (dialog.open) {
-      dialog.close();
-    }
-  }, [createOpen]);
+  const notify = useCallback((text: string) => {
+    setToast({ id: Date.now(), text });
+  }, []);
 
   useEffect(() => {
-    const dialog = cancelDialogRef.current;
-    if (!dialog) return;
-    if (cancelTarget) {
-      if (!dialog.open) dialog.showModal();
-    } else if (dialog.open) {
-      dialog.close();
-    }
-  }, [cancelTarget]);
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 2000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
 
-  const loadSchedules = useCallback(async () => {
-    if (connection.phase !== 'connected') return;
-    setLoading(true);
-    setError(null);
-    try {
-      const list = await bridge.call<RouterSchedule[]>('router.listSchedules');
-      setSchedules(list);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [bridge, connection.phase]);
+  const loadSchedules = useCallback(
+    async (withToast = false) => {
+      if (connection.phase !== 'connected') return;
+      setLoading(true);
+      setError(null);
+      try {
+        const list = await bridge.call<RouterSchedule[]>('router.listSchedules');
+        setSchedules(list);
+        const historyPairs = await Promise.all(
+          list.map(async (item) => {
+            try {
+              const rows = await bridge.call<RouterScheduleOccurrence[]>(
+                'router.listScheduleOccurrences',
+                { id: item.id },
+              );
+              return [item.id, rows] as const;
+            } catch {
+              return [item.id, [] as RouterScheduleOccurrence[]] as const;
+            }
+          }),
+        );
+        setOccurrences(Object.fromEntries(historyPairs));
+        setSyncedAtMs(Date.now());
+        if (withToast) notify(t('已同步最新状态', 'Schedules synced'));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [bridge, connection.phase, notify, t],
+  );
 
   useEffect(() => {
     void loadSchedules();
-    return bridge.on('router:scheduleChanged', () => {
+    const unsub = bridge.on('router:scheduleChanged', () => {
       void loadSchedules();
     });
+    const ticker = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => {
+      unsub();
+      window.clearInterval(ticker);
+    };
   }, [bridge, loadSchedules]);
 
-  const handleTogglePause = async (item: RouterSchedule) => {
+  const activeSchedules = useMemo(
+    () => schedules.filter((item) => item.status === 'active'),
+    [schedules],
+  );
+  const pausedSchedules = useMemo(
+    () => schedules.filter((item) => item.status === 'paused'),
+    [schedules],
+  );
+  const finishedSchedules = useMemo(
+    () => schedules.filter((item) => isFinishedSchedule(item)),
+    [schedules],
+  );
+
+  const counts: Record<ScheduleFilter, number> = useMemo(
+    () => ({
+      all: schedules.length,
+      active: activeSchedules.length,
+      paused: pausedSchedules.length,
+      finished: finishedSchedules.length,
+    }),
+    [activeSchedules.length, finishedSchedules.length, pausedSchedules.length, schedules.length],
+  );
+
+  const nextUpcoming = useMemo(
+    () =>
+      activeSchedules
+        .filter((s): s is RouterSchedule & { nextRunAt: number } => typeof s.nextRunAt === 'number')
+        .sort((a, b) => a.nextRunAt - b.nextRunAt)[0] ?? null,
+    [activeSchedules],
+  );
+
+  const effectiveFilter: ScheduleFilter = searchOpen ? 'all' : filter;
+  const { allMatches, live, finished } = useMemo(
+    () => groupVisibleSchedules(schedules, effectiveFilter, query),
+    [effectiveFilter, query, schedules],
+  );
+
+  const sortedLive = useMemo(() => sortSchedulesForDisplay(live, 'live'), [live]);
+  const sortedRunning = useMemo(
+    () => sortedLive.filter((s) => s.status === 'active'),
+    [sortedLive],
+  );
+  const sortedPaused = useMemo(
+    () => sortedLive.filter((s) => s.status === 'paused'),
+    [sortedLive],
+  );
+  const sortedFinished = useMemo(
+    () => sortSchedulesForDisplay(finished, 'finished'),
+    [finished],
+  );
+
+  const normalizedQuery = query.trim();
+  const hasSearchQuery = normalizedQuery.length > 0;
+  const finishedSectionOpen = hasSearchQuery
+    ? collapsedInSearchQuery !== normalizedQuery
+    : finishedExpanded;
+
+  const toggleFinishedSection = () => {
     void hapticTap('light');
-    try {
-      const nextStatus = item.status === 'active' ? 'paused' : 'active';
-      await bridge.call('router.updateSchedule', { id: item.id, patch: { status: nextStatus } });
-      await loadSchedules();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+    if (hasSearchQuery) {
+      setCollapsedInSearchQuery((prev) => (prev === normalizedQuery ? null : normalizedQuery));
+      return;
     }
+    setFinishedExpanded((prev) => !prev);
   };
 
-  const confirmCancelSchedule = async () => {
-    if (!cancelTarget) return;
-    const targetId = cancelTarget.id;
-    setCancelTarget(null);
-    void hapticTap('medium');
-    try {
-      await bridge.call('router.cancelSchedule', { id: targetId });
-      await loadSchedules();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+  const openCreate = (preset: ScheduleTemplatePreset | MobileScheduleSeedSource | null = null) => {
+    void hapticTap('light');
+    setDetailScheduleId(null);
+    setEditing(null);
+    setSeed(preset);
+    setSheetError(null);
+    setSheetOpen(true);
   };
 
-  const toggleWeekday = (day: number) => {
-    void hapticTap('light');
-    setDaysOfWeek((prev) => {
-      if (prev.includes(day)) {
-        return prev.length > 1 ? prev.filter((d) => d !== day) : prev;
-      }
-      return [...prev, day].sort((a, b) => a - b);
+  const openEdit = (item: RouterSchedule) => {
+    setDetailScheduleId(null);
+    setEditing(item);
+    setSeed(null);
+    setSheetError(null);
+    setSheetOpen(true);
+  };
+
+  const openDuplicate = (item: RouterSchedule) => {
+    openCreate({
+      title: item.title,
+      instruction: item.instruction,
+      rule: item.rule,
+      timezone: item.timezone,
     });
   };
 
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!title.trim() || !instruction.trim()) return;
-    setCreating(true);
-    setError(null);
+  const handleSave = async (draft: RouterScheduleDraft) => {
+    setSaving(true);
+    setSheetError(null);
     try {
-      let rule: RouterScheduleRule;
-      if (kind === 'once') {
-        const at = new Date(onceAt).getTime();
-        if (!Number.isFinite(at) || at <= Date.now()) {
-          throw new Error('单次计划时间必须晚于当前时间');
-        }
-        rule = { kind: 'once', at };
-      } else if (kind === 'weekly') {
-        if (daysOfWeek.length === 0) {
-          throw new Error('请至少选择一个星期执行日');
-        }
-        rule = { kind: 'weekly', time, daysOfWeek };
+      if (editing) {
+        await bridge.call('router.updateSchedule', { id: editing.id, patch: draft });
+        notify(t(`已更新「${draft.title}」`, `Updated “${draft.title}”`));
       } else {
-        rule = { kind, time };
+        await bridge.call('router.createSchedule', draft);
+        notify(t(`已创建「${draft.title}」`, `Created “${draft.title}”`));
       }
-      await bridge.call('router.createSchedule', {
-        title: title.trim(),
-        instruction: instruction.trim(),
-        rule,
-        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      });
-      setTitle('');
-      setInstruction('');
-      setCreateOpen(false);
+      setSheetOpen(false);
+      setEditing(null);
+      setSeed(null);
       void hapticTap('medium');
       await loadSchedules();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setSheetError(err instanceof Error ? err.message : String(err));
     } finally {
-      setCreating(false);
+      setSaving(false);
     }
   };
 
+  const handleTogglePause = async (item: RouterSchedule) => {
+    setError(null);
+    try {
+      const nextStatus = item.status === 'active' ? 'paused' : 'active';
+      await bridge.call('router.updateSchedule', { id: item.id, patch: { status: nextStatus } });
+      notify(
+        nextStatus === 'paused'
+          ? t(`已暂停「${item.title}」`, `Paused “${item.title}”`)
+          : t(`「${item.title}」已恢复运行`, `Resumed “${item.title}”`),
+      );
+      await loadSchedules();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleCancelSchedule = async (item: RouterSchedule) => {
+    setError(null);
+    try {
+      await bridge.call('router.cancelSchedule', { id: item.id });
+      setDetailScheduleId(null);
+      notify(t(`已取消「${item.title}」`, `Cancelled “${item.title}”`));
+      await loadSchedules();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const detailSchedule = useMemo(
+    () => schedules.find((item) => item.id === detailScheduleId) ?? null,
+    [detailScheduleId, schedules],
+  );
+
+  let cardIndex = 0;
+  const renderCard = (item: RouterSchedule) => (
+    <MobileScheduleCard
+      key={item.id}
+      schedule={item}
+      occurrences={occurrences[item.id] ?? []}
+      nowMs={nowMs}
+      onOpen={() => setDetailScheduleId(item.id)}
+      onTogglePause={() => void handleTogglePause(item)}
+      style={{ animationDelay: `${Math.min(cardIndex++, 6) * 45}ms` }}
+    />
+  );
+
   return (
-    <div className="mobile-scroll-pane min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-8">
-      <div className="mx-auto w-full max-w-2xl space-y-4">
-        {/* Content-first title & action bar */}
-        <header className="flex items-center justify-between gap-3 px-0.5">
-          <div className="min-w-0">
-            <h1 className="text-lg font-semibold tracking-tight text-[var(--m-ink)]">定时计划</h1>
-            <p className="mt-0.5 text-xs text-[var(--m-ink-tertiary)]">
-              由桌面 Buddy 准点自动唤醒并向你汇报结果
-            </p>
-          </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
-              aria-label="刷新计划列表"
-              onClick={() => {
-                void hapticTap('light');
-                void loadSchedules();
-              }}
-              className="mobile-touch-target inline-flex items-center justify-center rounded-full border border-[var(--m-border)] bg-[var(--m-surface)] px-2.5 text-[var(--m-ink-secondary)]"
-            >
-              <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />
-            </button>
-            <button
-              type="button"
-              disabled={connection.phase !== 'connected'}
-              onClick={() => {
-                void hapticTap('light');
-                setCreateOpen(true);
-              }}
-              className="buddy-send-button mobile-touch-target inline-flex items-center gap-1 rounded-full px-3.5 text-xs font-semibold disabled:opacity-40"
-            >
-              <Plus size={15} />
-              新建计划
-            </button>
-          </div>
-        </header>
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--m-sched-paper)] text-[var(--m-sched-ink)]">
+      <div className="mobile-scroll-pane min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-28">
+        <div className="mx-auto w-full max-w-[520px]">
+          <MobileNextRunHero
+            schedules={schedules}
+            nextUpcoming={nextUpcoming}
+            nowMs={nowMs}
+            assistantDisplayName={assistantDisplayName}
+            onOpenSchedule={(target) => setDetailScheduleId(target.id)}
+          />
 
-        {error ? (
-          <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-[var(--m-danger)]">
-            {error}
-          </div>
-        ) : null}
+          <MobileScheduleOverview schedules={schedules} occurrences={occurrences} nowMs={nowMs} />
 
-        {schedules.length === 0 ? (
-          <div className="rounded-2xl border border-[var(--m-border)] bg-[var(--m-surface)] px-5 py-8 text-center">
-            <div className="mx-auto mb-3 flex size-11 items-center justify-center rounded-2xl bg-[var(--m-surface-muted)] text-[var(--m-accent)]">
-              <CalendarClock size={20} />
-            </div>
-            <p className="text-sm font-medium text-[var(--m-ink)]">还没有定时计划</p>
-            <p className="mt-1.5 text-xs leading-relaxed text-[var(--m-ink-tertiary)]">
-              点击右上角「新建计划」，或直接在对话里说「每天早上 9 点帮我汇总行业早报」。
-            </p>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {schedules.map((item) => (
-              <article
-                key={item.id}
-                className="rounded-2xl border border-[var(--m-border)] bg-[var(--m-surface)] p-4 shadow-[var(--m-shadow-card)]"
+          {/* Plans List Section */}
+          <section className="mt-8">
+            <div className="flex items-end justify-between px-1">
+              <div>
+                <h1 className="text-[24px] leading-none font-semibold tracking-[-0.03em] text-[var(--m-sched-ink)]">
+                  {t('我的计划', 'My Schedules')}
+                </h1>
+                <p className="mt-2 text-[12px] text-[var(--m-sched-ink-3)] tabular-nums">
+                  {t(
+                    `${counts.active} 个运行中，共 ${counts.all} 个计划`,
+                    `${counts.active} active · ${counts.all} total`,
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label={t('同步定时计划', 'Sync schedules')}
+                disabled={loading || connection.phase !== 'connected'}
+                onClick={() => {
+                  void hapticTap('light');
+                  void loadSchedules(true);
+                }}
+                className="-mr-1 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[12px] tabular-nums text-[var(--m-sched-ink-3)] active:bg-[var(--m-sched-ink)]/5 disabled:opacity-50"
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <h2 className="text-sm font-semibold text-[var(--m-ink)]">{item.title}</h2>
-                    <div className="mt-0.5 text-xs text-[var(--m-ink-tertiary)]">
-                      {describeRule(item.rule)}
+                <span>
+                  {loading
+                    ? t('同步中…', 'Syncing…')
+                    : t(`已同步 ${formatSyncClock(syncedAtMs)}`, `Synced ${formatSyncClock(syncedAtMs)}`)}
+                </span>
+                <RefreshCw
+                  size={13}
+                  strokeWidth={1.75}
+                  className={loading ? 'animate-spin' : ''}
+                />
+              </button>
+            </div>
+
+            <MobileScheduleFilterBar
+              filter={filter}
+              onFilter={setFilter}
+              counts={counts}
+              searchOpen={searchOpen}
+              onSearchOpen={setSearchOpen}
+              query={query}
+              onQuery={setQuery}
+            />
+
+            {error ? (
+              <div
+                role="alert"
+                className="mt-4 rounded-[18px] bg-[var(--m-sched-brick)]/10 p-3.5 text-xs text-[var(--m-sched-brick)] ring-1 ring-[var(--m-sched-brick)]/25"
+              >
+                {error}
+              </div>
+            ) : null}
+
+            <div className="mt-5 space-y-6">
+              {allMatches.length > 0 ? (
+                effectiveFilter === 'all' ? (
+                  <>
+                    {sortedRunning.length > 0 ? (
+                      <div>
+                        <div className="mb-3 flex items-center gap-2 px-1 text-[12px] font-medium">
+                          <span className="inline-flex items-center gap-1.5 text-[var(--m-sched-evergreen)]">
+                            <span className="size-1.5 rounded-full bg-[var(--m-sched-evergreen)] ring-[3px] ring-[var(--m-sched-evergreen)]/15" />
+                            <span className="tracking-[0.06em]">{t('运行中', 'Active')}</span>
+                          </span>
+                          <span className="rounded-full bg-[var(--m-sched-evergreen)]/10 px-1.5 py-px text-[11px] text-[var(--m-sched-evergreen)] tabular-nums">
+                            {sortedRunning.length}
+                          </span>
+                          <span className="h-px flex-1 bg-[var(--m-sched-line)]" />
+                        </div>
+                        <div className="space-y-3">{sortedRunning.map(renderCard)}</div>
+                      </div>
+                    ) : null}
+
+                    {sortedPaused.length > 0 ? (
+                      <div>
+                        <div className="mb-3 flex items-center gap-2 px-1 text-[12px] font-medium">
+                          <span className="inline-flex items-center gap-1.5 text-[var(--m-sched-amber)]">
+                            <span className="size-1.5 rounded-full bg-[var(--m-sched-amber)] ring-[3px] ring-[var(--m-sched-amber)]/15" />
+                            <span className="tracking-[0.06em]">{t('已暂停', 'Paused')}</span>
+                          </span>
+                          <span className="rounded-full bg-[var(--m-sched-amber)]/10 px-1.5 py-px text-[11px] text-[var(--m-sched-amber)] tabular-nums">
+                            {sortedPaused.length}
+                          </span>
+                          <span className="h-px flex-1 bg-[var(--m-sched-line)]" />
+                        </div>
+                        <div className="space-y-3">{sortedPaused.map(renderCard)}</div>
+                      </div>
+                    ) : null}
+
+                    {sortedFinished.length > 0 ? (
+                      <div>
+                        <button
+                          type="button"
+                          aria-expanded={finishedSectionOpen}
+                          onClick={toggleFinishedSection}
+                          className="mb-3 flex w-full items-center gap-2 px-1 py-1 text-[12px] font-medium text-[var(--m-sched-ink-3)]"
+                        >
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="size-1.5 rounded-full bg-[var(--m-sched-ink-3)]/70 ring-[3px] ring-[var(--m-sched-paper-deep)]" />
+                            <span className="tracking-[0.06em]">{t('已结束', 'Finished')}</span>
+                          </span>
+                          <span className="rounded-full bg-[var(--m-sched-paper-deep)] px-1.5 py-px text-[11px] text-[var(--m-sched-ink-3)] tabular-nums">
+                            {sortedFinished.length}
+                          </span>
+                          <span className="h-px flex-1 bg-[var(--m-sched-line)]" />
+                          <span className="inline-flex items-center gap-1">
+                            {finishedSectionOpen ? t('收起', 'Hide') : t('展开', 'Show')}
+                            <ChevronDown
+                              size={13}
+                              className={`transition-transform duration-150 ${
+                                finishedSectionOpen ? 'rotate-180' : ''
+                              }`}
+                            />
+                          </span>
+                        </button>
+                        {finishedSectionOpen ? (
+                          <div className="space-y-3">{sortedFinished.map(renderCard)}</div>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </>
+                ) : effectiveFilter === 'finished' ? (
+                  <div className="space-y-3">{sortedFinished.map(renderCard)}</div>
+                ) : (
+                  <div className="space-y-3">{sortedLive.map(renderCard)}</div>
+                )
+              ) : schedules.length === 0 ? (
+                <div className="rounded-[24px] bg-[var(--m-sched-card)] px-4 py-7 shadow-[var(--m-sched-card-shadow)] ring-1 ring-[var(--m-sched-line)]">
+                  <div className="mx-auto flex max-w-sm flex-col items-center text-center">
+                    <MobileBuddyMark size="lg" phase="idle" interactive />
+                    <h2 className="mt-3 text-base font-semibold text-[var(--m-sched-ink)]">
+                      {t('还没有定时计划', 'No schedules yet')}
+                    </h2>
+                    <p className="mt-1 text-xs leading-relaxed text-[var(--m-sched-ink-3)]">
+                      {t(
+                        `一键套用下方高频场景，或直接告诉 ${assistantDisplayName} 每天定时为你整理汇报。`,
+                        `Start with a quick preset below or ask ${assistantDisplayName} to send recurring updates automatically.`,
+                      )}
+                    </p>
+                  </div>
+
+                  <div className="mt-6 border-t border-[var(--m-sched-line)] pt-4">
+                    <div className="mb-2.5 flex items-center gap-1.5 text-xs font-medium text-[var(--m-sched-ink-2)]">
+                      <Sparkles
+                        size={13}
+                        className="text-[var(--m-sched-evergreen)]"
+                        aria-hidden="true"
+                      />
+                      <span>{t('常用模板快速开始', 'Quick-start templates')}</span>
+                    </div>
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      {MOBILE_SCHEDULE_QUICK_TEMPLATES.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          disabled={connection.phase !== 'connected'}
+                          onClick={() => openCreate(preset)}
+                          className="rounded-[18px] bg-[var(--m-sched-paper)]/70 p-3.5 text-left ring-1 ring-[var(--m-sched-line)] transition active:scale-[0.98] disabled:opacity-50"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[13px] font-semibold text-[var(--m-sched-ink)]">
+                              {isEn ? preset.titleEn : preset.titleZh}
+                            </span>
+                            <span className="shrink-0 rounded-full bg-[var(--m-sched-card)] px-2 py-0.5 font-mono text-[10px] text-[var(--m-sched-ink-3)] ring-1 ring-[var(--m-sched-line)]">
+                              {preset.time ?? t('一次性', 'Once')}
+                            </span>
+                          </div>
+                          <p className="mt-1 line-clamp-2 text-[11.5px] leading-relaxed text-[var(--m-sched-ink-3)]">
+                            {isEn ? preset.instructionEn : preset.instructionZh}
+                          </p>
+                        </button>
+                      ))}
                     </div>
                   </div>
-                  <span
-                    className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                      item.status === 'active'
-                        ? 'bg-[var(--m-accent-soft)] text-[var(--m-accent-text)]'
-                        : item.status === 'paused'
-                          ? 'bg-amber-500/15 text-[var(--m-warning)]'
-                          : 'bg-[var(--m-surface-muted)] text-[var(--m-ink-tertiary)]'
-                    }`}
-                  >
-                    {item.status === 'active'
-                      ? '运行中'
-                      : item.status === 'paused'
-                        ? '已暂停'
-                        : item.status === 'completed'
-                          ? '已完成'
-                          : '已取消'}
-                  </span>
                 </div>
-
-                <p className="mt-2.5 line-clamp-3 text-xs leading-relaxed text-[var(--m-ink-secondary)]">
-                  {item.instruction}
-                </p>
-
-                {item.nextRunAt ? (
-                  <div className="mt-2.5 text-[11px] text-[var(--m-ink-tertiary)]">
-                    下次执行：{new Date(item.nextRunAt).toLocaleString()}
-                  </div>
-                ) : null}
-
-                {item.status === 'active' || item.status === 'paused' ? (
-                  <div className="mt-3 flex gap-2 border-t border-[var(--m-border)] pt-3">
-                    <button
-                      type="button"
-                      onClick={() => void handleTogglePause(item)}
-                      className="mobile-touch-target inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-[var(--m-border)] bg-[var(--m-bg)] text-xs font-medium text-[var(--m-ink)]"
-                    >
-                      {item.status === 'active' ? <Pause size={14} /> : <Play size={14} />}
-                      {item.status === 'active' ? '暂停' : '恢复'}
-                    </button>
+              ) : (
+                <div className="flex flex-col items-center rounded-[22px] border border-dashed border-[var(--m-sched-ink)]/15 px-6 py-12 text-center">
+                  <SearchX
+                    size={22}
+                    strokeWidth={1.5}
+                    className="text-[var(--m-sched-ink-3)]"
+                    aria-hidden="true"
+                  />
+                  <p className="mt-3 text-[14px] text-[var(--m-sched-ink-2)]">
+                    {query
+                      ? t('没有找到匹配的计划', 'No matching schedules')
+                      : t('这里还没有计划', 'Nothing scheduled here')}
+                  </p>
+                  <p className="mt-1 text-[12px] text-[var(--m-sched-ink-3)]">
+                    {query
+                      ? t('换个关键词试试，比如时区或指令内容', 'Try another keyword like a title, prompt, or timezone')
+                      : t('点击右下角新建一个定时计划', 'Tap New Schedule below to create one')}
+                  </p>
+                  {query || filter !== 'all' ? (
                     <button
                       type="button"
                       onClick={() => {
-                        void hapticTap('light');
-                        setCancelTarget(item);
+                        setFilter('all');
+                        setQuery('');
+                        setSearchOpen(false);
                       }}
-                      className="mobile-touch-target inline-flex items-center justify-center gap-1 rounded-xl border border-red-500/30 px-3.5 text-xs font-medium text-[var(--m-danger)]"
+                      className="mt-4 rounded-full bg-[var(--m-sched-card)] px-4 py-2 text-xs font-medium text-[var(--m-sched-ink-2)] ring-1 ring-[var(--m-sched-line)]"
                     >
-                      <Trash2 size={14} />
-                      取消
+                      {t('查看全部计划', 'Show All Schedules')}
                     </button>
-                  </div>
-                ) : null}
-              </article>
-            ))}
-          </div>
-        )}
+                  ) : null}
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
       </div>
 
-      {/* Bottom sheet: Create new schedule */}
-      <dialog
-        ref={createDialogRef}
-        aria-labelledby={createTitleId}
-        onClick={(e) => {
-          const dialog = createDialogRef.current;
-          if (!dialog) return;
-          const rect = dialog.getBoundingClientRect();
-          const inside =
-            e.clientX >= rect.left &&
-            e.clientX <= rect.right &&
-            e.clientY >= rect.top &&
-            e.clientY <= rect.bottom;
-          if (!inside) setCreateOpen(false);
-        }}
-        onClose={() => {
-          setCreateOpen(false);
-          if (createDialogRef.current) createDialogRef.current.returnValue = '';
-        }}
-        className="m-sheet open:flex open:flex-col"
+      {/* Floating Bottom-Right Create Capsule (avoids duplicating safe-area inset when bottom dock is visible) */}
+      <div
+        className={`${
+          dockVisible ? 'pb-3' : 'mobile-safe-bottom pb-4'
+        } pointer-events-none absolute inset-x-0 bottom-0 z-30 mx-auto flex max-w-[520px] justify-end bg-gradient-to-t from-[var(--m-sched-paper)] via-[var(--m-sched-paper)]/75 to-transparent px-4 pt-8`}
       >
-        <div className="flex justify-center pt-2.5 pb-1">
-          <span aria-hidden="true" className="h-1 w-9 rounded-full bg-[var(--m-border-strong)]" />
-        </div>
-        <div className="flex items-center justify-between border-b border-[var(--m-border)] px-4 py-2.5">
-          <h2 id={createTitleId} className="text-base font-semibold text-[var(--m-ink)]">
-            新建定时计划
-          </h2>
-          <button
-            type="button"
-            aria-label="关闭弹窗"
-            onClick={() => setCreateOpen(false)}
-            className="mobile-touch-target inline-flex items-center justify-center rounded-full px-2 text-[var(--m-ink-secondary)]"
-          >
-            <X size={18} />
-          </button>
-        </div>
+        <button
+          type="button"
+          disabled={connection.phase !== 'connected'}
+          onClick={() => openCreate(null)}
+          className="pointer-events-auto flex h-14 items-center gap-2 rounded-full bg-[var(--m-sched-ink)] pr-6 pl-5 text-[15px] font-medium text-[var(--m-sched-paper)] shadow-[0_14px_30px_-10px_rgb(26_26_24/0.55)] ring-1 ring-black/15 transition-transform active:scale-[0.97] disabled:opacity-45"
+        >
+          <Plus size={19} strokeWidth={2} aria-hidden="true" />
+          {t('新建计划', 'New Schedule')}
+        </button>
+      </div>
 
-        <form onSubmit={(e) => void handleCreate(e)} className="space-y-3.5 overflow-y-auto p-4">
-          <label className="block space-y-1">
-            <span className="text-xs font-medium text-[var(--m-ink-secondary)]">计划名称</span>
-            <input
-              required
-              type="text"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="例如：每日行业早报"
-              className="mobile-touch-target w-full rounded-xl border border-[var(--m-border)] bg-[var(--m-bg)] px-3 text-sm text-[var(--m-ink)] outline-none focus:border-[var(--m-border-strong)]"
-            />
-          </label>
+      <MobileScheduleDetailSheet
+        schedule={detailSchedule}
+        occurrences={detailSchedule ? (occurrences[detailSchedule.id] ?? []) : []}
+        nowMs={nowMs}
+        onClose={() => setDetailScheduleId(null)}
+        onEdit={openEdit}
+        onTogglePause={(item) => void handleTogglePause(item)}
+        onDuplicate={openDuplicate}
+        onCancelSchedule={(item) => void handleCancelSchedule(item)}
+      />
 
-          <label className="block space-y-1">
-            <span className="text-xs font-medium text-[var(--m-ink-secondary)]">
-              到点让 Buddy 做什么
-            </span>
-            <textarea
-              required
-              rows={3}
-              value={instruction}
-              onChange={(e) => setInstruction(e.target.value)}
-              placeholder="详细说明需要执行的任务与输出格式"
-              className="w-full rounded-xl border border-[var(--m-border)] bg-[var(--m-bg)] p-3 text-sm text-[var(--m-ink)] outline-none focus:border-[var(--m-border-strong)]"
-            />
-          </label>
-
-          <div className="space-y-2">
-            <span className="text-xs font-medium text-[var(--m-ink-secondary)]">重复周期</span>
-            <div className="grid grid-cols-4 gap-1.5 rounded-xl bg-[var(--m-surface-muted)] p-1">
-              {(
-                [
-                  { id: 'daily', label: '每天' },
-                  { id: 'weekdays', label: '工作日' },
-                  { id: 'weekly', label: '每周' },
-                  { id: 'once', label: '单次' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => {
-                    void hapticTap('light');
-                    setKind(opt.id);
-                  }}
-                  className={`mobile-touch-target rounded-lg px-2 py-1.5 text-xs transition ${
-                    kind === opt.id
-                      ? 'bg-[var(--m-surface)] font-semibold text-[var(--m-ink)] shadow-xs'
-                      : 'text-[var(--m-ink-secondary)]'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {kind === 'weekly' ? (
-            <div className="space-y-1.5">
-              <span className="text-xs font-medium text-[var(--m-ink-secondary)]">选择执行星期</span>
-              <div className="grid grid-cols-7 gap-1">
-                {WEEKDAY_ITEMS.map((wd) => {
-                  const selected = daysOfWeek.includes(wd.day);
-                  return (
-                    <button
-                      key={wd.day}
-                      type="button"
-                      onClick={() => toggleWeekday(wd.day)}
-                      className={`mobile-touch-target rounded-lg border text-xs font-medium transition ${
-                        selected
-                          ? 'border-[var(--m-accent)] bg-[var(--m-accent-soft)] text-[var(--m-accent-text)]'
-                          : 'border-[var(--m-border)] bg-[var(--m-bg)] text-[var(--m-ink-secondary)]'
-                      }`}
-                    >
-                      {wd.label.replace('周', '')}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ) : null}
-
-          {kind === 'once' ? (
-            <label className="block space-y-1">
-              <span className="text-xs font-medium text-[var(--m-ink-secondary)]">执行时间</span>
-              <input
-                required
-                type="datetime-local"
-                value={onceAt}
-                onChange={(e) => setOnceAt(e.target.value)}
-                className="mobile-touch-target w-full rounded-xl border border-[var(--m-border)] bg-[var(--m-bg)] px-3 text-sm text-[var(--m-ink)] outline-none focus:border-[var(--m-border-strong)]"
-              />
-            </label>
-          ) : (
-            <label className="block space-y-1">
-              <span className="text-xs font-medium text-[var(--m-ink-secondary)]">
-                触发时间（HH:mm）
-              </span>
-              <input
-                required
-                type="time"
-                value={time}
-                onChange={(e) => setTime(e.target.value)}
-                className="mobile-touch-target w-full rounded-xl border border-[var(--m-border)] bg-[var(--m-bg)] px-3 text-sm text-[var(--m-ink)] outline-none focus:border-[var(--m-border-strong)]"
-              />
-            </label>
-          )}
-
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setCreateOpen(false)}
-              className="mobile-touch-target rounded-xl border border-[var(--m-border)] px-4 text-xs font-medium text-[var(--m-ink-secondary)]"
-            >
-              取消
-            </button>
-            <button
-              type="submit"
-              disabled={creating}
-              className="buddy-send-button mobile-touch-target rounded-xl px-5 text-xs font-semibold disabled:opacity-50"
-            >
-              {creating ? '保存中...' : '创建计划'}
-            </button>
-          </div>
-        </form>
-      </dialog>
-
-      {/* Native <dialog> confirmation for cancelling a schedule */}
-      <dialog
-        ref={cancelDialogRef}
-        aria-labelledby={cancelTitleId}
-        onClick={(e) => {
-          const dialog = cancelDialogRef.current;
-          if (!dialog) return;
-          const rect = dialog.getBoundingClientRect();
-          const inside =
-            e.clientX >= rect.left &&
-            e.clientX <= rect.right &&
-            e.clientY >= rect.top &&
-            e.clientY <= rect.bottom;
-          if (!inside) setCancelTarget(null);
-        }}
+      <MobileScheduleSheet
+        open={sheetOpen}
+        editing={editing}
+        seed={seed}
+        saving={saving}
+        error={sheetError}
         onClose={() => {
-          setCancelTarget(null);
-          if (cancelDialogRef.current) cancelDialogRef.current.returnValue = '';
+          setSheetOpen(false);
+          setEditing(null);
+          setSeed(null);
+          setSheetError(null);
         }}
-        className="m-auto w-[min(92vw,380px)] rounded-2xl border border-[var(--m-border)] bg-[var(--m-surface)] p-5 text-[var(--m-ink)] shadow-[var(--m-shadow-popover)] backdrop:bg-black/45"
-      >
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 id={cancelTitleId} className="text-base font-semibold">
-              取消该定时计划？
-            </h2>
-            <p className="mt-1.5 text-xs leading-relaxed text-[var(--m-ink-secondary)]">
-              确定取消「{cancelTarget?.title}」吗？取消后将不再自动执行。
-            </p>
+        onSave={handleSave}
+      />
+
+      {toast ? (
+        <div className="pointer-events-none absolute inset-x-0 bottom-24 z-50 flex justify-center px-6">
+          <div
+            key={toast.id}
+            role="status"
+            className="m-sched-toast rounded-full bg-[var(--m-sched-ink)]/92 px-4 py-2.5 text-[13px] text-[var(--m-sched-paper)] shadow-[0_10px_30px_-10px_rgb(0_0_0/0.45)] backdrop-blur"
+          >
+            {toast.text}
           </div>
-          <button
-            type="button"
-            aria-label="关闭弹窗"
-            onClick={() => setCancelTarget(null)}
-            className="inline-flex size-8 shrink-0 items-center justify-center rounded-full text-[var(--m-ink-tertiary)]"
-          >
-            <X size={16} />
-          </button>
         </div>
-        <div className="mt-5 flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={() => setCancelTarget(null)}
-            className="mobile-touch-target rounded-xl border border-[var(--m-border)] px-4 text-xs font-medium text-[var(--m-ink-secondary)]"
-          >
-            保留计划
-          </button>
-          <button
-            type="button"
-            onClick={() => void confirmCancelSchedule()}
-            className="mobile-touch-target rounded-xl bg-[var(--m-danger)] px-4 text-xs font-semibold text-white"
-          >
-            确认取消
-          </button>
-        </div>
-      </dialog>
+      ) : null}
     </div>
   );
 }

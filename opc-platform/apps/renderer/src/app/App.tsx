@@ -14,6 +14,9 @@ const LazySettingsPage = lazy(() =>
 const LazySchedulesPage = lazy(() =>
   import('@/pages/schedules/SchedulesPage').then((mod) => ({ default: mod.SchedulesPage })),
 );
+const LazyLibraryPage = lazy(() =>
+  import('@/pages/library/LibraryPage').then((mod) => ({ default: mod.LibraryPage })),
+);
 const LazyOnboardingGuide = lazy(() =>
   import('@/features/onboarding/ui/OnboardingGuide').then((mod) => ({
     default: mod.OnboardingGuide,
@@ -50,6 +53,14 @@ export function App() {
             element={
               <Suspense fallback={null}>
                 <LazySchedulesPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="library"
+            element={
+              <Suspense fallback={null}>
+                <LazyLibraryPage />
               </Suspense>
             }
           />

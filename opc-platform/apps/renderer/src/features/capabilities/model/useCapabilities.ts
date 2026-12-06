@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   CapabilityCatalog,
+  DouyinInstallProgress,
+  DouyinSettings,
+  DouyinStatus,
   PiExtensionCatalog,
   PiExtensionView,
   PiSkillCatalog,
@@ -33,6 +36,11 @@ export function useCapabilities() {
   const [skillPackError, setSkillPackError] = useState('');
   const [busySkillPack, setBusySkillPack] = useState('');
   const [skillPackEnvBusy, setSkillPackEnvBusy] = useState(false);
+  const [douyinStatus, setDouyinStatus] = useState<DouyinStatus | null>(null);
+  const [douyinSettings, setDouyinSettings] = useState<DouyinSettings | null>(null);
+  const [douyinProgress, setDouyinProgress] = useState<DouyinInstallProgress | null>(null);
+  const [douyinBusy, setDouyinBusy] = useState(false);
+  const [douyinError, setDouyinError] = useState('');
   const [loading, setLoading] = useState(false);
   const skillsRequest = useRef(0);
 
@@ -45,15 +53,19 @@ export function useCapabilities() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [next, found, packs] = await Promise.all([
+      const [next, found, packs, douyin, douyinCfg] = await Promise.all([
         window.opc?.capabilities.list(),
         window.opc?.extensions.list(),
         window.opc?.skillPacks?.list(),
+        window.opc?.douyin?.status(),
+        window.opc?.douyin?.getSettings(),
         loadSkills(),
       ]);
       setCatalog(next ?? null);
       setExtensions(found ?? null);
       setSkillPacks(packs ?? null);
+      setDouyinStatus(douyin ?? null);
+      setDouyinSettings(douyinCfg ?? null);
       setError('');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -63,12 +75,86 @@ export function useCapabilities() {
   }, [loadSkills]);
 
   const refreshSnapshots = useCallback(async () => {
-    const [refreshed] = await Promise.all([
+    const [refreshed, douyin, douyinCfg] = await Promise.all([
       window.opc?.capabilities.list(),
+      window.opc?.douyin?.status().catch(() => undefined),
+      window.opc?.douyin?.getSettings().catch(() => undefined),
       loadSkills(),
     ]);
     if (refreshed) setCatalog(refreshed);
+    if (douyin) setDouyinStatus(douyin);
+    if (douyinCfg) setDouyinSettings(douyinCfg);
   }, [loadSkills]);
+
+  const runDouyinAction = useCallback(
+    async <T,>(fn: () => Promise<T>): Promise<T | undefined> => {
+      setDouyinBusy(true);
+      setDouyinError('');
+      try {
+        const result = await fn();
+        await refreshSnapshots();
+        return result;
+      } catch (cause) {
+        setDouyinError(cause instanceof Error ? cause.message : String(cause));
+        return undefined;
+      } finally {
+        setDouyinBusy(false);
+      }
+    },
+    [refreshSnapshots],
+  );
+
+  const installDouyin = useCallback(
+    () => runDouyinAction(async () => window.opc?.douyin?.install()),
+    [runDouyinAction],
+  );
+
+  const upgradeDouyin = useCallback(
+    () => runDouyinAction(async () => window.opc?.douyin?.upgrade()),
+    [runDouyinAction],
+  );
+
+  const checkDouyinUpdate = useCallback(
+    () => runDouyinAction(async () => window.opc?.douyin?.checkUpdate()),
+    [runDouyinAction],
+  );
+
+  const uninstallDouyin = useCallback(
+    (deleteConfig = false) =>
+      runDouyinAction(async () => window.opc?.douyin?.uninstall(deleteConfig)),
+    [runDouyinAction],
+  );
+
+  const logoutDouyin = useCallback(
+    () => runDouyinAction(async () => window.opc?.douyin?.logout()),
+    [runDouyinAction],
+  );
+
+  const updateDouyinSettings = useCallback(
+    async (patch: Partial<DouyinSettings>) =>
+      runDouyinAction(async () => {
+        const next = await window.opc?.douyin?.setSettings(patch);
+        if (next) setDouyinSettings(next);
+        return next;
+      }),
+    [runDouyinAction],
+  );
+
+  const toggleDouyin = useCallback(
+    async (next: boolean) => {
+      if (!window.opc?.douyin) return;
+      await runDouyinAction(async () => {
+        const updatedSettings = await window.opc!.douyin.setSettings({ enabled: next });
+        setDouyinSettings(updatedSettings);
+        const current = await window.opc!.douyin.status();
+        if (next && !current.binary) {
+          return await window.opc!.douyin.install();
+        }
+        return current;
+      });
+    },
+    [runDouyinAction],
+  );
 
   const toggleExtension = useCallback(async (entry: PiExtensionView, next: boolean) => {
     setBusyExtension(entry.id);
@@ -168,12 +254,17 @@ export function useCapabilities() {
     const bridge = window.opc?.skillPacks;
     const unsubChanged = bridge?.onChanged(setSkillPacks);
     const unsubProgress = bridge?.onProgress(setSkillPackProgress);
+    const douyinBridge = window.opc?.douyin;
+    const unsubDouyinChanged = douyinBridge?.onChanged(setDouyinStatus);
+    const unsubDouyinProgress = douyinBridge?.onInstallProgress(setDouyinProgress);
     void load();
     return () => {
       skillsRequest.current += 1;
       unsubscribeSkills?.();
       unsubChanged?.();
       unsubProgress?.();
+      unsubDouyinChanged?.();
+      unsubDouyinProgress?.();
     };
   }, [load]);
 
@@ -195,6 +286,11 @@ export function useCapabilities() {
     skillPackError,
     busySkillPack,
     skillPackEnvBusy,
+    douyinStatus,
+    douyinSettings,
+    douyinProgress,
+    douyinBusy,
+    douyinError,
     loading,
     load,
     toggleExtension,
@@ -204,6 +300,14 @@ export function useCapabilities() {
     prepareSkillPackEnv,
     upgradeSkillPackEnv,
     uninstallSkillPackEnv,
+    toggleDouyin,
+    installDouyin,
+    upgradeDouyin,
+    checkDouyinUpdate,
+    uninstallDouyin,
+    logoutDouyin,
+    updateDouyinSettings,
+    refreshSnapshots,
     agents,
     groups,
     toolNames,

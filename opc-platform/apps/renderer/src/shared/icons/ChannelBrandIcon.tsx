@@ -5,21 +5,25 @@ import dingtalkSvg from '@/shared/icons/mcp/钉钉.svg';
 import wecomSvg from '@/shared/icons/mcp/企业微信.svg';
 import slackSvg from '@/shared/icons/channels/slack.svg';
 import telegramSvg from '@/shared/icons/channels/telegram.svg';
+import remoteSvg from '@/shared/icons/channels/remote.svg';
 
-const CHANNEL_ICON_SRC: Record<Exclude<ChannelView['id'], 'github'>, string> = {
+export type ChannelBrandId = ChannelView['id'] | 'remote';
+
+const CHANNEL_ICON_SRC: Record<Exclude<ChannelBrandId, 'github'>, string> = {
   feishu: feishuSvg,
   dingtalk: dingtalkSvg,
   slack: slackSvg,
   wecom: wecomSvg,
   telegram: telegramSvg,
+  remote: remoteSvg,
 };
 
-/** Renders the authentic transparent brand icon for an external channel. */
+/** Renders the authentic transparent brand icon for an external or mobile channel. */
 export function ChannelBrandIcon({
   channelId,
   className = 'size-4',
 }: {
-  channelId: ChannelView['id'];
+  channelId: ChannelBrandId;
   className?: string;
 }) {
   if (channelId === 'github') {

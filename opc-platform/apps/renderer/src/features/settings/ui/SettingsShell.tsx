@@ -61,7 +61,7 @@ const RemoteDevicesPage = lazy(() =>
 );
 import { useTranslation } from 'react-i18next';
 import { BookOpen, Boxes, Brain, Cpu, Globe, Info, Monitor, Settings2, Share2 } from 'lucide-react';
-import { ChannelBrandIcon } from '@/shared/icons/ChannelBrandIcon';
+import { ChannelBrandIcon, type ChannelBrandId } from '@/shared/icons/ChannelBrandIcon';
 import { cn } from '@/shared/lib/cn';
 import { hasPendingUpdateBadge, useAppUpdates } from '@/features/updates/model/useAppUpdates';
 import {
@@ -78,7 +78,12 @@ interface Group {
   label: string;
   icon: typeof Settings2;
   color: string;
-  pages: { id: PageId; label: string; channelId?: ChannelView['id'] }[];
+  pages: {
+    id: PageId;
+    label: string;
+    channelId?: ChannelView['id'];
+    brandIcon?: ChannelBrandId;
+  }[];
 }
 
 function channelDotColor(state: ChannelView['status']['state']): string | null {
@@ -218,7 +223,7 @@ export function SettingsShell() {
       icon: Share2,
       color: '#0A84FF',
       pages: [
-        { id: 'remote', label: t('settings.page.remote') },
+        { id: 'remote', label: t('settings.page.remote'), brandIcon: 'remote' },
         { id: 'channelFeishu', label: t('settings.page.channelFeishu'), channelId: 'feishu' },
         { id: 'channelDingtalk', label: t('settings.page.channelDingtalk'), channelId: 'dingtalk' },
         { id: 'channelSlack', label: t('settings.page.channelSlack'), channelId: 'slack' },
@@ -460,6 +465,7 @@ export function SettingsShell() {
                         : undefined;
                       const dotClass = channelView ? channelDotColor(channelView.status.state) : null;
                       const pendingCount = channelView?.pendingPairings.length ?? 0;
+                      const brandIcon = entry.brandIcon ?? entry.channelId;
 
                       return (
                         <button
@@ -476,8 +482,8 @@ export function SettingsShell() {
                               : 'text-ink-tertiary hover:bg-ink/5 hover:text-ink',
                           )}
                         >
-                          {entry.channelId ? (
-                            <ChannelBrandIcon channelId={entry.channelId} className="size-4 shrink-0" />
+                          {brandIcon ? (
+                            <ChannelBrandIcon channelId={brandIcon} className="size-4 shrink-0" />
                           ) : null}
                           <span className="min-w-0 flex-1 truncate">{entry.label}</span>
                           {pendingCount > 0 ? (

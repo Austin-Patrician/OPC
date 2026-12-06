@@ -9,7 +9,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "cap:add:android": "cap add android",
     "cap:sync": "vite build && cap sync android",
-    "cap:open": "cap open android"
+    "cap:open": "cap open android",
+    "android:apk": "node ../../scripts/build-mobile-apk.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^7.4.3",

@@ -11,10 +11,17 @@ type SkillKind =
   | 'meeting'
   | 'receipt'
   | 'meal'
+  | 'storage'
+  | 'organizer'
+  | 'humanizer'
+  | 'contract'
+  | 'travel'
+  | 'photo'
   | 'code'
   | 'json'
   | 'design'
   | 'installer'
+  | 'douyin'
   | 'default';
 
 interface GradientSpec {
@@ -59,6 +66,30 @@ const KIND_GRADIENT: Record<SkillKind, GradientSpec> = {
     stops: ['#84CC16', '#65A30D', '#3F6212'],
     shadow: 'shadow-[0_4px_12px_-3px_rgba(101,163,13,0.42)]',
   },
+  storage: {
+    stops: ['#38BDF8', '#0EA5E9', '#0369A1'],
+    shadow: 'shadow-[0_4px_12px_-3px_rgba(14,165,233,0.42)]',
+  },
+  organizer: {
+    stops: ['#818CF8', '#6366F1', '#4338CA'],
+    shadow: 'shadow-[0_4px_12px_-3px_rgba(99,102,241,0.42)]',
+  },
+  humanizer: {
+    stops: ['#FB7185', '#F43F5E', '#BE123C'],
+    shadow: 'shadow-[0_4px_12px_-3px_rgba(244,63,94,0.42)]',
+  },
+  contract: {
+    stops: ['#FBBF24', '#D97706', '#92400E'],
+    shadow: 'shadow-[0_4px_12px_-3px_rgba(217,119,6,0.42)]',
+  },
+  travel: {
+    stops: ['#2DD4BF', '#0EA5E9', '#0284C7'],
+    shadow: 'shadow-[0_4px_12px_-3px_rgba(14,165,233,0.42)]',
+  },
+  photo: {
+    stops: ['#34D399', '#059669', '#065F46'],
+    shadow: 'shadow-[0_4px_12px_-3px_rgba(5,150,105,0.42)]',
+  },
   code: {
     stops: ['#64748B', '#334155', '#0F172A'],
     shadow: 'shadow-[0_4px_12px_-3px_rgba(51,65,85,0.4)]',
@@ -74,6 +105,10 @@ const KIND_GRADIENT: Record<SkillKind, GradientSpec> = {
   installer: {
     stops: ['#2DD4BF', '#0D9488', '#115E59'],
     shadow: 'shadow-[0_4px_12px_-3px_rgba(13,148,136,0.42)]',
+  },
+  douyin: {
+    stops: ['#27272A', '#18181B', '#09090B'],
+    shadow: 'shadow-[0_4px_12px_-3px_rgba(244,63,94,0.34)]',
   },
   default: {
     stops: ['#818CF8', '#4F46E5', '#3730A3'],
@@ -96,9 +131,16 @@ function detectSkillKind(nameOrId: string): SkillKind {
   if (key.includes('meal') || key.includes('cook') || key.includes('recipe') || key.includes('diet')) {
     return 'meal';
   }
+  if (key.includes('storage') || key.includes('disk') || key.includes('clean')) return 'storage';
+  if (key.includes('organizer') || key.includes('folder') || key.includes('archive')) return 'organizer';
+  if (key.includes('humanizer') || key.includes('polish') || key.includes('comms')) return 'humanizer';
+  if (key.includes('contract') || key.includes('legal') || key.includes('lease')) return 'contract';
+  if (key.includes('travel') || key.includes('trip') || key.includes('tour')) return 'travel';
+  if (key.includes('photo') || key.includes('watermark') || key.includes('privacy')) return 'photo';
   if (key.includes('code') || key.includes('dev')) return 'code';
   if (key.includes('json') || key.includes('schema')) return 'json';
   if (key.includes('install')) return 'installer';
+  if (key.includes('douyin')) return 'douyin';
   if (key.includes('design') || key.includes('creative')) return 'design';
   return 'default';
 }
@@ -372,6 +414,110 @@ function renderArtwork(kind: SkillKind) {
         </g>
       );
 
+    case 'storage':
+      return (
+        <g>
+          {/* Clean drive enclosure */}
+          <rect x="10.5" y="13" width="23" height="19" rx="3.4" fill="#FFFFFF" fillOpacity="0.96" />
+          {/* Usage bar */}
+          <rect x="14" y="17" width="16" height="3.6" rx="1.8" fill="#0EA5E9" fillOpacity="0.2" />
+          <rect x="14" y="17" width="10.5" height="3.6" rx="1.8" fill="#0284C7" fillOpacity="0.9" />
+          {/* Drive LED & vents */}
+          <circle cx="15.5" cy="26.8" r="1.7" fill="#10B981" />
+          <rect x="20" y="25.8" width="9.5" height="2" rx="1" fill="#0EA5E9" fillOpacity="0.35" />
+          {/* Cleanliness spark accent */}
+          <path
+            d="m31.5 9 1 2.2 2.2 1-2.2 1-1 2.2-1-2.2-2.2-1 2.2-1 1-2.2Z"
+            fill="#FFFFFF"
+            fillOpacity="0.95"
+          />
+        </g>
+      );
+
+    case 'organizer':
+      return (
+        <g>
+          {/* Back folder tab */}
+          <path
+            d="M11 13.5A2.5 2.5 0 0 1 13.5 11h6l2.3 2.5h9.7A2.5 2.5 0 0 1 34 16v13a3 3 0 0 1-3 3H13.5A2.5 2.5 0 0 1 11 29.5v-16Z"
+            fill="#FFFFFF"
+            fillOpacity="0.45"
+          />
+          {/* Front sorted folder */}
+          <rect x="10" y="16.5" width="24" height="16.5" rx="3" fill="#FFFFFF" fillOpacity="0.96" />
+          <rect x="14" y="20.5" width="7" height="4.2" rx="1.2" fill="#4F46E5" fillOpacity="0.8" />
+          <rect x="23" y="20.5" width="7" height="4.2" rx="1.2" fill="#4F46E5" fillOpacity="0.28" />
+          <rect x="14" y="26.5" width="16" height="2.4" rx="1.2" fill="#4F46E5" fillOpacity="0.38" />
+        </g>
+      );
+
+    case 'humanizer':
+      return (
+        <g>
+          {/* Warm speech bubble */}
+          <path
+            d="M10.5 15.5a4 4 0 0 1 4-4h15a4 4 0 0 1 4 4v10a4 4 0 0 1-4 4H19l-5 4.2v-4.2h-0.5a3 3 0 0 1-3-3v-11Z"
+            fill="#FFFFFF"
+            fillOpacity="0.96"
+          />
+          {/* Natural dialogue rhythm bars */}
+          <rect x="15" y="17" width="13" height="2.3" rx="1.15" fill="#E11D48" fillOpacity="0.78" />
+          <rect x="15" y="21.5" width="9.5" height="2.3" rx="1.15" fill="#E11D48" fillOpacity="0.35" />
+          <circle cx="28" cy="22.6" r="1.35" fill="#E11D48" fillOpacity="0.75" />
+        </g>
+      );
+
+    case 'contract':
+      return (
+        <g>
+          {/* Agreement sheet */}
+          <rect x="11" y="10" width="20" height="24" rx="2.8" fill="#FFFFFF" fillOpacity="0.96" />
+          <rect x="14.5" y="14.5" width="11" height="2.2" rx="1.1" fill="#D97706" fillOpacity="0.82" />
+          <rect x="14.5" y="19" width="13" height="2" rx="1" fill="#D97706" fillOpacity="0.3" />
+          <rect x="14.5" y="23" width="9.5" height="2" rx="1" fill="#D97706" fillOpacity="0.26" />
+          {/* Highlight magnifier / risk shield badge */}
+          <circle cx="29" cy="27.5" r="5.5" fill="#FFFBEB" stroke="#B45309" strokeWidth="1.8" />
+          <path d="M29 25v2.8m0 2.1h.01" stroke="#B45309" strokeWidth="2" strokeLinecap="round" />
+        </g>
+      );
+
+    case 'travel':
+      return (
+        <g>
+          {/* Compass ring */}
+          <circle cx="22" cy="22" r="11.5" fill="#FFFFFF" fillOpacity="0.96" />
+          <circle cx="22" cy="22" r="8.2" stroke="#0284C7" strokeOpacity="0.2" strokeWidth="1.5" />
+          {/* Compass needle */}
+          <path d="m26.2 17.8-2.4 6-6 2.4 2.4-6 6-2.4Z" fill="#0284C7" fillOpacity="0.85" />
+          <circle cx="22" cy="22" r="1.4" fill="#FFFFFF" />
+        </g>
+      );
+
+    case 'photo':
+      return (
+        <g>
+          {/* ID / photo card frame */}
+          <rect x="9.5" y="12.5" width="25" height="19" rx="3" fill="#FFFFFF" fillOpacity="0.96" />
+          {/* Portrait circle & shoulder */}
+          <circle cx="16.5" cy="19.5" r="2.6" fill="#059669" fillOpacity="0.82" />
+          <path
+            d="M12.8 26.8c.4-2 1.9-3.1 3.7-3.1s3.3 1.1 3.7 3.1"
+            stroke="#059669"
+            strokeOpacity="0.82"
+            strokeWidth="2"
+            strokeLinecap="round"
+          />
+          {/* Watermark diagonal strokes */}
+          <path
+            d="m23.5 18 7.5 4.2M23.5 23.2l7.5 4.2"
+            stroke="#059669"
+            strokeOpacity="0.4"
+            strokeWidth="1.9"
+            strokeLinecap="round"
+          />
+        </g>
+      );
+
     case 'code':
       return (
         <g>
@@ -452,6 +598,29 @@ function renderArtwork(kind: SkillKind) {
             strokeWidth="2.4"
             strokeLinecap="round"
             strokeLinejoin="round"
+          />
+        </g>
+      );
+
+    case 'douyin':
+      return (
+        <g>
+          {/* Neon cyan-rose offset note */}
+          <path
+            d="M25 11.5v13.8a5.4 5.4 0 1 1-4-5.2v3.3a2.2 2.2 0 1 0 1.4 2V11.5h2.6c.4 2.4 2.1 4.3 4.5 4.9v2.7a7.2 7.2 0 0 1-4.5-1.8Z"
+            fill="#22D3EE"
+            transform="translate(-1.1 -0.6)"
+            fillOpacity="0.92"
+          />
+          <path
+            d="M25 11.5v13.8a5.4 5.4 0 1 1-4-5.2v3.3a2.2 2.2 0 1 0 1.4 2V11.5h2.6c.4 2.4 2.1 4.3 4.5 4.9v2.7a7.2 7.2 0 0 1-4.5-1.8Z"
+            fill="#FB7185"
+            transform="translate(1.1 0.6)"
+            fillOpacity="0.9"
+          />
+          <path
+            d="M25 11.5v13.8a5.4 5.4 0 1 1-4-5.2v3.3a2.2 2.2 0 1 0 1.4 2V11.5h2.6c.4 2.4 2.1 4.3 4.5 4.9v2.7a7.2 7.2 0 0 1-4.5-1.8Z"
+            fill="#FFFFFF"
           />
         </g>
       );

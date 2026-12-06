@@ -63,6 +63,8 @@ export interface ScanSkillsOptions {
   bundledDir?: string;
   /** App-managed skills directory (`<userData>/skills-managed`). */
   managedDir?: string;
+  /** Dynamic managed skill root directories (for Buddy-managed external tool skills). */
+  extraManagedDirs?: readonly string[];
   readDir?: (dir: string) => fs.Dirent[];
   readText?: (file: string) => string | undefined;
   stat?: (target: string) => { isFile(): boolean; isDirectory(): boolean; mtimeMs: number } | undefined;
@@ -94,10 +96,12 @@ export function skillRoots(
   _projectDir?: string,
   managedDir?: string,
   bundledDir?: string,
+  extraManagedDirs?: readonly string[],
 ): { scope: SkillScope; dir: string }[] {
   return [
     ...(bundledDir ? [{ scope: 'bundled' as const, dir: bundledDir }] : []),
     ...(managedDir ? [{ scope: 'managed' as const, dir: managedDir }] : []),
+    ...(extraManagedDirs ?? []).filter(Boolean).map((dir) => ({ scope: 'managed' as const, dir })),
   ];
 }
 
@@ -107,7 +111,13 @@ export function scanSkills(options: ScanSkillsOptions): ScanSkillsResult {
     readText: options.readText ?? defaultReadText,
     stat: options.stat ?? defaultStat,
   };
-  const roots = skillRoots(options.homeDir, options.projectDir, options.managedDir, options.bundledDir);
+  const roots = skillRoots(
+    options.homeDir,
+    options.projectDir,
+    options.managedDir,
+    options.bundledDir,
+    options.extraManagedDirs,
+  );
 
   // Keyed by name so a managed skill overrides a bundled skill of the same name.
   const byName = new Map<string, ScannedSkill>();

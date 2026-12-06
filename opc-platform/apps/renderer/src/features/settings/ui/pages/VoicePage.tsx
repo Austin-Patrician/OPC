@@ -30,13 +30,20 @@ import {
   type VoiceRole,
 } from './voiceProviders';
 
+import {
+  SPEECH_PROTOCOLS,
+  speechProtocolMode,
+} from '@opc/shared/domain';
+
 /** Wire protocols a speech model can speak. */
-const VOICE_PROTOCOLS = ['xiaomi-audio', 'openai-audio'] as const;
+const VOICE_PROTOCOLS = SPEECH_PROTOCOLS;
+
+const DEFAULT_VOICE_PROTOCOL = SPEECH_PROTOCOLS[0] ?? 'xiaomi-audio';
 
 const EMPTY_VOICE_MODEL_DRAFT = {
   id: '',
   name: '',
-  api: VOICE_PROTOCOLS[0] as string,
+  api: DEFAULT_VOICE_PROTOCOL as string,
 };
 
 /**
@@ -212,7 +219,7 @@ export function VoicePage() {
                       id: model.id,
                       name: model.name,
                       type: role,
-                      api: model.api ?? VOICE_PROTOCOLS[0],
+                      api: model.api ?? DEFAULT_VOICE_PROTOCOL,
                     },
                     role,
                   )),
@@ -568,6 +575,15 @@ export function VoicePage() {
                       }}
                       placeholder={t('settings.voice.keyPlaceholder')}
                     />
+                    {selected.id === 'volcengine-speech' ? (
+                      <p className="mt-1 text-2xs text-ink-quaternary">
+                        {t('settings.voice.volcengineKeyHint')}
+                      </p>
+                    ) : selected.id === 'groq' ? (
+                      <p className="mt-1 text-2xs text-ink-quaternary">
+                        {t('settings.voice.groqHint')}
+                      </p>
+                    ) : null}
                   </div>
 
                   <div>
@@ -655,9 +671,25 @@ export function VoicePage() {
                                   </div>
                                 </td>
                                 <td className="px-3 py-1.5">
-                                  <span className="font-mono text-2xs text-ink-tertiary">
-                                    {model.api ?? '—'}
-                                  </span>
+                                  <div className="flex flex-col gap-0.5">
+                                    <span className="truncate font-mono text-2xs text-ink-tertiary">
+                                      {model.api ?? '—'}
+                                    </span>
+                                    {role === 'asr' ? (
+                                      <span
+                                        className={cn(
+                                          'w-fit rounded px-1.5 py-0.5 text-[10px] font-medium',
+                                          speechProtocolMode(model.api) === 'realtime'
+                                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                            : 'bg-ink/5 text-ink-tertiary',
+                                        )}
+                                      >
+                                        {speechProtocolMode(model.api) === 'realtime'
+                                          ? t('settings.voice.modeRealtime')
+                                          : t('settings.voice.modeChunked')}
+                                      </span>
+                                    ) : null}
+                                  </div>
                                 </td>
                                 <td className="px-1 py-1.5">
                                   <div className="flex items-center justify-center">

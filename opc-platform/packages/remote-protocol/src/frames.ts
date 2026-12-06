@@ -142,6 +142,7 @@ export type RemoteEventTopic =
   | 'router:scheduleChanged'
   | 'remoteBrowser:frame'
   | 'remoteBrowser:state'
+  | 'speech:stream'
   | 'host:status';
 
 export type RemoteFrame =

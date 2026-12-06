@@ -25,6 +25,7 @@
     "attention": "Attention",
     "im": "Messages",
     "schedules": "Schedules",
+    "library": "Library",
     "issues": "Issues",
     "budget": "Budget",
     "searchPlaceholder": "Search conversations…",
@@ -268,9 +269,12 @@
       "attachExample": "Help me turn this new footage into a crisp, well-paced short video"
     },
     "speech": {
+      "connecting": "Connecting voice stream…",
       "recording": "Recording — click to stop",
-      "stopRecording": "Stop recording and transcribe",
-      "transcribing": "Transcribing…",
+      "streamingRealtime": "Live streaming — speak naturally, click to stop",
+      "streamingChunked": "Phrase streaming — pauses commit automatically, click to stop",
+      "stopRecording": "Finish voice input",
+      "transcribing": "Finalizing transcript…",
       "transcribeFailed": "Transcription failed",
       "noAsr": "No speech-recognition model configured (Settings → Models → Voice)",
       "readAloud": "Read aloud",
@@ -993,8 +997,12 @@
       "enableNeedsKey": "Add an API key before enabling models",
       "keyPlaceholder": "Paste API key",
       "currentBaseUrl": "In effect now: {{url}}",
-      "configHint": "Voice models are configured with their provider; the API key stays in the main process and is encrypted. Xiaomi's speech models reuse the xiaomi provider.",
-      "billingHint": "ASR is billed per audio hour (Xiaomi ¥0.5/hour); TTS is free for a limited time. Voice models are not token-priced, so no price columns are shown.",
+      "configHint": "Voice models are configured with their provider; credentials stay encrypted in the main process. Doubao, Bailian, and OpenAI Realtime stream live word-by-word; Xiaomi MiMo and Whisper auto-commit on natural pauses.",
+      "billingHint": "ASR is billed by audio duration; voice models are not token-priced, so no price columns are shown.",
+      "volcengineKeyHint": "Accepts Volcengine OpenSpeech single API Key (X-Api-Key), or legacy AppID:AccessToken format.",
+      "groqHint": "Runs fast VAD phrase segmentation; note Groq bills a 10s minimum duration per Whisper request.",
+      "modeRealtime": "Live WS",
+      "modeChunked": "Chunked VAD",
       "enabledOf": "{{enabled}} of {{total}} enabled"
     },
     "decision": {
@@ -2401,6 +2409,52 @@
       "confirmUninstall": "Disable built-in office skills and remove their local components? You can re-enable them anytime.",
       "sandboxUnavailable": "Sandbox backend unavailable ({{detail}}): executors cannot run bash skill scripts on this platform."
     },
+    "douyin": {
+      "cardTitle": "Douyin Open CLI (douyin-open-cli)",
+      "cardDescription": "Query account & video data, inspect references, and safely run write actions after --dry-run preview and single-use confirmation.",
+      "badgeReady": "Authorized",
+      "badgeLoggedOut": "QR Login Needed",
+      "badgeUninstalled": "Toggle to Install",
+      "badgeDisabled": "Disabled",
+      "badgeError": "Error",
+      "manageAction": "QR Login / Manage",
+      "dialogTitle": "Douyin Open CLI Management",
+      "dialogSubtitle": "Isolated inside Buddy's managed data directory with dedicated credentials and skill docs.",
+      "installBtn": "Install now",
+      "installingBtn": "Installing…",
+      "checkUpdateBtn": "Check update",
+      "checkingUpdateBtn": "Checking…",
+      "upgradeBtn": "Upgrade to v{{version}}",
+      "upgradingBtn": "Upgrading…",
+      "uninstallBtn": "Uninstall CLI",
+      "confirmUninstallTitle": "Uninstall Douyin Open CLI?",
+      "confirmUninstallBody": "Removes Buddy's managed CLI binary and skill files. You can toggle it back on anytime to reinstall.",
+      "deleteConfigOption": "Also delete saved Douyin credentials and config files",
+      "confirmUninstallBtn": "Confirm uninstall",
+      "cancelBtn": "Cancel",
+      "versionLabel": "Installed version",
+      "latestVersionLabel": "Latest version",
+      "configDirLabel": "Isolated config directory",
+      "diskUsageLabel": "Disk usage",
+      "notInstalled": "Not installed",
+      "upToDate": "Up to date",
+      "updateAvailable": "Update v{{version}} available",
+      "authSectionTitle": "Douyin Account Authorization",
+      "authConnected": "Signed in: {{account}}",
+      "authConnectedFallback": "Signed in (active session)",
+      "authPending": "Waiting for Douyin App scan and confirmation…",
+      "authDisconnected": "Not signed in to Douyin",
+      "loginQrBtn": "Get login QR code",
+      "reloginQrBtn": "Re-scan / switch account",
+      "refreshQrBtn": "Refresh QR code",
+      "logoutBtn": "Sign out",
+      "qrOpenLink": "Open web verification link",
+      "qrExpiresAt": "Expires at {{expires}}",
+      "approvalSectionTitle": "Write Safety Policy",
+      "requireApprovalLabel": "Require --dry-run preview and single-use confirmation for writes",
+      "requireApprovalHint": "Recommended. Every publish, edit, or delete shows a preview card requiring one-time approval.",
+      "closeBtn": "Close"
+    },
     "extensionsTitle": "Built-in extensions",
     "extensionsHint": "Grouped by built-in module. Click any card to inspect its tools. External MCP tools are managed on the MCP page.",
     "extensionsHintSecondary": "Conditional capabilities install per runtime: without a configured image/voice model, or with no other executor, the related tools do not appear.",
@@ -2450,7 +2504,11 @@
       "ocr_image": "Extract text from an image.",
       "remember": "Save one durable lesson for future tasks.",
       "decompose_task": "Split a task into subtasks for other executors.",
-      "decide": "Judge a piece of evidence and return a label, a score or a probability."
+      "decide": "Judge a piece of evidence and return a label, a score or a probability.",
+      "douyin_auth_login": "Check Douyin CLI session and trigger inline QR login takeover in chat.",
+      "douyin_help": "Inspect douyin-open-cli help or read Buddy-managed reference docs.",
+      "douyin_query": "Run read-only Douyin CLI queries (video lists, transcripts, favorites, etc.).",
+      "douyin_write": "Preview with --dry-run and run mutating Douyin CLI actions after single-use approval."
     },
     "noSkills": "No skills",
     "empty": "No executors yet.",
@@ -2519,6 +2577,10 @@
       "desktop": {
         "title": "Desktop control",
         "description": "Performs permission-gated desktop window, screen, and OS-level interactions."
+      },
+      "douyin": {
+        "title": "Douyin Open CLI",
+        "description": "Manages Douyin account auth, read queries, and single-use approved writes via Buddy-managed douyin-open-cli."
       },
       "assistantTools": {
         "title": "Common web & utility tools",
@@ -3243,6 +3305,80 @@
       "latest": "Latest",
       "viewNotes": "View release notes",
       "noNotes": "No release notes provided."
+    }
+  },
+  "library": {
+    "title": "Library",
+    "subtitle": "{{files}} files · {{media}} media",
+    "sectionsLabel": "Library sections",
+    "tabs": {
+      "files": "Files",
+      "media": "Media"
+    },
+    "searchPlaceholder": "Search files, reports, or media…",
+    "searchAria": "Search library",
+    "clearSearch": "Clear search",
+    "hideSearch": "Hide search",
+    "showSearch": "Search files & media",
+    "optionsAria": "Library options",
+    "moreOptionsAria": "More library options",
+    "sortRecent": "Sort by newest",
+    "sortName": "Sort by name",
+    "refresh": "Refresh library",
+    "refreshing": "Refreshing library…",
+    "actions": {
+      "moreFor": "More actions for {{name}}",
+      "menuFor": "{{name}} actions",
+      "preview": "Preview",
+      "saveAs": "Save as…",
+      "openExternal": "Open with default app",
+      "revealInFolder": "Reveal in folder",
+      "pin": "Pin",
+      "unpin": "Unpin",
+      "copyName": "Copy name",
+      "reload": "Reload"
+    },
+    "sources": {
+      "taskDeliverable": "Task deliverable",
+      "taskMedia": "Task media",
+      "chatFile": "Chat file",
+      "chatMedia": "Chat media",
+      "chatAttachment": "Chat attachment",
+      "image": "Image",
+      "video": "Video",
+      "audio": "Audio"
+    },
+    "empty": {
+      "noFilesTitle": "No files yet",
+      "noFilesMatchTitle": "No matching files",
+      "noFilesDesc": "Reports, Markdown notes, spreadsheets, and chat attachments appear here automatically.",
+      "noMediaTitle": "No media yet",
+      "noMediaMatchTitle": "No matching media",
+      "noMediaDesc": "Generated images, charts, videos, and audio clips appear here in a clean gallery grid."
+    },
+    "media": {
+      "previewAria": "Preview {{kind}} {{title}}",
+      "loading": "Loading media…",
+      "loadFailed": "Failed to load media. Retry",
+      "pinned": "Pinned",
+      "closePreview": "Close media preview",
+      "playVideo": "Play video",
+      "mute": "Mute",
+      "unmute": "Unmute",
+      "prev": "Previous media",
+      "next": "Next media",
+      "counter": "{{current}} / {{total}}",
+      "zoomHintFallback": "Use Left/Right arrow keys to switch media"
+    },
+    "toast": {
+      "pinned": "Pinned",
+      "unpinned": "Unpinned",
+      "copiedName": "Copied file name",
+      "saved": "Saved to disk",
+      "saveFailed": "Save failed",
+      "openFailed": "Failed to open file",
+      "revealFailed": "Could not reveal in folder",
+      "refreshed": "Library refreshed"
     }
   }
 }

@@ -185,6 +185,16 @@ describe('scanSkills', () => {
     expect(byName.get('meeting-notes')).toMatchObject({ category: 'work', title: '会议纪要与行动项' });
     expect(byName.get('receipt-expense')).toMatchObject({ category: 'work', title: '发票与报销单整理' });
     expect(byName.get('meal-planner')).toMatchObject({ category: 'lifestyle', title: '家庭膳食与买菜清单' });
+    expect(byName.get('storage-analyzer')).toMatchObject({ category: 'work', title: 'C盘与电脑空间清理助手' });
+    expect(byName.get('file-organizer')).toMatchObject({ category: 'work', title: '桌面与下载文件整理' });
+    expect(byName.get('humanizer-zh')).toMatchObject({ category: 'work', title: '去AI味与高情商职场写作' });
+    expect(byName.get('contract-reader')).toMatchObject({ category: 'lifestyle', title: '合同与协议大白话排雷' });
+    expect(byName.get('travel-planner')).toMatchObject({ category: 'lifestyle', title: '周末与假期出游攻略' });
+    expect(byName.get('photo-privacy-helper')).toMatchObject({ category: 'lifestyle', title: '证件加水印与图片本地压缩' });
+    expect(byName.get('storage-analyzer')?.files).toContain('scripts/scan.py');
+    expect(byName.get('storage-analyzer')?.files).not.toContain('scripts/server.py');
+    expect(byName.get('file-organizer')?.files).toContain('scripts/audit_folder.py');
+    expect(byName.get('photo-privacy-helper')?.files).toContain('scripts/photo_tool.py');
     expect(byName.get('trip-planner')).toBeUndefined();
     expect(byName.get('smart-shopping')).toBeUndefined();
     expect(byName.get('deep-research')).toBeUndefined();

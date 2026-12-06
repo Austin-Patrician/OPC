@@ -98,4 +98,23 @@ describe('mediaProtocol local artifact media', () => {
     expect(rangeRes.status).toBe(206);
     expect(Buffer.from(await rangeRes.arrayBuffer()).toString('utf8')).toBe('0123');
   });
+
+  it('registers local BMP image files and serves them with image/bmp', async () => {
+    const { taskDir } = makeWorkspace();
+    const bmpBytes = Buffer.from('BM\x1a\x00\x00\x00', 'latin1');
+    const bmpPath = path.join(taskDir, 'output', 'preview.bmp');
+    fs.writeFileSync(bmpPath, bmpBytes);
+
+    const uri = registerLocalMediaFile(bmpPath, 'image');
+    const token = uri.slice('opc-media://asset/'.length);
+
+    const res = await handleChatMediaRequest(token, {
+      method: 'GET',
+      rangeHeader: null,
+      signal: new AbortController().signal,
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('image/bmp');
+    expect(Buffer.from(await res.arrayBuffer())).toEqual(bmpBytes);
+  });
 });

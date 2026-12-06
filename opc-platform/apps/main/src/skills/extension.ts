@@ -296,6 +296,22 @@ function pptMasterRuntimeBridge(
   ].join('\n');
 }
 
+function isDouyinSkill(skill: ScannedSkill): boolean {
+  return skill.scope !== 'custom' && skill.name.toLowerCase() === 'douyin-open-cli';
+}
+
+function douyinRuntimeBridge(): string {
+  return [
+    '[Buddy 运行时桥接 — 请务必遵循以下调用方式，不要在 bash 沙箱中直接执行 douyin-open-cli]',
+    '- Buddy 的 bash 沙箱禁止出网与访问外部凭证目录；因此当下方文档出现 `douyin-open-cli ...` 终端命令示例时，请改用内置工具 `douyin_auth_login`、`douyin_help`、`douyin_query`、`douyin_write`。',
+    '- 查询登录或发起扫码授权：调用 `douyin_auth_login`（会在聊天内直接展示二维码，无需在沙箱运行 auth login）。',
+    '- 查看帮助或下方 references 参考文档：调用 `douyin_help`（传入 `subcommands` 或 `referencePath`，例如 `references/video/read.md`），不要用 `read_file`/`bash` 跨出工作区。',
+    '- 只读查询（如 `video list`、`video text`、`video parse`、`user favorites`）：调用 `douyin_query`，宿主自动追加 `--output json` 并锁定 Buddy 独立配置目录。',
+    '- **禁止擅自回退浏览器 CDP**：开放接口不返回每条作品的播放量、账号粉丝数、总获赞数或完播率等网页端指标；查不到就直接注明“官方 CLI 开放接口暂不提供该指标”，严禁自行调用 `browser_*` 或 `desktop_*` 去网页版抖音/创作者后台抓数，除非用户明确要求打开浏览器查看。',
+    '- 任何写入操作（发布、回复评论、编辑、删除等）：调用 `douyin_write`，并传入简明中文 `summary` 与 JSON `payload` 对象；宿主会先自动执行 `--dry-run` 预检并弹出单次人工确认审批卡，切勿自己拼接 `--yes` 或在返回 `WRITE_OUTCOME_UNKNOWN` 后自动重试。',
+  ].join('\n');
+}
+
 export function createSkillsExtension(options: SkillsExtensionOptions) {
   const bodyLimit = options.bodyLimit ?? DEFAULT_BODY_LIMIT;
 
@@ -367,7 +383,9 @@ export function createSkillsExtension(options: SkillsExtensionOptions) {
                 hasImageTool: options.hasImageTool?.() ?? false,
                 hasTtsTool: options.hasTtsTool?.() ?? false,
               })}\n`
-            : '';
+            : isDouyinSkill(skill)
+              ? `${douyinRuntimeBridge()}\n`
+              : '';
 
           const files =
             skill.files.length > 0

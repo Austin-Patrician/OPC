@@ -1,230 +1,270 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { SpeechStreamEvent, SpeechStreamMode } from '@opc/shared/domain';
 import { emitBuddySignal } from '@/shared/ui/buddyEvents';
+import { startPcmCapture } from './pcmCapture';
 
-export type VoiceRecorderState = 'idle' | 'recording' | 'transcribing';
+export type VoiceRecorderState = 'idle' | 'connecting' | 'recording' | 'transcribing';
 
-/** Long enough for a meeting note, short enough to stay under one ASR request. */
-const MAX_RECORDING_MS = 120_000;
-const METER_INTERVAL_MS = 40;
+/** Extended streaming window (3 minutes) without intermediate timeout pressure. */
+const MAX_RECORDING_MS = 180_000;
 
 interface UseVoiceRecorderOptions {
-  onTranscript: (text: string) => void;
+  onStreamStart?: (mode: SpeechStreamMode) => void;
+  onPartial?: (itemId: string, text: string) => void;
+  onCommit?: (itemId: string, text: string) => void;
+  onStreamEnd?: () => void;
+  /** Optional fallback callback when caller consumes committed turns one by one. */
+  onTranscript?: (text: string) => void;
   onError: (message: string) => void;
 }
 
 /**
- * Records the microphone and turns it into a 16 kHz mono WAV.
- *
- * Xiaomi's ASR only accepts mp3/wav while `MediaRecorder` produces webm/opus in
- * Chromium, so the blob is decoded and re-rendered through an
- * `OfflineAudioContext`; no ffmpeg dependency is needed. The main process does
- * the actual transcription, so the API key never reaches the renderer.
+ * Streams mono PCM16 microphone audio from `AudioWorklet` over IPC into the main
+ * process `SpeechService`, receiving real-time partial hypotheses and finalized
+ * sentence commits as the user speaks.
  */
-export function useVoiceRecorder({ onTranscript, onError }: UseVoiceRecorderOptions) {
+export function useVoiceRecorder({
+  onStreamStart,
+  onPartial,
+  onCommit,
+  onStreamEnd,
+  onTranscript,
+  onError,
+}: UseVoiceRecorderOptions) {
   const [state, setState] = useState<VoiceRecorderState>('idle');
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
-  const timerRef = useRef<number | null>(null);
-  const meterContextRef = useRef<AudioContext | null>(null);
-  const meterRafRef = useRef<number | null>(null);
-  const cancelledRef = useRef(false);
-  const callbacksRef = useRef({ onTranscript, onError });
-  callbacksRef.current = { onTranscript, onError };
+  const [mode, setMode] = useState<SpeechStreamMode | null>(null);
 
-  const stopMeter = useCallback(() => {
-    if (meterRafRef.current !== null) {
-      window.cancelAnimationFrame(meterRafRef.current);
-      meterRafRef.current = null;
-    }
-    const meterContext = meterContextRef.current;
-    meterContextRef.current = null;
-    if (meterContext) {
-      void meterContext.close().catch(() => undefined);
-    }
+  const stateRef = useRef<VoiceRecorderState>('idle');
+  const sessionIdRef = useRef<string | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const stopCaptureRef = useRef<(() => Promise<void>) | null>(null);
+  const unsubscribeRef = useRef<(() => void) | null>(null);
+  const timerRef = useRef<number | null>(null);
+  const cancelledRef = useRef(false);
+  const callbacksRef = useRef({
+    onStreamStart,
+    onPartial,
+    onCommit,
+    onStreamEnd,
+    onTranscript,
+    onError,
+  });
+  callbacksRef.current = {
+    onStreamStart,
+    onPartial,
+    onCommit,
+    onStreamEnd,
+    onTranscript,
+    onError,
+  };
+
+  const setRecorderState = useCallback((next: VoiceRecorderState) => {
+    stateRef.current = next;
+    setState(next);
   }, []);
 
-  const startMeter = useCallback(
-    (stream: MediaStream) => {
-      stopMeter();
-      try {
-        const audioContext = new AudioContext();
-        const source = audioContext.createMediaStreamSource(stream);
-        const analyser = audioContext.createAnalyser();
-        analyser.fftSize = 256;
-        analyser.smoothingTimeConstant = 0.72;
-        source.connect(analyser);
-        meterContextRef.current = audioContext;
-
-        const samples = new Uint8Array(analyser.fftSize);
-        let lastEmit = 0;
-
-        const tick = (now: number) => {
-          if (meterContextRef.current !== audioContext) return;
-          if (now - lastEmit >= METER_INTERVAL_MS) {
-            lastEmit = now;
-            analyser.getByteTimeDomainData(samples);
-            let sumSquares = 0;
-            for (let i = 0; i < samples.length; i += 1) {
-              const centered = ((samples[i] ?? 128) - 128) / 128;
-              sumSquares += centered * centered;
-            }
-            const rms = Math.sqrt(sumSquares / samples.length);
-            const level = Math.min(1, Math.pow(rms * 3.8, 0.75));
-            emitBuddySignal({ kind: 'voice', state: 'recording', level });
-          }
-          meterRafRef.current = window.requestAnimationFrame(tick);
-        };
-        meterRafRef.current = window.requestAnimationFrame(tick);
-      } catch {
-        emitBuddySignal({ kind: 'voice', state: 'recording', level: 0.35 });
-      }
-    },
-    [stopMeter],
-  );
-
-  const releaseStream = useCallback(() => {
-    stopMeter();
-    streamRef.current?.getTracks().forEach((track) => track.stop());
-    streamRef.current = null;
+  const releaseLocalAudio = useCallback(async () => {
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
-  }, [stopMeter]);
-
-  const stop = useCallback(() => {
-    if (recorderRef.current?.state === 'recording') recorderRef.current.stop();
+    const stopCapture = stopCaptureRef.current;
+    stopCaptureRef.current = null;
+    if (stopCapture) {
+      await stopCapture().catch(() => undefined);
+    }
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
   }, []);
 
-  const start = useCallback(async () => {
-    if (state !== 'idle') return;
-    const bridge = window.opc?.speech;
-    if (!bridge) {
-      callbacksRef.current.onError('主进程未连接，无法转写');
+  const cleanupSubscription = useCallback(() => {
+    unsubscribeRef.current?.();
+    unsubscribeRef.current = null;
+  }, []);
+
+  const cancel = useCallback(async () => {
+    cancelledRef.current = true;
+    const sessionId = sessionIdRef.current;
+    sessionIdRef.current = null;
+    cleanupSubscription();
+    await releaseLocalAudio();
+    if (sessionId) {
+      void window.opc?.speech?.cancelStream(sessionId).catch(() => undefined);
+    }
+    emitBuddySignal({ kind: 'voice', state: 'idle', level: 0 });
+    setMode(null);
+    setRecorderState('idle');
+    callbacksRef.current.onStreamEnd?.();
+  }, [cleanupSubscription, releaseLocalAudio, setRecorderState]);
+
+  const stop = useCallback(async () => {
+    if (stateRef.current === 'connecting') {
+      await cancel();
       return;
     }
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    if (stateRef.current !== 'recording') return;
+
+    const sessionId = sessionIdRef.current;
+    setRecorderState('transcribing');
+    emitBuddySignal({ kind: 'voice', state: 'transcribing', level: 0 });
+    await releaseLocalAudio();
+
+    try {
+      if (sessionId) {
+        const res = await window.opc?.speech?.stopStream(sessionId);
+        if (res && !res.ok && res.error) {
+          callbacksRef.current.onError(res.error);
+        }
+      }
+    } catch (error) {
+      callbacksRef.current.onError(error instanceof Error ? error.message : String(error));
+    } finally {
+      sessionIdRef.current = null;
+      cleanupSubscription();
+      emitBuddySignal({ kind: 'voice', state: 'idle', level: 0 });
+      setMode(null);
+      setRecorderState('idle');
+      callbacksRef.current.onStreamEnd?.();
+    }
+  }, [cancel, cleanupSubscription, releaseLocalAudio, setRecorderState]);
+
+  const stopRef = useRef(stop);
+  stopRef.current = stop;
+
+  const start = useCallback(async () => {
+    if (stateRef.current !== 'idle') return;
+    const bridge = window.opc?.speech;
+    if (!bridge) {
+      callbacksRef.current.onError('主进程未连接，无法启动语音识别');
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof AudioContext === 'undefined') {
       callbacksRef.current.onError('当前环境不支持麦克风录音');
       return;
     }
 
+    cancelledRef.current = false;
+    setRecorderState('connecting');
+    emitBuddySignal({ kind: 'voice', state: 'recording', level: 0 });
+
+    let activeSessionId: string | null = null;
+    const handleStreamEvent = (event: SpeechStreamEvent) => {
+      if (!activeSessionId || event.sessionId !== activeSessionId || cancelledRef.current) return;
+      if (event.type === 'partial') {
+        callbacksRef.current.onPartial?.(event.itemId, event.text);
+      } else if (event.type === 'commit') {
+        callbacksRef.current.onCommit?.(event.itemId, event.text);
+        callbacksRef.current.onTranscript?.(event.text);
+      } else if (event.type === 'error') {
+        callbacksRef.current.onError(event.error);
+        if (event.fatal) {
+          void stopRef.current();
+        }
+      }
+    };
+
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      streamRef.current = stream;
-      const recorder = new MediaRecorder(stream);
-      recorderRef.current = recorder;
-      chunksRef.current = [];
-      cancelledRef.current = false;
+      const unsubscribe = bridge.onStreamEvent(handleStreamEvent);
+      unsubscribeRef.current = unsubscribe;
 
-      recorder.ondataavailable = (event) => {
-        if (event.data.size > 0) chunksRef.current.push(event.data);
-      };
+      const [mediaStream, started] = await Promise.all([
+        navigator.mediaDevices.getUserMedia({ audio: true }),
+        bridge.startStream({ language: 'auto' }),
+      ]);
+      streamRef.current = mediaStream;
 
-      recorder.onstop = async () => {
-        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
-        chunksRef.current = [];
-        releaseStream();
-        if (cancelledRef.current) {
-          emitBuddySignal({ kind: 'voice', state: 'idle', level: 0 });
-          return;
+      if (cancelledRef.current) {
+        if (started.ok && started.sessionId) {
+          void bridge.cancelStream(started.sessionId).catch(() => undefined);
         }
-        setState('transcribing');
-        emitBuddySignal({ kind: 'voice', state: 'transcribing', level: 0 });
-        try {
-          const wav = await toWav(blob);
-          const result = await bridge.transcribe({ audio: wav, mimeType: 'audio/wav' });
-          if (!result.ok || !result.text) {
-            throw new Error(result.error ?? '语音识别没有返回文本');
+        cleanupSubscription();
+        await releaseLocalAudio();
+        emitBuddySignal({ kind: 'voice', state: 'idle', level: 0 });
+        setMode(null);
+        setRecorderState('idle');
+        return;
+      }
+
+      if (!started.ok || !started.sessionId) {
+        throw new Error(started.error ?? '无法启动语音流会话');
+      }
+
+      activeSessionId = started.sessionId;
+      sessionIdRef.current = started.sessionId;
+      const activeMode = started.mode ?? 'realtime';
+      const targetSampleRate = started.sampleRate ?? 16_000;
+      let localActive = true;
+
+      const stopCapture = await startPcmCapture(mediaStream, {
+        targetSampleRate,
+        chunkMs: 100,
+        meterIntervalMs: 40,
+        onAudio: (pcm16) => {
+          if (!localActive || cancelledRef.current || stateRef.current === 'transcribing' || stateRef.current === 'idle') {
+            return;
           }
-          callbacksRef.current.onTranscript(result.text);
-        } catch (error) {
-          callbacksRef.current.onError(error instanceof Error ? error.message : String(error));
-        } finally {
-          emitBuddySignal({ kind: 'voice', state: 'idle', level: 0 });
-          setState('idle');
-        }
-      };
+          bridge.pushAudio(started.sessionId!, pcm16);
+        },
+        onLevel: (level) => {
+          if (localActive && !cancelledRef.current && (stateRef.current === 'recording' || stateRef.current === 'connecting')) {
+            emitBuddySignal({ kind: 'voice', state: 'recording', level });
+          }
+        },
+      });
 
-      recorder.start();
-      setState('recording');
-      emitBuddySignal({ kind: 'voice', state: 'recording', level: 0 });
-      startMeter(stream);
-      timerRef.current = window.setTimeout(stop, MAX_RECORDING_MS);
+      if (cancelledRef.current) {
+        localActive = false;
+        await stopCapture();
+        void bridge.cancelStream(started.sessionId).catch(() => undefined);
+        sessionIdRef.current = null;
+        cleanupSubscription();
+        await releaseLocalAudio();
+        emitBuddySignal({ kind: 'voice', state: 'idle', level: 0 });
+        setMode(null);
+        setRecorderState('idle');
+        return;
+      }
+
+      stopCaptureRef.current = async () => {
+        localActive = false;
+        await stopCapture();
+      };
+      setMode(activeMode);
+      setRecorderState('recording');
+      callbacksRef.current.onStreamStart?.(activeMode);
+      timerRef.current = window.setTimeout(() => {
+        void stopRef.current();
+      }, MAX_RECORDING_MS);
     } catch (error) {
-      releaseStream();
+      cleanupSubscription();
+      await releaseLocalAudio();
+      if (activeSessionId) {
+        void bridge.cancelStream(activeSessionId).catch(() => undefined);
+      }
+      sessionIdRef.current = null;
       emitBuddySignal({ kind: 'voice', state: 'idle', level: 0 });
-      setState('idle');
+      setMode(null);
+      setRecorderState('idle');
       callbacksRef.current.onError(
-        error instanceof Error ? `无法打开麦克风：${error.message}` : '无法打开麦克风',
+        error instanceof Error ? error.message : '无法打开麦克风或连接语音服务',
       );
     }
-  }, [releaseStream, startMeter, state, stop]);
+  }, [cleanupSubscription, releaseLocalAudio, setRecorderState]);
 
   useEffect(
     () => () => {
       cancelledRef.current = true;
-      if (recorderRef.current?.state === 'recording') recorderRef.current.stop();
-      releaseStream();
+      const sessionId = sessionIdRef.current;
+      sessionIdRef.current = null;
+      cleanupSubscription();
+      if (sessionId) {
+        void window.opc?.speech?.cancelStream(sessionId).catch(() => undefined);
+      }
+      void releaseLocalAudio();
       emitBuddySignal({ kind: 'voice', state: 'idle', level: 0 });
     },
-    [releaseStream],
+    [cleanupSubscription, releaseLocalAudio],
   );
 
-  return { state, start, stop };
-}
-
-/** Decodes whatever `MediaRecorder` produced and re-encodes it as 16 kHz WAV. */
-async function toWav(blob: Blob): Promise<Uint8Array> {
-  const encoded = await blob.arrayBuffer();
-  const context = new AudioContext();
-  try {
-    const decoded = await context.decodeAudioData(encoded.slice(0));
-    const sampleRate = 16_000;
-    const frames = Math.max(1, Math.ceil(decoded.duration * sampleRate));
-    const offline = new OfflineAudioContext(1, frames, sampleRate);
-    const source = offline.createBufferSource();
-    source.buffer = decoded;
-    source.connect(offline.destination);
-    source.start();
-    const rendered = await offline.startRendering();
-    return encodeWav(rendered.getChannelData(0), sampleRate);
-  } finally {
-    await context.close();
-  }
-}
-
-/** Minimal 16-bit PCM WAV encoder (mono). */
-function encodeWav(samples: Float32Array, sampleRate: number): Uint8Array {
-  const dataBytes = samples.length * 2;
-  const buffer = new ArrayBuffer(44 + dataBytes);
-  const view = new DataView(buffer);
-
-  writeAscii(view, 0, 'RIFF');
-  view.setUint32(4, 36 + dataBytes, true);
-  writeAscii(view, 8, 'WAVE');
-  writeAscii(view, 12, 'fmt ');
-  view.setUint32(16, 16, true); // fmt chunk size
-  view.setUint16(20, 1, true); // PCM
-  view.setUint16(22, 1, true); // mono
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true); // byte rate
-  view.setUint16(32, 2, true); // block align
-  view.setUint16(34, 16, true); // bits per sample
-  writeAscii(view, 36, 'data');
-  view.setUint32(40, dataBytes, true);
-
-  let offset = 44;
-  for (let index = 0; index < samples.length; index += 1) {
-    const sample = Math.max(-1, Math.min(1, samples[index] ?? 0));
-    view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
-    offset += 2;
-  }
-  return new Uint8Array(buffer);
-}
-
-function writeAscii(view: DataView, offset: number, value: string): void {
-  for (let index = 0; index < value.length; index += 1) {
-    view.setUint8(offset + index, value.charCodeAt(index));
-  }
+  return { state, mode, start, stop, cancel };
 }

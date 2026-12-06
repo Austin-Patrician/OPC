@@ -86,3 +86,4 @@ Use the tested FFmpeg recipes in [`references/ffmpeg-postproduction.md`](referen
 
 - Write the final master video to a clean workspace-relative path such as `./output/final.mp4` (and ensure final file size/duration verify cleanly with `ffprobe`).
 - Reference the delivered `.mp4` path in your final summary so the user can play and download it inline in the conversation.
+- If the user explicitly asks to publish or sync this finished video to Douyin, ensure authorization via `douyin_auth_login` and execute via `douyin_write` (passing the delivered video path in `mediaFiles` so the `--dry-run` confirmation card displays it for explicit user approval).

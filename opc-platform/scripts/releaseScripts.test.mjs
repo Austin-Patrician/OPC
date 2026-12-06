@@ -50,6 +50,17 @@ function populateCompleteResources(resourcesDir) {
   writeFixtureFile(resourcesDir, 'skills/skill-creator/LICENSE.txt', 'Apache-2.0');
   writeFixtureFile(resourcesDir, 'skills/skill-installer/SKILL.md', '# skill installer');
   writeFixtureFile(resourcesDir, 'skills/skill-installer/LICENSE.txt', 'Apache-2.0');
+  for (const [name, license] of [
+    ['storage-analyzer', 'MIT'],
+    ['file-organizer', 'Apache-2.0'],
+    ['humanizer-zh', 'MIT'],
+    ['contract-reader', 'MIT'],
+    ['travel-planner', 'MIT'],
+    ['photo-privacy-helper', 'MIT'],
+  ]) {
+    writeFixtureFile(resourcesDir, `skills/${name}/SKILL.md`, `# ${name}`);
+    writeFixtureFile(resourcesDir, `skills/${name}/LICENSE.txt`, license);
+  }
 }
 
 afterEach(() => {

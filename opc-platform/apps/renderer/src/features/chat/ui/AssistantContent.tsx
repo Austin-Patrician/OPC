@@ -228,7 +228,8 @@ const ContentBlock = memo(function ContentBlock({
   if (block.type === 'approval') {
     const isBrowserTakeover = block.browser?.action === 'takeover';
     const isDesktopTakeover = block.desktop?.action === 'takeover';
-    const isTakeover = isBrowserTakeover || isDesktopTakeover;
+    const isDouyinTakeover = block.douyin?.action === 'takeover';
+    const isTakeover = isBrowserTakeover || isDesktopTakeover || isDouyinTakeover;
     const answer = async (allow: boolean, explicitScope?: ApprovalPermitScope, customText?: string) => {
       if (approvalState !== 'pending' || approvalSubmitting) return;
       setApprovalError(null);
@@ -271,7 +272,7 @@ const ContentBlock = memo(function ContentBlock({
       return (
         <TakeoverCard
           block={block}
-          mode={isDesktopTakeover ? 'desktop' : 'browser'}
+          mode={isDouyinTakeover ? 'douyin' : isDesktopTakeover ? 'desktop' : 'browser'}
           approvalSubmitting={approvalSubmitting}
           approvalError={approvalError}
           onAnswer={answer}
@@ -290,14 +291,20 @@ const ContentBlock = memo(function ContentBlock({
       );
     }
 
+    const isDouyinWrite = block.douyin?.action === 'write';
     return (
       <section className="buddy-approval relative my-1.5 w-full max-w-[41.25rem] overflow-hidden rounded-2xl border border-line bg-surface text-sm text-ink shadow-card transition-[border-color,box-shadow,transform] duration-200 motion-safe:animate-[buddy-approval-in_.24s_ease-out]">
         <div className="flex items-start gap-3.5 px-4 py-4 sm:px-5">
           <div className="min-w-0 flex-1">
             <div className="mb-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[10px] font-semibold tracking-[.12em] text-warning uppercase">
               <span className="size-1.5 rounded-full bg-warning" aria-hidden="true" />
-              <span>工具权限</span>
+              <span>{isDouyinWrite ? '抖音写入确认' : '工具权限'}</span>
               <span className="font-mono font-normal tracking-normal text-ink-tertiary normal-case">{block.tool}</span>
+              {isDouyinWrite && block.douyin?.accountLabel ? (
+                <span className="rounded bg-surface-muted px-1.5 py-0.5 text-[10px] font-medium tracking-normal text-ink-secondary normal-case">
+                  {block.douyin.accountLabel}
+                </span>
+              ) : null}
             </div>
             <h3 className="text-[14px] leading-5 font-semibold tracking-[-.01em] text-ink">{block.title.replace(/^要你点头：/, '')}</h3>
             {block.shell ? (
@@ -309,6 +316,22 @@ const ContentBlock = memo(function ContentBlock({
                   <p className="break-all font-mono text-[11px] text-ink-tertiary">
                     工作区：{block.shell.cwd}
                   </p>
+                ) : null}
+              </div>
+            ) : isDouyinWrite && block.douyin ? (
+              <div className="mt-2 space-y-2">
+                {block.douyin.commandPreview ? (
+                  <p className="break-all rounded-lg border border-line bg-surface-muted px-3 py-2 font-mono text-[11.5px] text-ink">
+                    {block.douyin.commandPreview}
+                  </p>
+                ) : null}
+                {block.douyin.mediaPreview ? (
+                  <DouyinWriteMediaPreview media={block.douyin.mediaPreview} />
+                ) : null}
+                {block.douyin.dryRunOutput ? (
+                  <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-line bg-surface-muted/70 px-3 py-2 font-mono text-[11px] leading-relaxed text-ink-secondary">
+                    {block.douyin.dryRunOutput}
+                  </pre>
                 ) : null}
               </div>
             ) : (
@@ -332,6 +355,8 @@ const ContentBlock = memo(function ContentBlock({
                 />
                 <span>本任务内自动放行</span>
               </label>
+            ) : isDouyinWrite ? (
+              <span className="text-[11px] text-ink-tertiary">仅本次写入有效（已通过 --dry-run 预检）</span>
             ) : (
               <span className="text-[11px] text-ink-tertiary">仅对当前任务生效</span>
             )}
@@ -339,11 +364,18 @@ const ContentBlock = memo(function ContentBlock({
             {block.desktop?.appId ? <button type="button" disabled={approvalSubmitting} onClick={() => { void window.opc?.desktop.show(block.taskId); }} className="text-[11px] font-medium text-accent-ink underline decoration-accent/40 underline-offset-2 hover:text-accent">查看桌面</button> : null}
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <button type="button" disabled={approvalSubmitting} onClick={() => void answer(false)} className="rounded-lg border border-line bg-surface px-3 py-1.5 text-[12px] font-medium text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50">拒绝</button>
+            <button type="button" disabled={approvalSubmitting} onClick={() => void answer(false)} className="rounded-lg border border-line bg-surface px-3 py-1.5 text-[12px] font-medium text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50">{isDouyinWrite ? '取消' : '拒绝'}</button>
             {block.shell ? (
               <button type="button" disabled={approvalSubmitting} onClick={() => void answer(true, 'always')} className="rounded-lg border border-line bg-surface px-3 py-1.5 text-[12px] font-medium text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50">允许并设为自动执行</button>
             ) : null}
-            <button type="button" disabled={approvalSubmitting} onClick={() => void answer(true)} className="inline-flex items-center rounded-lg bg-[var(--primary-btn-bg)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--primary-btn-text)] transition-[background,transform] hover:bg-[var(--primary-btn-hover)] active:scale-[.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50">允许</button>
+            <button
+              type="button"
+              disabled={approvalSubmitting}
+              onClick={() => void answer(true, isDouyinWrite ? 'once' : undefined)}
+              className="inline-flex items-center rounded-lg bg-[var(--primary-btn-bg)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--primary-btn-text)] transition-[background,transform] hover:bg-[var(--primary-btn-hover)] active:scale-[.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {isDouyinWrite ? '确认执行（仅本次）' : '允许'}
+            </button>
           </div>
         </div>
         {approvalError ? <p role="alert" className="border-t border-danger/25 bg-danger/5 px-5 py-2 text-[11px] text-danger">{approvalError}</p> : null}
@@ -416,6 +448,46 @@ const TAKEOVER_KIND_LABELS: Record<string, string> = {
   other: '人工协助',
 };
 
+const DouyinWriteMediaPreview = memo(function DouyinWriteMediaPreview({
+  media,
+}: {
+  media: { taskId: string; relPath: string; kind: 'video' | 'image' };
+}) {
+  const { src, error } = useRegisteredMediaUrl({
+    cacheKey: `${media.kind}:artifact:${media.taskId}:${media.relPath}`,
+    kind: media.kind,
+    taskId: media.taskId,
+    relPath: media.relPath,
+    fallbackError: '媒体文件预览加载失败',
+  });
+
+  if (error || !src) {
+    return (
+      <p className="rounded-lg border border-line bg-surface-muted px-3 py-1.5 font-mono text-[11px] text-ink-secondary">
+        附件文件：{media.relPath}
+      </p>
+    );
+  }
+
+  return (
+    <div className="overflow-hidden rounded-xl border border-line bg-surface-muted/40 p-2">
+      {media.kind === 'video' ? (
+        <video
+          src={src}
+          controls
+          className="max-h-52 w-full rounded-lg bg-black object-contain"
+        />
+      ) : (
+        <img
+          src={src}
+          alt={media.relPath}
+          className="max-h-48 w-auto rounded-lg object-contain"
+        />
+      )}
+    </div>
+  );
+});
+
 const TakeoverCard = memo(function TakeoverCard({
   block,
   mode,
@@ -424,19 +496,22 @@ const TakeoverCard = memo(function TakeoverCard({
   onAnswer,
 }: {
   block: ApprovalBlock;
-  mode: 'browser' | 'desktop';
+  mode: 'browser' | 'desktop' | 'douyin';
   approvalSubmitting: boolean;
   approvalError: string | null;
   onAnswer: (allow: boolean, explicitScope?: ApprovalPermitScope, customText?: string) => Promise<void>;
 }) {
   const isDesktop = mode === 'desktop';
+  const isDouyin = mode === 'douyin';
   const [takeoverNote, setTakeoverNote] = useState('');
-  const initialScreenshot = (isDesktop ? block.desktop?.screenshot : block.browser?.screenshot) ?? null;
+  const initialScreenshot =
+    (isDouyin ? block.douyin?.qrImage : isDesktop ? block.desktop?.screenshot : block.browser?.screenshot) ??
+    null;
   const initialTaskId = initialScreenshot?.taskId;
   const initialRelPath = initialScreenshot?.relPath;
   const [previewArtifact, setPreviewArtifact] = useState<{ taskId: string; relPath: string } | null>(initialScreenshot);
   const [currentTarget, setCurrentTarget] = useState<string | undefined>(
-    isDesktop ? block.desktop?.appId : block.browser?.url,
+    isDouyin ? block.douyin?.verificationUrl : isDesktop ? block.desktop?.appId : block.browser?.url,
   );
   const [captureError, setCaptureError] = useState<string | null>(null);
   const cacheKey = previewArtifact
@@ -463,7 +538,27 @@ const TakeoverCard = memo(function TakeoverCard({
     setRefreshing(true);
     setCaptureError(null);
     try {
-      if (isDesktop) {
+      if (isDouyin) {
+        const douyinBridge = window.opc?.douyin;
+        if (!douyinBridge) return;
+        const res = await douyinBridge.refreshTakeoverQr(block.taskId);
+        if (!res.ok) {
+          setCaptureError(res.error || '刷新抖音登录二维码失败');
+          return;
+        }
+        if (res.authenticated) {
+          await onAnswer(
+            true,
+            'once',
+            res.accountLabel ? `已登录抖音账号「${res.accountLabel}」` : '已完成抖音扫码登录',
+          );
+          return;
+        }
+        if (res.relPath) {
+          setPreviewArtifact({ taskId: res.taskId ?? block.taskId, relPath: res.relPath });
+        }
+        if (res.verificationUrl) setCurrentTarget(res.verificationUrl);
+      } else if (isDesktop) {
         const desktopBridge = window.opc?.desktop;
         if (!desktopBridge) return;
         const res = await desktopBridge.capturePreview(block.taskId, block.desktop?.appId);
@@ -491,11 +586,16 @@ const TakeoverCard = memo(function TakeoverCard({
     }
   };
 
-  const kind = (isDesktop ? block.desktop?.kind : block.browser?.kind) ?? 'other';
+  const kind = isDouyin ? 'login' : ((isDesktop ? block.desktop?.kind : block.browser?.kind) ?? 'other');
   const kindLabel = TAKEOVER_KIND_LABELS[kind] ?? '人工协助';
-  const instructions = (isDesktop ? block.desktop?.instructions : block.browser?.instructions) || block.body;
+  const instructions =
+    (isDouyin
+      ? block.douyin?.instructions
+      : isDesktop
+        ? block.desktop?.instructions
+        : block.browser?.instructions) || block.body;
   const hasPreviewArea = Boolean(previewArtifact || previewError);
-  const titleText = block.title.replace(/^需要你接管(?:浏览器|桌面应用)：/, '');
+  const titleText = block.title.replace(/^需要你(?:接管浏览器|接管桌面应用|扫码登录抖音)：/, '');
 
   return (
     <section className="buddy-approval relative my-1.5 w-full max-w-[41.25rem] overflow-hidden rounded-2xl border border-accent/35 bg-surface text-sm text-ink shadow-card transition-[border-color,box-shadow,transform] duration-200 motion-safe:animate-[buddy-approval-in_.24s_ease-out]">
@@ -503,7 +603,7 @@ const TakeoverCard = memo(function TakeoverCard({
         <div className="min-w-0 flex-1">
           <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] font-semibold tracking-[.12em] text-accent-ink uppercase">
             <span className="size-1.5 rounded-full bg-accent" aria-hidden="true" />
-            <span>{isDesktop ? '桌面人工接管' : '浏览器人工接管'}</span>
+            <span>{isDouyin ? '抖音扫码登录' : isDesktop ? '桌面人工接管' : '浏览器人工接管'}</span>
             <span className="rounded bg-accent-soft px-1.5 py-0.5 text-[10px] tracking-normal text-accent-ink normal-case">
               {kindLabel}
             </span>
@@ -518,7 +618,13 @@ const TakeoverCard = memo(function TakeoverCard({
           {hasPreviewArea ? (
             <div className="mt-2.5 overflow-hidden rounded-xl border border-line bg-surface-muted/40">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-1.5 text-[11px] text-ink-tertiary">
-                <span>{isDesktop ? '当前应用画面预览 · 支持放大查看' : '当前页面预览 · 可直接扫码或点击放大'}</span>
+                <span>
+                  {isDouyin
+                    ? '请使用手机抖音 App 扫描二维码（确认后自动继续）'
+                    : isDesktop
+                      ? '当前应用画面预览 · 支持放大查看'
+                      : '当前页面预览 · 可直接扫码或点击放大'}
+                </span>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -527,7 +633,7 @@ const TakeoverCard = memo(function TakeoverCard({
                     className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <RefreshCw className={`size-3 ${refreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
-                    <span>{refreshing ? '刷新中…' : '刷新截图'}</span>
+                    <span>{refreshing ? '刷新中…' : isDouyin ? '刷新二维码' : '刷新截图'}</span>
                   </button>
                   {previewSrc ? (
                     <button
@@ -550,11 +656,23 @@ const TakeoverCard = memo(function TakeoverCard({
                     type="button"
                     onClick={() => setZoomOpen(true)}
                     className="group relative block max-w-full cursor-zoom-in rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-                    aria-label={isDesktop ? '放大查看桌面应用截图' : '放大查看浏览器页面截图'}
+                    aria-label={
+                      isDouyin
+                        ? '放大查看抖音扫码二维码'
+                        : isDesktop
+                          ? '放大查看桌面应用截图'
+                          : '放大查看浏览器页面截图'
+                    }
                   >
                     <img
                       src={previewSrc}
-                      alt={isDesktop ? '当前桌面应用预览' : '当前浏览器页面预览（支持扫码）'}
+                      alt={
+                        isDouyin
+                          ? '抖音扫码登录二维码'
+                          : isDesktop
+                            ? '当前桌面应用预览'
+                            : '当前浏览器页面预览（支持扫码）'
+                      }
                       onError={handlePreviewImageError}
                       className="max-h-[18rem] w-auto max-w-full rounded-md object-contain"
                     />
@@ -567,9 +685,20 @@ const TakeoverCard = memo(function TakeoverCard({
           ) : null}
 
           {currentTarget ? (
-            <p className="mt-2 break-all rounded-lg border border-line bg-surface-muted px-3 py-2 font-mono text-[11.5px] text-ink-secondary">
-              {currentTarget}
-            </p>
+            isDouyin && /^https?:\/\//i.test(currentTarget) ? (
+              <a
+                href={currentTarget}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-2 block break-all rounded-lg border border-line bg-surface-muted px-3 py-2 font-mono text-[11.5px] text-accent-ink underline decoration-accent/40 underline-offset-2 hover:text-accent"
+              >
+                {currentTarget}
+              </a>
+            ) : (
+              <p className="mt-2 break-all rounded-lg border border-line bg-surface-muted px-3 py-2 font-mono text-[11.5px] text-ink-secondary">
+                {currentTarget}
+              </p>
+            )
           ) : null}
           <input
             type="text"
@@ -583,20 +712,22 @@ const TakeoverCard = memo(function TakeoverCard({
       </div>
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line bg-surface-muted/35 px-4 py-3 sm:px-5">
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={approvalSubmitting}
-            onClick={() => {
-              if (isDesktop) {
-                void window.opc?.desktop.show(block.taskId);
-              } else {
-                void window.opc?.browser.show(block.taskId);
-              }
-            }}
-            className="rounded-lg border border-line bg-surface px-3 py-1.5 text-[12px] font-medium text-accent-ink transition-colors hover:bg-surface-hover hover:text-accent disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {isDesktop ? '聚焦目标应用' : '打开 / 聚焦浏览器'}
-          </button>
+          {!isDouyin ? (
+            <button
+              type="button"
+              disabled={approvalSubmitting}
+              onClick={() => {
+                if (isDesktop) {
+                  void window.opc?.desktop.show(block.taskId);
+                } else {
+                  void window.opc?.browser.show(block.taskId);
+                }
+              }}
+              className="rounded-lg border border-line bg-surface px-3 py-1.5 text-[12px] font-medium text-accent-ink transition-colors hover:bg-surface-hover hover:text-accent disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {isDesktop ? '聚焦目标应用' : '打开 / 聚焦浏览器'}
+            </button>
+          ) : null}
           {!previewArtifact ? (
             <button
               type="button"
@@ -605,7 +736,7 @@ const TakeoverCard = memo(function TakeoverCard({
               className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-3 py-1.5 text-[12px] font-medium text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
             >
               <RefreshCw className={`size-3 ${refreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
-              <span>{refreshing ? '截图中…' : '获取画面截图'}</span>
+              <span>{refreshing ? '获取中…' : isDouyin ? '获取登录二维码' : '获取画面截图'}</span>
             </button>
           ) : null}
         </div>
@@ -617,7 +748,8 @@ const TakeoverCard = memo(function TakeoverCard({
               void onAnswer(
                 false,
                 undefined,
-                takeoverNote.trim() || (isDesktop ? '用户取消桌面接管' : '用户取消浏览器接管'),
+                takeoverNote.trim() ||
+                  (isDouyin ? '用户取消抖音扫码登录' : isDesktop ? '用户取消桌面接管' : '用户取消浏览器接管'),
               )
             }
             className="rounded-lg border border-line bg-surface px-3 py-1.5 text-[12px] font-medium text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
@@ -632,7 +764,11 @@ const TakeoverCard = memo(function TakeoverCard({
                 true,
                 'once',
                 takeoverNote.trim() ||
-                  (isDesktop ? '已在桌面应用中完成操作，请继续' : '已在真实浏览器中完成操作，请继续'),
+                  (isDouyin
+                    ? '已在手机抖音 App 完成扫码确认，请继续'
+                    : isDesktop
+                      ? '已在桌面应用中完成操作，请继续'
+                      : '已在真实浏览器中完成操作，请继续'),
               )
             }
             className="inline-flex items-center rounded-lg bg-[var(--primary-btn-bg)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--primary-btn-text)] transition-[background,transform] hover:bg-[var(--primary-btn-hover)] active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-50"
@@ -651,8 +787,20 @@ const TakeoverCard = memo(function TakeoverCard({
         open={zoomOpen && Boolean(previewSrc)}
         onClose={() => setZoomOpen(false)}
         src={previewSrc ?? ''}
-        alt={isDesktop ? '当前桌面应用大图预览' : '当前浏览器页面大图预览'}
-        title={isDesktop ? '当前桌面应用预览' : '当前浏览器页面预览（支持直接扫码）'}
+        alt={
+          isDouyin
+            ? '抖音扫码登录二维码'
+            : isDesktop
+              ? '当前桌面应用大图预览'
+              : '当前浏览器页面大图预览'
+        }
+        title={
+          isDouyin
+            ? '抖音扫码登录二维码'
+            : isDesktop
+              ? '当前桌面应用预览'
+              : '当前浏览器页面预览（支持直接扫码）'
+        }
         surface="light"
         onError={handlePreviewImageError}
         headerActions={
@@ -663,7 +811,7 @@ const TakeoverCard = memo(function TakeoverCard({
             className="inline-flex min-h-7 items-center gap-1 rounded-md border border-line bg-surface-muted px-2 py-1 text-[11.5px] font-medium text-ink-secondary hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
           >
             <RefreshCw className={`size-3 ${refreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
-            <span>{refreshing ? '刷新中…' : '刷新截图'}</span>
+            <span>{refreshing ? '刷新中…' : isDouyin ? '刷新二维码' : '刷新截图'}</span>
           </button>
         }
       />

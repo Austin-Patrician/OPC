@@ -1,16 +1,45 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { App } from '@capacitor/app';
 import { Haptics, ImpactStyle } from '@capacitor/haptics';
+import { Keyboard } from '@capacitor/keyboard';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { Network } from '@capacitor/network';
+
+export interface NativeSpeechEvent {
+  type: 'ready' | 'level' | 'partial' | 'final' | 'error' | 'ended';
+  text?: string;
+  level?: number;
+  code?: number;
+  permissionDenied?: boolean;
+  fallbackRecommended?: boolean;
+  reason?: string;
+  message?: string;
+}
+
+export interface NativeSpeechStartResult {
+  started: boolean;
+  language?: string;
+  permissionDenied?: boolean;
+  fallbackRecommended?: boolean;
+  error?: string;
+}
 
 export interface BuddyNativePlugin {
   startKeepAlive(options: { hostName: string }): Promise<{ ok: boolean }>;
   stopKeepAlive(): Promise<{ ok: boolean }>;
   getPendingShare(): Promise<{ text?: string; url?: string; fileName?: string; mimeType?: string; dataBase64?: string } | null>;
+  ensureMicrophonePermission(): Promise<{ granted: boolean }>;
+  isNativeSpeechAvailable(): Promise<{ available: boolean; permissionGranted: boolean }>;
+  startNativeSpeech(options?: { language?: 'auto' | 'zh' | 'en' }): Promise<NativeSpeechStartResult>;
+  stopNativeSpeech(): Promise<{ ok: boolean }>;
+  cancelNativeSpeech(): Promise<{ ok: boolean }>;
   addListener(
     eventName: 'shareReceived',
     listenerFunc: (data: { text?: string; url?: string; fileName?: string; mimeType?: string; dataBase64?: string }) => void,
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener(
+    eventName: 'nativeSpeechEvent',
+    listenerFunc: (event: NativeSpeechEvent) => void,
   ): Promise<{ remove: () => Promise<void> }>;
 }
 
@@ -24,6 +53,77 @@ export function setHapticsPreference(enabled: boolean): void {
 
 export const isAndroidNative = (): boolean =>
   Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+
+export async function ensureMicrophonePermission(): Promise<boolean> {
+  if (!isAndroidNative()) return true;
+  try {
+    const res = await BuddyNative.ensureMicrophonePermission();
+    return Boolean(res.granted);
+  } catch {
+    return false;
+  }
+}
+
+export async function isNativeSpeechAvailable(): Promise<boolean> {
+  if (!isAndroidNative()) return false;
+  try {
+    const res = await BuddyNative.isNativeSpeechAvailable();
+    return Boolean(res.available);
+  } catch {
+    return false;
+  }
+}
+
+export async function startNativeSpeech(
+  language: 'auto' | 'zh' | 'en' = 'auto',
+): Promise<NativeSpeechStartResult> {
+  if (!isAndroidNative()) {
+    return { started: false, fallbackRecommended: true, error: 'not_android_native' };
+  }
+  try {
+    return await BuddyNative.startNativeSpeech({ language });
+  } catch (err) {
+    return {
+      started: false,
+      fallbackRecommended: true,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export async function stopNativeSpeech(): Promise<void> {
+  if (!isAndroidNative()) return;
+  await BuddyNative.stopNativeSpeech().catch(() => undefined);
+}
+
+export async function cancelNativeSpeech(): Promise<void> {
+  if (!isAndroidNative()) return;
+  await BuddyNative.cancelNativeSpeech().catch(() => undefined);
+}
+
+export function subscribeNativeSpeech(
+  listener: (event: NativeSpeechEvent) => void,
+): () => void {
+  if (!isAndroidNative()) return () => undefined;
+  let active = true;
+  let remover: (() => Promise<void>) | null = null;
+  void BuddyNative.addListener('nativeSpeechEvent', (event) => {
+    if (active) listener(event);
+  })
+    .then((handle) => {
+      if (!active) {
+        void handle.remove().catch(() => undefined);
+        return;
+      }
+      remover = () => handle.remove();
+    })
+    .catch(() => undefined);
+
+  return () => {
+    active = false;
+    if (remover) void remover().catch(() => undefined);
+  };
+}
 
 export async function hapticTap(style: 'light' | 'medium' = 'light'): Promise<void> {
   if (!hapticsPreferenceEnabled || !isAndroidNative()) return;
@@ -54,6 +154,8 @@ export async function notifyMobileAlert(input: { title: string; body: string; ur
           id: Math.floor(Date.now() % 2_000_000_000),
           title: input.title,
           body: input.body.slice(0, 180),
+          smallIcon: 'ic_stat_buddy',
+          iconColor: '#168352',
           channelId: input.urgent ? 'buddy_urgent' : 'buddy_default',
         },
       ],
@@ -94,6 +196,44 @@ export function subscribeAndroidLifecycle(callbacks: {
     .catch(() => undefined);
 
   return () => {
+    for (const remove of removers) {
+      void remove().catch(() => undefined);
+    }
+  };
+}
+
+export function subscribeAndroidKeyboard(onChange: (open: boolean) => void): () => void {
+  if (!Capacitor.isNativePlatform()) return () => undefined;
+  let active = true;
+  const removers: Array<() => Promise<void>> = [];
+
+  const track = (pending: Promise<{ remove: () => Promise<void> }>) => {
+    void pending
+      .then((handle) => {
+        if (!active) {
+          void handle.remove().catch(() => undefined);
+          return;
+        }
+        removers.push(() => handle.remove());
+      })
+      .catch(() => undefined);
+  };
+
+  track(Keyboard.addListener('keyboardWillShow', () => {
+    if (active) onChange(true);
+  }));
+  track(Keyboard.addListener('keyboardDidShow', () => {
+    if (active) onChange(true);
+  }));
+  track(Keyboard.addListener('keyboardWillHide', () => {
+    if (active) onChange(false);
+  }));
+  track(Keyboard.addListener('keyboardDidHide', () => {
+    if (active) onChange(false);
+  }));
+
+  return () => {
+    active = false;
     for (const remove of removers) {
       void remove().catch(() => undefined);
     }

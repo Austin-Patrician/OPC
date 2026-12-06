@@ -7,12 +7,16 @@
     ".": "./src/index.ts",
     "./buddy/*": "./src/assets/buddy/*",
     "./domain": "./src/domain.ts",
+    "./fileIconData": "./src/fileIconData.ts",
+    "./fileIcons": "./src/fileIcons.ts",
     "./ipc": "./src/ipc.ts",
     "./mcpCatalog": "./src/mcpCatalog.ts",
     "./ocr": "./src/ocr.ts",
+    "./schedules": "./src/schedules.ts",
     "./shortcuts": "./src/shortcuts.ts",
     "./themePresets": "./src/themePresets.ts",
-    "./trace": "./src/trace.ts"
+    "./trace": "./src/trace.ts",
+    "./voiceDraft": "./src/voiceDraft.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit"

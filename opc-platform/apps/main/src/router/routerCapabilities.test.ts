@@ -113,6 +113,22 @@ describe('Router Worker capability directory', () => {
     expect(text).toContain('~/.agents');
   });
 
+  it('adds read-only first safety guidance for storage-analyzer and file-organizer', () => {
+    const text = renderRouterWorkerCapabilities([
+      {
+        name: '日常助手',
+        template: 'research',
+        tools: ['read', 'write', 'bash'],
+        skills: [
+          { name: 'storage-analyzer', summary: 'C盘扫描分析' },
+          { name: 'file-organizer', summary: '桌面整理' },
+        ],
+      },
+    ]);
+    expect(text).toContain('先执行只读扫描并产出报告/整理清单');
+    expect(text).toContain('严禁要求 Worker 直接删除、覆盖或移动工作区外本机文件');
+  });
+
   it('renders connected MCP servers and routing guidance for Router without duplicating across workers', () => {
     const text = renderRouterWorkerCapabilities([
       {
@@ -165,5 +181,56 @@ describe('Router Worker capability directory', () => {
     expect(text).toContain('明确指明使用对应 MCP 服务');
     // Deduplicated in the summary directory: `mcdonalds（麦当劳中国` appears only once.
     expect(text.match(/mcdonalds（麦当劳中国/g)).toHaveLength(1);
+  });
+
+  it('keeps douyin_* tools inside Router tool limit ahead of legacy desktop tools and omits Douyin guidance when inactive', () => {
+    const withoutDouyin = renderRouterWorkerCapabilities([
+      { name: '助手', template: 'research', tools: ['browser_open', 'read', 'write', 'bash'] },
+    ]);
+    expect(withoutDouyin).not.toContain('douyin-open-cli');
+    expect(withoutDouyin).not.toContain('回退到浏览器抓网页');
+
+    const withAllCaps = summarizeWorkerTools([
+      'browser_open',
+      'browser_snapshot',
+      'browser_read',
+      'browser_click',
+      'browser_tabs',
+      'browser_screenshot',
+      'browser_request_takeover',
+      'desktop_list',
+      'desktop_observe',
+      'desktop_act',
+      'desktop_visual_act',
+      'desktop_batch',
+      'desktop_app',
+      'desktop_list_apps',
+      'desktop_list_windows',
+      'desktop_snapshot',
+      'desktop_find',
+      'desktop_get',
+      'desktop_click',
+      'desktop_scroll',
+      'desktop_screenshot',
+      'douyin_auth_login',
+      'douyin_query',
+      'douyin_write',
+      'douyin_help',
+    ]);
+    expect(withAllCaps.tools).toEqual(
+      expect.arrayContaining(['douyin_auth_login', 'douyin_query', 'douyin_write', 'douyin_help']),
+    );
+
+    const withDouyinText = renderRouterWorkerCapabilities([
+      {
+        name: '运营',
+        template: 'ops',
+        tools: withAllCaps.tools,
+        skills: [{ name: 'douyin-open-cli', summary: '抖音开放 CLI' }],
+      },
+    ]);
+    expect(withDouyinText).toContain('douyin-open-cli');
+    expect(withDouyinText).toContain('默认只走 douyin_* / douyin-open-cli 官方 CLI 能力');
+    expect(withDouyinText).toContain('不要顺带要求或回退到浏览器抓网页');
   });
 });

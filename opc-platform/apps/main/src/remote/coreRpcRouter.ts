@@ -6,6 +6,7 @@ import type {
   RouterScheduleDraft,
   RouterSchedulePatch,
   SpeechLanguage,
+  SpeechStreamStartInput,
   SpeechSynthesizeInput,
   SpeechTranscribeInput,
   WorkThread,
@@ -22,6 +23,7 @@ import type {
 import type {
   RemoteBrowserInputEvent,
   RemoteCapabilityTier,
+  RemoteEventTopic,
   RemoteMethod,
 } from '@opc/remote-protocol';
 import { isMethodAllowedForTier } from '@opc/remote-protocol';
@@ -29,6 +31,7 @@ import type { BrowserBroker } from '../browser/broker';
 import type { ChatService } from '../chat/chatService';
 import {
   CHAT_MEDIA_ORIGIN,
+  readChatMediaDataUrl,
   registerArtifactMedia,
   registerLocalMediaFile,
   registerRemoteMedia,
@@ -65,6 +68,12 @@ export interface CoreRpcRouterDeps {
   onSchedulesChanged?: () => void;
   /** Signs a local media/doc relative URL with a short-lived HMAC query token for remote HTTP fetches. */
   signRemoteAssetPath: (pathname: string, deviceId: string) => string;
+  /** Issues a fresh HTTP upload bearer token bound to this paired device. */
+  issueHttpToken?: (deviceId: string) => { httpToken: string; expiresAt: number };
+  /** Saves an uploaded attachment file to Desktop staging dir and authorizes preview access. */
+  saveUploadedAttachment?: (bytes: Buffer, fileName: string, mimeType?: string) => ChatAttachmentRef;
+  /** Emits an encrypted session event frame to a specific connected device. */
+  emitDeviceEvent?: (deviceId: string, topic: RemoteEventTopic, payload: unknown) => void;
 }
 
 export interface RemoteRpcContext {
@@ -317,74 +326,54 @@ export class CoreRpcRouter {
       }
 
       case 'chatMedia.register': {
-        const kind = p.kind;
-        if (kind !== 'image' && kind !== 'video' && kind !== 'audio') {
-          return { ok: false, error: '媒体类型非法' };
+        const reg = await this.registerChatMedia(p);
+        if (!reg.ok) return { ok: false, error: reg.error };
+        return {
+          ok: true,
+          token: reg.token,
+          url: this.deps.signRemoteAssetPath(`/api/media/${encodeURIComponent(reg.token)}`, ctx.deviceId),
+        };
+      }
+
+      case 'chatMedia.read': {
+        const tokenParam = typeof p.token === 'string' && p.token.trim() ? p.token.trim() : null;
+        if (tokenParam) {
+          return readChatMediaDataUrl(tokenParam);
         }
-        try {
-          let localUri: string;
-          if (typeof p.url === 'string') {
-            const rawUrl = p.url.trim();
-            if (rawUrl.startsWith('opc-file://local?') || /^file:\/\//i.test(rawUrl)) {
-              let localPath: string | null = null;
-              if (rawUrl.startsWith('opc-file://local?')) {
-                localPath = new URL(rawUrl).searchParams.get('path');
-              } else {
-                const parsedFile = new URL(rawUrl);
-                localPath = decodeURIComponent(parsedFile.pathname);
-                if (process.platform === 'win32' && /^\/[A-Za-z]:/.test(localPath)) {
-                  localPath = localPath.slice(1);
-                }
-              }
-              if (!localPath) return { ok: false, error: '本地媒体路径无效' };
-              const realTarget = fs.realpathSync(path.resolve(localPath));
-              const realWorkspace = fs.realpathSync(path.resolve(this.deps.workspaceRoot));
-              const inWorkspace =
-                realTarget === realWorkspace || realTarget.startsWith(`${realWorkspace}${path.sep}`);
-              const inUploads = this.allowedUploadRoots.some((root) => {
-                try {
-                  const realRoot = fs.realpathSync(path.resolve(root));
-                  return realTarget === realRoot || realTarget.startsWith(`${realRoot}${path.sep}`);
-                } catch {
-                  return false;
-                }
-              });
-              if (!inWorkspace && !inUploads) {
-                return { ok: false, error: '媒体文件不在授权工作区内' };
-              }
-              localUri = registerLocalMediaFile(realTarget, kind);
-            } else {
-              localUri = await registerRemoteMedia(rawUrl, kind);
-            }
-          } else if (typeof p.messageId === 'string' && typeof p.attachmentId === 'string') {
-            if (!this.deps.docPreview) return { ok: false, error: '文档服务未启用' };
-            const resolved = this.deps.docPreview.resolveSourceFile({
-              kind: 'attachment',
-              messageId: p.messageId,
-              attachmentId: p.attachmentId,
-              ...(typeof p.conversationId === 'string' && p.conversationId.trim()
-                ? { conversationId: p.conversationId.trim() }
-                : {}),
-            });
-            if (!resolved.ok) return { ok: false, error: resolved.error };
-            localUri = registerLocalMediaFile(resolved.filePath, kind);
-          } else {
-            const taskId = String(p.taskId ?? '').trim();
-            const relPath = String(p.relPath ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
-            const task = this.deps.work.getTask(taskId);
-            if (!task || !task.artifacts.some((a) => a.relPath.replace(/\\/g, '/') === relPath)) {
-              return { ok: false, error: '任务产物未登记' };
-            }
-            localUri = registerArtifactMedia(taskId, task.workspaceRelPath, relPath, kind, this.deps.workspaceRoot);
-          }
-          // Rewrite `opc-media://asset/<token>` to signed relative HTTP path `/api/media/<token>?...`
-          const token = localUri.startsWith(`${CHAT_MEDIA_ORIGIN}/`)
-            ? localUri.slice(CHAT_MEDIA_ORIGIN.length + 1)
-            : localUri;
-          return { ok: true, url: this.deps.signRemoteAssetPath(`/api/media/${encodeURIComponent(token)}`, ctx.deviceId) };
-        } catch (error) {
-          return { ok: false, error: error instanceof Error ? error.message : String(error) };
+        const reg = await this.registerChatMedia(p);
+        if (!reg.ok) return { ok: false, error: reg.error };
+        return readChatMediaDataUrl(reg.token);
+      }
+
+      case 'auth.refreshHttpToken': {
+        if (!this.deps.issueHttpToken) {
+          throw new Error('HTTP 会话令牌签发服务未就绪');
         }
+        return this.deps.issueHttpToken(ctx.deviceId);
+      }
+
+      case 'attachments.upload': {
+        if (!this.deps.saveUploadedAttachment) {
+          throw new Error('远程附件保存服务未就绪');
+        }
+        const dataBase64 = typeof p.dataBase64 === 'string' ? p.dataBase64.trim() : '';
+        if (!dataBase64) {
+          throw new Error('上传文件为空');
+        }
+        const MAX_RPC_UPLOAD_BYTES = 12 * 1024 * 1024;
+        const bytes = Buffer.from(dataBase64, 'base64');
+        if (bytes.length === 0) {
+          throw new Error('上传文件为空');
+        }
+        if (bytes.length > MAX_RPC_UPLOAD_BYTES) {
+          throw new Error('通过中继通道上传单文件上限为 12 MB');
+        }
+        const fileName = typeof p.name === 'string' && p.name.trim() ? p.name.trim() : 'upload.bin';
+        const mimeType = typeof p.mimeType === 'string' && p.mimeType.trim() ? p.mimeType.trim() : undefined;
+        return {
+          ok: true,
+          attachment: this.deps.saveUploadedAttachment(bytes, fileName, mimeType),
+        };
       }
 
       case 'docPreview.openSession': {
@@ -419,6 +408,26 @@ export class CoreRpcRouter {
         });
       }
 
+      case 'docPreview.readAsset': {
+        if (!this.deps.docPreview) return { ok: false, error: '文档预览服务未启用' };
+        const sessionId = String(p.sessionId ?? '').trim();
+        if (!sessionId) return { ok: false, error: '需要 sessionId' };
+        const resolved = this.deps.docPreview.resolveProtocolFile(sessionId);
+        if (!resolved) return { ok: false, error: '预览会话已过期，请重新打开' };
+        const stat = fs.statSync(resolved.filePath, { throwIfNoEntry: false });
+        if (!stat?.isFile()) return { ok: false, error: '文件不存在' };
+        const MAX_DOC_RPC_BYTES = 12 * 1024 * 1024;
+        if (stat.size > MAX_DOC_RPC_BYTES) {
+          return { ok: false, error: '文件超过中继通道预览上限（12 MB）' };
+        }
+        const base64 = fs.readFileSync(resolved.filePath).toString('base64');
+        return {
+          ok: true,
+          mimeType: resolved.mimeType,
+          base64,
+        };
+      }
+
       case 'artifacts.read': {
         const taskId = String(p.taskId ?? '').trim();
         const relPath = String(p.relPath ?? '').trim();
@@ -441,6 +450,49 @@ export class CoreRpcRouter {
           ...(typeof p.modelId === 'string' ? { modelId: p.modelId } : {}),
         };
         return this.deps.speech.transcribe(input);
+      }
+
+      case 'speech.startStream': {
+        const language: SpeechLanguage | undefined =
+          p.language === 'auto' || p.language === 'zh' || p.language === 'en' ? p.language : undefined;
+        const input: SpeechStreamStartInput = {
+          ...(language ? { language } : {}),
+          ...(typeof p.modelId === 'string' ? { modelId: p.modelId } : {}),
+        };
+        const ownerKey = `remote:${ctx.deviceId}`;
+        return this.deps.speech.startStream(ownerKey, input, (event) => {
+          this.deps.emitDeviceEvent?.(ctx.deviceId, 'speech:stream', event);
+        });
+      }
+
+      case 'speech.pushAudio': {
+        const sessionId = typeof p.sessionId === 'string' ? p.sessionId : '';
+        const pcmB64 = typeof p.pcm16Base64 === 'string' ? p.pcm16Base64 : '';
+        const ownerKey = `remote:${ctx.deviceId}`;
+        if (!sessionId || !pcmB64 || this.deps.speech.getStreamOwnerId(sessionId) !== ownerKey) {
+          return { ok: false };
+        }
+        const bytes = new Uint8Array(Buffer.from(pcmB64, 'base64'));
+        this.deps.speech.pushAudio(sessionId, bytes);
+        return { ok: true };
+      }
+
+      case 'speech.stopStream': {
+        const sessionId = typeof p.sessionId === 'string' ? p.sessionId : '';
+        const ownerKey = `remote:${ctx.deviceId}`;
+        if (!sessionId || this.deps.speech.getStreamOwnerId(sessionId) !== ownerKey) {
+          return { ok: true };
+        }
+        return this.deps.speech.stopStream(sessionId);
+      }
+
+      case 'speech.cancelStream': {
+        const sessionId = typeof p.sessionId === 'string' ? p.sessionId : '';
+        const ownerKey = `remote:${ctx.deviceId}`;
+        if (sessionId && this.deps.speech.getStreamOwnerId(sessionId) === ownerKey) {
+          this.deps.speech.cancelStream(sessionId);
+        }
+        return { ok: true };
       }
 
       case 'speech.synthesize': {
@@ -501,6 +553,78 @@ export class CoreRpcRouter {
         await this.deps.remoteBrowserStream.navigate(ctx.deviceId, action);
         return { ok: true };
       }
+    }
+  }
+
+  private async registerChatMedia(
+    p: Record<string, unknown>,
+  ): Promise<{ ok: true; token: string } | { ok: false; error: string }> {
+    const kind = p.kind;
+    if (kind !== 'image' && kind !== 'video' && kind !== 'audio') {
+      return { ok: false, error: '媒体类型非法' };
+    }
+    try {
+      let localUri: string;
+      if (typeof p.url === 'string') {
+        const rawUrl = p.url.trim();
+        if (rawUrl.startsWith('opc-file://local?') || /^file:\/\//i.test(rawUrl)) {
+          let localPath: string | null = null;
+          if (rawUrl.startsWith('opc-file://local?')) {
+            localPath = new URL(rawUrl).searchParams.get('path');
+          } else {
+            const parsedFile = new URL(rawUrl);
+            localPath = decodeURIComponent(parsedFile.pathname);
+            if (process.platform === 'win32' && /^\/[A-Za-z]:/.test(localPath)) {
+              localPath = localPath.slice(1);
+            }
+          }
+          if (!localPath) return { ok: false, error: '本地媒体路径无效' };
+          const realTarget = fs.realpathSync(path.resolve(localPath));
+          const realWorkspace = fs.realpathSync(path.resolve(this.deps.workspaceRoot));
+          const inWorkspace =
+            realTarget === realWorkspace || realTarget.startsWith(`${realWorkspace}${path.sep}`);
+          const inUploads = this.allowedUploadRoots.some((root) => {
+            try {
+              const realRoot = fs.realpathSync(path.resolve(root));
+              return realTarget === realRoot || realTarget.startsWith(`${realRoot}${path.sep}`);
+            } catch {
+              return false;
+            }
+          });
+          if (!inWorkspace && !inUploads) {
+            return { ok: false, error: '媒体文件不在授权工作区内' };
+          }
+          localUri = registerLocalMediaFile(realTarget, kind);
+        } else {
+          localUri = await registerRemoteMedia(rawUrl, kind);
+        }
+      } else if (typeof p.messageId === 'string' && typeof p.attachmentId === 'string') {
+        if (!this.deps.docPreview) return { ok: false, error: '文档服务未启用' };
+        const resolved = this.deps.docPreview.resolveSourceFile({
+          kind: 'attachment',
+          messageId: p.messageId,
+          attachmentId: p.attachmentId,
+          ...(typeof p.conversationId === 'string' && p.conversationId.trim()
+            ? { conversationId: p.conversationId.trim() }
+            : {}),
+        });
+        if (!resolved.ok) return { ok: false, error: resolved.error };
+        localUri = registerLocalMediaFile(resolved.filePath, kind);
+      } else {
+        const taskId = String(p.taskId ?? '').trim();
+        const relPath = String(p.relPath ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
+        const task = this.deps.work.getTask(taskId);
+        if (!task || !task.artifacts.some((a) => a.relPath.replace(/\\/g, '/').replace(/^\.\//, '') === relPath)) {
+          return { ok: false, error: '任务产物未登记' };
+        }
+        localUri = registerArtifactMedia(taskId, task.workspaceRelPath, relPath, kind, this.deps.workspaceRoot);
+      }
+      const token = localUri.startsWith(`${CHAT_MEDIA_ORIGIN}/`)
+        ? localUri.slice(CHAT_MEDIA_ORIGIN.length + 1)
+        : localUri;
+      return { ok: true, token };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
   }
 }

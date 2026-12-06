@@ -1,4 +1,5 @@
 import type { ChatAttachmentRef } from '@opc/shared/domain';
+import { encodeBytesToBase64 } from '../native/mobilePcmCapture';
 import {
   buildClientAuthTranscript,
   buildHostAuthTranscript,
@@ -269,30 +270,108 @@ export class RemoteOpcBridge {
     return `${base}${normalized}`;
   }
 
-  /** Uploads a local Android photo/file directly to desktop Buddy's staging folder. */
-  async uploadAttachment(file: File | Blob, fileName: string, mimeType?: string): Promise<ChatAttachmentRef> {
-    const base = this.activeEndpoint?.httpBaseUrl;
-    if (!base || !this.httpToken) {
-      throw new Error('当前通道不支持直传文件，请在局域网或自定义 HTTPS 地址连接下上传');
+  /** Waits briefly for the WebSocket session to reach `connected` (e.g. after returning from Android file picker). */
+  async waitUntilConnected(timeoutMs = 8_000): Promise<void> {
+    if (this.phase === 'connected' && this.ws && this.keys) return;
+    if (this.host && !this.stopped && this.phase !== 'connecting' && this.phase !== 'authenticating') {
+      void this.reconnectNow();
     }
-    const res = await fetch(`${base}/api/attachments/upload`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${this.httpToken}`,
-        'X-File-Name': encodeURIComponent(fileName || 'upload.bin'),
-        'X-File-Mime': mimeType || file.type || 'application/octet-stream',
-      },
-      body: file,
+    const deadline = Date.now() + timeoutMs;
+    await new Promise<void>((resolve, reject) => {
+      let done = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const finish = (err?: Error) => {
+        if (done) return;
+        done = true;
+        if (timer) clearTimeout(timer);
+        unsub();
+        if (err) reject(err);
+        else resolve();
+      };
+      const unsub = this.subscribeState((snap) => {
+        if (snap.phase === 'connected' && this.ws && this.keys) {
+          finish();
+        } else if (snap.phase === 'revoked' || snap.phase === 'unpaired') {
+          finish(new Error(snap.lastError || '设备未连接，请重新配对'));
+        }
+      });
+      timer = setTimeout(() => {
+        finish(new Error('与桌面 Buddy 连接尚未恢复，请稍后重试'));
+      }, Math.max(200, deadline - Date.now()));
     });
-    const json = (await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }))) as {
-      ok?: boolean;
-      error?: string;
-      attachment?: ChatAttachmentRef;
+  }
+
+  /** Uploads a local Android photo/file to desktop Buddy, auto-refreshing tokens or falling back to E2EE RPC. */
+  async uploadAttachment(file: File | Blob, fileName: string, mimeType?: string): Promise<ChatAttachmentRef> {
+    await this.waitUntilConnected();
+    const resolvedName = fileName || 'upload.bin';
+    const resolvedMime = mimeType || file.type || 'application/octet-stream';
+
+    const postHttp = async (token: string, base: string) => {
+      const res = await fetch(`${base}/api/attachments/upload`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-File-Name': encodeURIComponent(resolvedName),
+          'X-File-Mime': resolvedMime,
+        },
+        body: file,
+      });
+      const json = (await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }))) as {
+        ok?: boolean;
+        error?: string;
+        attachment?: ChatAttachmentRef;
+      };
+      return { res, json };
     };
-    if (!res.ok || !json.ok || !json.attachment) {
-      throw new Error(json.error || '文件上传失败');
+
+    const base = this.activeEndpoint?.httpBaseUrl;
+    if (base) {
+      if (!this.httpToken) {
+        const refreshed = await this.call<{ httpToken: string; expiresAt: number }>('auth.refreshHttpToken');
+        this.httpToken = refreshed.httpToken;
+      }
+      try {
+        let { res, json } = await postHttp(this.httpToken, base);
+        if (res.status === 401) {
+          const refreshed = await this.call<{ httpToken: string; expiresAt: number }>('auth.refreshHttpToken');
+          this.httpToken = refreshed.httpToken;
+          ({ res, json } = await postHttp(this.httpToken, base));
+        }
+        if (res.ok && json.ok && json.attachment) {
+          return json.attachment;
+        }
+        const errMsg = json.error || `文件上传失败（HTTP ${res.status}）`;
+        if (res.status < 500 && res.status !== 401) {
+          throw new Error(errMsg);
+        }
+        throw new Error(errMsg);
+      } catch (err) {
+        // Only fall through to E2EE WebSocket upload if HTTP transport itself failed (or stale auth) and size permits.
+        const recoverable =
+          err instanceof TypeError ||
+          (err instanceof Error && /Failed to fetch|NetworkError|Load failed|HTTP 401|HTTP 5\d\d|未授权/i.test(err.message));
+        if (!recoverable || file.size > 12 * 1024 * 1024) {
+          throw err;
+        }
+      }
     }
-    return json.attachment;
+
+    const MAX_RPC_UPLOAD_BYTES = 12 * 1024 * 1024;
+    if (file.size > MAX_RPC_UPLOAD_BYTES) {
+      throw new Error('中继/备用通道单文件上限为 12 MB，请压缩后或在局域网直连下上传');
+    }
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const dataBase64 = encodeBytesToBase64(bytes);
+    const rpcRes = await this.call<{ ok: boolean; attachment?: ChatAttachmentRef }>(
+      'attachments.upload',
+      { name: resolvedName, mimeType: resolvedMime, dataBase64 },
+      45_000,
+    );
+    if (!rpcRes.ok || !rpcRes.attachment) {
+      throw new Error('文件上传失败');
+    }
+    return rpcRes.attachment;
   }
 
   // ── Internal connection lifecycle ───────────────────────────────────────

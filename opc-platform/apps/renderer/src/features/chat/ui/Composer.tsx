@@ -9,7 +9,13 @@ import {
 } from '@opc/shared/domain';
 import { useTranslation } from 'react-i18next';
 import { useVoiceRecorder } from '../model/useVoiceRecorder';
-import { getFileIcon } from '@/shared/file-icon/file-icons';
+import {
+  applyVoiceSegment,
+  createLiveVoiceDraft,
+  rebaseLiveVoiceDraft,
+  type LiveVoiceDraftState,
+} from '../model/voiceComposerDraft';
+import { formatFileSize, getFileIcon } from '@/shared/file-icon/file-icons';
 import { openDocPreview } from '@/shared/model/docPreviewStore';
 import { assistantName } from '@/entities/company/model/options';
 import { useCompanyProfile } from '@/entities/company/model/useCompany';
@@ -47,6 +53,9 @@ export function Composer({ onSend, history, busy = false, onStop }: ComposerProp
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const lastTypingSignalRef = useRef(0);
+  const textRef = useRef('');
+  textRef.current = text;
+  const voiceDraftRef = useRef<LiveVoiceDraftState | null>(null);
 
   useEffect(() => {
     if (!voiceError) return;
@@ -154,15 +163,74 @@ export function Composer({ onSend, history, busy = false, onStop }: ComposerProp
     setHistoryIndex(null);
     setHistoryDraft('');
   };
-  const handleTranscript = useCallback((transcript: string) => {
-    setText((current) => [current.trim(), transcript.trim()].filter(Boolean).join(' '));
+  const applyLiveVoiceSegment = useCallback(
+    (itemId: string, chunkText: string, committed: boolean) => {
+      if (!voiceDraftRef.current) {
+        voiceDraftRef.current = createLiveVoiceDraft(
+          textRef.current,
+          inputRef.current?.selectionStart,
+          inputRef.current?.selectionEnd,
+        );
+      }
+      const { nextText, caretOffset } = applyVoiceSegment(
+        voiceDraftRef.current,
+        itemId,
+        chunkText,
+        committed,
+      );
+      textRef.current = nextText;
+      setText(nextText);
+      setHistoryIndex(null);
+      setHistoryDraft('');
+      setVoiceError(null);
+      window.requestAnimationFrame(() => {
+        const input = inputRef.current;
+        if (!input || document.activeElement !== input) return;
+        input.setSelectionRange(caretOffset, caretOffset);
+      });
+    },
+    [],
+  );
+
+  const handleVoiceStreamStart = useCallback(() => {
+    voiceDraftRef.current = createLiveVoiceDraft(
+      textRef.current,
+      inputRef.current?.selectionStart,
+      inputRef.current?.selectionEnd,
+    );
     setHistoryIndex(null);
     setHistoryDraft('');
     setVoiceError(null);
     inputRef.current?.focus();
   }, []);
+
+  const handleVoicePartial = useCallback(
+    (itemId: string, partialText: string) => {
+      applyLiveVoiceSegment(itemId, partialText, false);
+    },
+    [applyLiveVoiceSegment],
+  );
+
+  const handleVoiceCommit = useCallback(
+    (itemId: string, commitText: string) => {
+      applyLiveVoiceSegment(itemId, commitText, true);
+    },
+    [applyLiveVoiceSegment],
+  );
+
+  const handleVoiceStreamEnd = useCallback(() => {
+    voiceDraftRef.current = null;
+    inputRef.current?.focus();
+  }, []);
+
   const handleVoiceError = useCallback((message: string) => setVoiceError(message), []);
-  const voice = useVoiceRecorder({ onTranscript: handleTranscript, onError: handleVoiceError });
+  const voice = useVoiceRecorder({
+    onStreamStart: handleVoiceStreamStart,
+    onPartial: handleVoicePartial,
+    onCommit: handleVoiceCommit,
+    onStreamEnd: handleVoiceStreamEnd,
+    onError: handleVoiceError,
+  });
   const canSend = text.trim().length > 0 || attachments.length > 0;
 
   const appendAttachments = useCallback((incoming: readonly ChatAttachmentRef[]) => {
@@ -216,6 +284,10 @@ export function Composer({ onSend, history, busy = false, onStop }: ComposerProp
   const submit = () => {
     const value = text.trim();
     if (!value && attachments.length === 0) return;
+    if (voice.state !== 'idle') {
+      voiceDraftRef.current = null;
+      void voice.cancel();
+    }
     onSend(value, [], attachments);
     emitBuddySignal({ kind: 'sent' });
     setText('');
@@ -226,10 +298,17 @@ export function Composer({ onSend, history, busy = false, onStop }: ComposerProp
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) return;
-    if (event.key === 'Escape' && busy && onStop) {
-      event.preventDefault();
-      onStop();
-      return;
+    if (event.key === 'Escape') {
+      if (voice.state === 'recording' || voice.state === 'connecting') {
+        event.preventDefault();
+        void voice.stop();
+        return;
+      }
+      if (busy && onStop) {
+        event.preventDefault();
+        onStop();
+        return;
+      }
     }
     if (event.key === 'Enter') {
       // Shift+Enter inserts a newline; plain Enter sends.
@@ -283,7 +362,7 @@ export function Composer({ onSend, history, busy = false, onStop }: ComposerProp
 
   const toggleVoice = () => {
     setVoiceError(null);
-    if (voice.state === 'recording') voice.stop();
+    if (voice.state === 'recording' || voice.state === 'connecting') void voice.stop();
     else if (voice.state === 'idle' && asrConfigured) void voice.start();
   };
 
@@ -345,16 +424,20 @@ export function Composer({ onSend, history, busy = false, onStop }: ComposerProp
           rows={1}
           value={text}
           onChange={(event) => {
-            setText(event.target.value);
+            const nextValue = event.target.value;
+            if (voiceDraftRef.current) {
+              voiceDraftRef.current = rebaseLiveVoiceDraft(voiceDraftRef.current, nextValue);
+            }
+            setText(nextValue);
             const now = Date.now();
-            if (event.target.value.length > 0 && now - lastTypingSignalRef.current >= 600) {
+            if (nextValue.length > 0 && now - lastTypingSignalRef.current >= 600) {
               lastTypingSignalRef.current = now;
               emitBuddySignal({ kind: 'typing' });
             }
             // Editing a recalled message turns it into a fresh draft.
             if (historyIndex !== null) {
               setHistoryIndex(null);
-              setHistoryDraft(event.target.value);
+              setHistoryDraft(nextValue);
             }
           }}
           onKeyDown={onKeyDown}
@@ -382,16 +465,34 @@ export function Composer({ onSend, history, busy = false, onStop }: ComposerProp
               title={
                 asrConfigured
                   ? appendShortcutHint(
-                      t(voice.state === 'recording' ? 'chat.speech.stopRecording' : 'chat.action.voice'),
+                      t(
+                        voice.state === 'recording' || voice.state === 'connecting'
+                          ? 'chat.speech.stopRecording'
+                          : 'chat.action.voice',
+                      ),
                       shortcuts.toggleVoice,
                     )
                   : t('chat.speech.noAsr')
               }
-              aria-label={asrConfigured ? t(voice.state === 'recording' ? 'chat.speech.stopRecording' : 'chat.action.voice') : t('chat.speech.noAsr')}
-              aria-pressed={voice.state === 'recording'}
+              aria-label={
+                asrConfigured
+                  ? t(
+                      voice.state === 'recording' || voice.state === 'connecting'
+                        ? 'chat.speech.stopRecording'
+                        : 'chat.action.voice',
+                    )
+                  : t('chat.speech.noAsr')
+              }
+              aria-pressed={voice.state === 'recording' || voice.state === 'connecting'}
               className={`buddy-composer-icon buddy-mic-button flex size-8 shrink-0 items-center justify-center rounded-lg ${voice.state === 'recording' ? 'buddy-recording-button' : ''} disabled:cursor-not-allowed disabled:opacity-35`}
             >
-              {voice.state === 'transcribing' ? <LoaderCircle className="animate-spin" size={17} /> : voice.state === 'recording' ? <Square size={15} fill="currentColor" /> : <Mic size={17} strokeWidth={1.8} />}
+              {voice.state === 'transcribing' || voice.state === 'connecting' ? (
+                <LoaderCircle className="animate-spin" size={17} />
+              ) : voice.state === 'recording' ? (
+                <Square size={15} fill="currentColor" />
+              ) : (
+                <Mic size={17} strokeWidth={1.8} />
+              )}
             </button>
           </div>
           <div className="flex items-center gap-1.5">
@@ -421,10 +522,30 @@ export function Composer({ onSend, history, busy = false, onStop }: ComposerProp
         </div>
       </div>
       {voice.state !== 'idle' || voiceError ? (
-        <div className="mx-auto mt-2 w-full max-w-[760px] px-2 text-[11px]" aria-live="polite">
+        <div className="mx-auto mt-2 flex w-full max-w-[760px] items-center gap-3 px-2 text-[11px]" aria-live="polite">
           {voiceError ? <span className="text-danger">{voiceError}</span> : null}
-          {voice.state === 'recording' ? <span className="text-accent-ink">{t('chat.speech.recording')}</span> : null}
-          {voice.state === 'transcribing' ? <span className="text-ink-tertiary">{t('chat.speech.transcribing')}</span> : null}
+          {voice.state === 'connecting' ? (
+            <span className="text-ink-tertiary">{t('chat.speech.connecting')}</span>
+          ) : null}
+          {voice.state === 'recording' ? (
+            <span className="text-accent-ink">
+              {voice.mode === 'realtime'
+                ? t('chat.speech.streamingRealtime')
+                : t('chat.speech.streamingChunked')}
+            </span>
+          ) : null}
+          {voice.state === 'transcribing' ? (
+            <span className="text-ink-tertiary">{t('chat.speech.transcribing')}</span>
+          ) : null}
+          {voice.state === 'recording' || voice.state === 'connecting' ? (
+            <button
+              type="button"
+              onClick={() => void voice.cancel()}
+              className="text-ink-tertiary underline-offset-2 hover:text-ink hover:underline"
+            >
+              {t('common.cancel')}
+            </button>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -468,17 +589,10 @@ function AttachmentChip({ file, onRemove }: { file: ChatAttachmentRef; onRemove:
         <span className="buddy-attachment-icon" dangerouslySetInnerHTML={{ __html: getFileIcon(extension, file.name) }} aria-hidden="true" />
         <span className="buddy-attachment-meta">
           <span className="buddy-attachment-name" title={file.name}>{file.name}</span>
-          <span className="buddy-attachment-size">{formatAttachmentSize(file.size)}{missing ? ' · 文件不可用' : ''}</span>
+          <span className="buddy-attachment-size">{formatFileSize(file.size)}{missing ? ' · 文件不可用' : ''}</span>
         </span>
       </button>
       <button type="button" className="buddy-attachment-remove" onClick={onRemove} aria-label={`移除 ${file.name}`} title="移除附件"><X size={14} strokeWidth={2.2} /></button>
     </div>
   );
-}
-
-function formatAttachmentSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;
-  return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`;
 }

@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type {
+  DouyinInstallProgress,
+  DouyinStatus,
   PiSkillCatalog,
   PiSkillCategory,
   PiSkillView,
@@ -51,6 +53,20 @@ type UnifiedSkillItem =
       pack: SkillPackView;
     }
   | {
+      kind: 'douyin';
+      category: 'work';
+      id: string;
+      iconKey: string;
+      title: string;
+      description: string;
+      enabled: boolean;
+      busy: boolean;
+      categoryLabel: string;
+      error?: string;
+      tooltip?: string;
+      status: DouyinStatus;
+    }
+  | {
       kind: 'standalone';
       category: SkillCategory;
       id: string;
@@ -74,8 +90,14 @@ export function SkillsSection({
   skills,
   busySkill,
   skillError,
+  douyin,
+  douyinProgress,
+  busyDouyin = false,
+  douyinError,
   onTogglePack,
   onToggleSkill,
+  onToggleDouyin,
+  onManageDouyin,
 }: {
   skillPacks: SkillPackCatalogView | null;
   skillPackProgress: SkillPackProgress | null;
@@ -85,8 +107,14 @@ export function SkillsSection({
   skills: PiSkillCatalog | null;
   busySkill: string;
   skillError: string;
+  douyin?: DouyinStatus | null;
+  douyinProgress?: DouyinInstallProgress | null;
+  busyDouyin?: boolean;
+  douyinError?: string;
   onTogglePack: (pack: SkillPackView, next: boolean) => void;
   onToggleSkill: (entry: PiSkillView, next: boolean) => void;
+  onToggleDouyin?: (next: boolean) => void;
+  onManageDouyin?: () => void;
 }) {
   const { t } = useTranslation();
   const [query, setQuery] = useState('');
@@ -130,8 +158,33 @@ export function SkillsSection({
       pack,
     }));
 
+    const douyinItems: UnifiedSkillItem[] = douyin
+      ? [
+          {
+            kind: 'douyin',
+            category: 'work',
+            id: 'douyin-open-cli',
+            iconKey: 'douyin',
+            title: t('capabilities.douyin.cardTitle'),
+            description: t('capabilities.douyin.cardDescription'),
+            enabled:
+              douyin.enabled &&
+              (douyin.installState === 'ready' || douyin.installState === 'installing'),
+            busy: Boolean(busyDouyin || douyin.installState === 'installing' || douyinProgress),
+            categoryLabel: categoryLabels.work,
+            ...((douyinError || douyin.error) ? { error: douyinError || douyin.error } : {}),
+            tooltip: douyin.configDir,
+            status: douyin,
+          },
+        ]
+      : [];
+
     const standaloneItems: UnifiedSkillItem[] = (skills?.entries ?? [])
-      .filter((entry) => entry.scope === 'bundled' || entry.scope === 'custom')
+      .filter(
+        (entry) =>
+          (entry.scope === 'bundled' || entry.scope === 'custom') &&
+          entry.name.toLowerCase() !== 'douyin-open-cli',
+      )
       .map((entry) => {
         const category = normalizeSkillCategory(entry.category);
         return {
@@ -149,8 +202,20 @@ export function SkillsSection({
         };
       });
 
-    return [...packItems, ...standaloneItems];
-  }, [busySkill, busySkillPack, categoryLabels, isInstalling, skillPacks, skills]);
+    return [...packItems, ...douyinItems, ...standaloneItems];
+  }, [
+    busyDouyin,
+    busySkill,
+    busySkillPack,
+    categoryLabels,
+    douyin,
+    douyinError,
+    douyinProgress,
+    isInstalling,
+    skillPacks,
+    skills,
+    t,
+  ]);
 
   const counts = useMemo(() => {
     const byCategory: Record<SkillCategory, number> = {
@@ -204,6 +269,10 @@ export function SkillsSection({
       onTogglePack(item.pack, next);
       return;
     }
+    if (item.kind === 'douyin') {
+      onToggleDouyin?.(next);
+      return;
+    }
     onToggleSkill(item.entry, next);
   };
 
@@ -215,6 +284,7 @@ export function SkillsSection({
           item={item}
           headingLevel={headingLevel}
           onToggle={handleToggleItem}
+          {...(item.kind === 'douyin' ? { douyinProgress, onManageDouyin } : {})}
         />
       ))}
     </div>
@@ -356,17 +426,65 @@ function UnifiedSkillCard({
   item,
   headingLevel,
   onToggle,
+  douyinProgress,
+  onManageDouyin,
 }: {
   item: UnifiedSkillItem;
   headingLevel: 'h3' | 'h4';
   onToggle: (item: UnifiedSkillItem, next: boolean) => void;
+  douyinProgress?: DouyinInstallProgress | null;
+  onManageDouyin?: () => void;
 }) {
   const { t } = useTranslation();
   const Heading = headingLevel;
 
+  const douyinBadge = (() => {
+    if (item.kind !== 'douyin') return null;
+    if (douyinProgress || item.status.installState === 'installing') {
+      return {
+        label: `${douyinProgress?.percent ?? 0}%`,
+        tone: 'bg-accent/12 text-accent-ink',
+      };
+    }
+    if (item.status.installState === 'ready' && item.status.authState === 'authenticated') {
+      return {
+        label: item.status.accountLabel || t('capabilities.douyin.badgeReady'),
+        tone: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400',
+      };
+    }
+    if (item.status.installState === 'ready') {
+      return {
+        label: t('capabilities.douyin.badgeLoggedOut'),
+        tone: 'bg-amber-500/12 text-amber-700 dark:text-amber-400',
+      };
+    }
+    if (item.status.installState === 'disabled') {
+      return {
+        label: t('capabilities.douyin.badgeDisabled'),
+        tone: 'bg-surface-muted text-ink-tertiary',
+      };
+    }
+    if (item.status.installState === 'error') {
+      return {
+        label: t('capabilities.douyin.badgeError'),
+        tone: 'bg-danger/10 text-danger',
+      };
+    }
+    return {
+      label: t('capabilities.douyin.badgeUninstalled'),
+      tone: 'bg-surface-muted text-ink-tertiary',
+    };
+  })();
+
   return (
     <article
-      data-testid={item.kind === 'builtin' ? `skill-pack-${item.id}` : `skill-${item.entry.scope}-${item.entry.name}`}
+      data-testid={
+        item.kind === 'builtin'
+          ? `skill-pack-${item.id}`
+          : item.kind === 'douyin'
+            ? 'skill-douyin-open-cli'
+            : `skill-${item.entry.scope}-${item.entry.name}`
+      }
       title={item.tooltip}
       className={cn(
         'group flex items-start gap-3.5 rounded-2xl border p-4 transition-all duration-150',
@@ -390,6 +508,16 @@ function UnifiedSkillCard({
                 {t('capabilities.skills.sourceCustom')}
               </span>
             ) : null}
+            {douyinBadge ? (
+              <span
+                className={cn(
+                  'shrink-0 rounded-md px-1.5 py-0.5 text-[10px] leading-none font-medium',
+                  douyinBadge.tone,
+                )}
+              >
+                {douyinBadge.label}
+              </span>
+            ) : null}
           </div>
           <Toggle
             checked={item.enabled}
@@ -403,6 +531,38 @@ function UnifiedSkillCard({
           <p className="mt-1.5 line-clamp-2 text-[12.5px] leading-[1.55] text-ink-tertiary">
             {item.description}
           </p>
+        ) : null}
+        {item.kind === 'douyin' && douyinProgress ? (
+          <div className="mt-2 space-y-1">
+            <p className="truncate text-[11px] text-ink-secondary">{douyinProgress.message}</p>
+            <div className="h-1 w-full overflow-hidden rounded-full bg-surface-muted">
+              <div
+                className="h-full rounded-full bg-accent transition-[width] duration-200"
+                style={{ width: `${Math.min(100, Math.max(4, douyinProgress.percent))}%` }}
+              />
+            </div>
+          </div>
+        ) : null}
+        {item.kind === 'douyin' && onManageDouyin ? (
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onManageDouyin}
+              className={cn(buttonClass.secondary, 'px-2.5 py-1 text-xs')}
+            >
+              {t('capabilities.douyin.manageAction')}
+            </button>
+            {item.status.version ? (
+              <span className="font-mono text-[11px] text-ink-tertiary">
+                v{item.status.version}
+              </span>
+            ) : null}
+            {item.status.updateAvailable && item.status.latestVersion ? (
+              <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[10.5px] font-medium text-warning">
+                {t('capabilities.douyin.updateAvailable', { version: item.status.latestVersion })}
+              </span>
+            ) : null}
+          </div>
         ) : null}
         {item.error ? (
           <p className="mt-1.5 line-clamp-2 text-xs text-danger">{item.error}</p>

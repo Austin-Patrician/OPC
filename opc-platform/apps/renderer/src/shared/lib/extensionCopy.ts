@@ -20,6 +20,7 @@ export const EXTENSION_KEY: Record<string, string> = {
   'opc.comm': 'comm',
   'opc.browser': 'browser',
   'opc.desktop': 'desktop',
+  'opc.douyin': 'douyin',
   'opc.assistant-tools': 'assistantTools',
   'opc.recall': 'recall',
   'opc.trace': 'trace',

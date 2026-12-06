@@ -10,7 +10,7 @@ export const CHAT_MEDIA_ORIGIN = `${CHAT_MEDIA_SCHEME}://asset`;
 const MAX_IMAGE = 25 * 1024 * 1024;
 const MAX_AV = 200 * 1024 * 1024;
 const MIME_EXT: Record<string, string[]> = {
-  image: ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.svg'],
+  image: ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.svg', '.bmp'],
   video: ['.mp4', '.webm', '.ogv', '.mov', '.m4v'],
   audio: ['.mp3', '.wav', '.ogg', '.m4a', '.aac', '.flac', '.webm'],
 };
@@ -136,10 +136,14 @@ export async function handleChatMediaRequest(
     const allowed = MIME_EXT[item.kind]!.includes(ext);
     const max = item.kind === 'image' ? MAX_IMAGE : MAX_AV;
     if (!allowed || st.size > max) return new Response('unsupported artifact', { status: 415 });
-    const types: Record<string,string> = { '.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.gif':'image/gif','.webp':'image/webp','.avif':'image/avif','.svg':'image/svg+xml','.mp4':'video/mp4','.m4v':'video/mp4','.mov':'video/quicktime','.webm': item.kind === 'audio' ? 'audio/webm' : 'video/webm','.ogv':'video/ogg','.mp3':'audio/mpeg','.wav':'audio/wav','.ogg':'audio/ogg','.m4a':'audio/mp4','.aac':'audio/aac','.flac':'audio/flac' };
+    const types: Record<string,string> = { '.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.gif':'image/gif','.webp':'image/webp','.avif':'image/avif','.bmp':'image/bmp','.svg':'image/svg+xml','.mp4':'video/mp4','.m4v':'video/mp4','.mov':'video/quicktime','.webm': item.kind === 'audio' ? 'audio/webm' : 'video/webm','.ogv':'video/ogg','.mp3':'audio/mpeg','.wav':'audio/wav','.ogg':'audio/ogg','.m4a':'audio/mp4','.aac':'audio/aac','.flac':'audio/flac' };
     const range = request.rangeHeader;
     const match = range && /^bytes=(\d*)-(\d*)$/.exec(range);
-    let start = 0, end = st.size - 1, status = 200;
+    let start = 0, end = st.size > 0 ? st.size - 1 : 0, status = 200;
+    if (st.size === 0) {
+      const emptyHeaders = new Headers({ 'Content-Type': types[ext] ?? 'application/octet-stream', 'Content-Length': '0', 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' });
+      return new Response(request.method === 'HEAD' ? null : new Uint8Array(0), { status: 200, headers: emptyHeaders });
+    }
     if (match) { start = match[1] ? Number(match[1]) : 0; end = match[2] ? Math.min(Number(match[2]), end) : end; if (start > end || start >= st.size) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${st.size}` } }); status = 206; }
     const headers = new Headers({ 'Content-Type': types[ext] ?? 'application/octet-stream', 'Content-Length': String(end-start+1), 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' });
     if (ext === '.svg') {
@@ -203,6 +207,54 @@ export function registerArtifactMedia(_taskId: string, workspaceRelPath: string,
   const token = crypto.randomUUID();
   rememberRegistration(token, { kind, file });
   return `${CHAT_MEDIA_ORIGIN}/${token}`;
+}
+
+/**
+ * Reads a previously registered media token into a bounded `data:` URL for E2EE WebSocket
+ * transport when direct HTTP streaming is unavailable (e.g. Relay or WebView fallback).
+ */
+export async function readChatMediaDataUrl(
+  tokenOrUri: string,
+  maxBytes = 12 * 1024 * 1024,
+): Promise<{ ok: true; dataUrl: string; mimeType: string } | { ok: false; error: string }> {
+  const token = tokenOrUri.startsWith(`${CHAT_MEDIA_ORIGIN}/`)
+    ? tokenOrUri.slice(CHAT_MEDIA_ORIGIN.length + 1)
+    : tokenOrUri;
+  const controller = new AbortController();
+  const res = await handleChatMediaRequest(token, {
+    method: 'GET',
+    rangeHeader: null,
+    signal: controller.signal,
+  });
+  if (!res.ok || !res.body) {
+    return { ok: false, error: `媒体读取失败（HTTP ${res.status}）` };
+  }
+  const declaredLength = Number(res.headers.get('content-length') ?? 0);
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    await res.body.cancel().catch(() => undefined);
+    return { ok: false, error: `媒体超过安全传输上限（${Math.round(maxBytes / (1024 * 1024))} MB）` };
+  }
+  const mimeType = res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() || 'application/octet-stream';
+  const chunks: Buffer[] = [];
+  let total = 0;
+  const reader = res.body.getReader();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        controller.abort();
+        return { ok: false, error: `媒体超过安全传输上限（${Math.round(maxBytes / (1024 * 1024))} MB）` };
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const b64 = Buffer.concat(chunks, total).toString('base64');
+  return { ok: true, mimeType, dataUrl: `data:${mimeType};base64,${b64}` };
 }
 
 const REGISTRATION_TTL_MS = 2 * 60 * 60 * 1000;

@@ -1,34 +1,69 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft,
-  ChevronRight,
-  Monitor,
+  Bell,
+  Globe,
+  Languages,
+  Mic,
+  MonitorSmartphone,
   Palette,
-  RotateCcw,
-  SlidersHorizontal,
+  ShieldCheck,
   Sparkles,
   Type,
   X,
 } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
+import type { RouterContextStats } from '@opc/shared/domain';
 import {
   FONT_FAMILIES,
   FONT_SCALES,
   fontSizePercent,
   type FontFamilyId,
+  type FontScaleId,
   type ThemeMode,
 } from '@opc/shared/themePresets';
+import { navigateWithTransition } from '../app/mobileNavigation';
 import { useRemote } from '../app/RemoteContext';
 import { MobileBuddyMark } from '../components/MobileBuddyMark';
 import { hapticTap } from '../native/androidBridge';
+import { mediaUrlCache } from '../shared/mediaUrlCache';
+import { writeLibraryPins } from '../shared/mobileFileActions';
+import {
+  useMobileI18n,
+  type MobileLanguage,
+  type MobileSpeechLanguage,
+} from '../shared/mobileI18n';
+import {
+  SettingsActionRow,
+  SettingsInfoRow,
+  SettingsLinkRow,
+  SettingsOptionSheet,
+  SettingsPageScaffold,
+  SettingsRadioRow,
+  SettingsSectionGroup,
+  SettingsSelectRow,
+  SettingsToggleRow,
+} from '../shared/SettingsListPrimitives';
 import {
   DEFAULT_MOBILE_PREFS,
-  MOBILE_PALETTES,
+  DEFAULT_MOBILE_TAB_ORDER,
+  getChatThemeOption,
+  MOBILE_AVATAR_BACKDROPS,
+  MOBILE_AVATAR_SIZES,
+  MOBILE_CHAT_THEMES,
   resolveMobileTheme,
+  type MobileAvatarBackdrop,
+  type MobileAvatarSize,
 } from '../styles/mobileAppearance';
 import { preloadMobileFonts } from '../styles/mobileFontLoader';
 
-type SettingsSectionId = 'appearance' | 'typography' | 'buddy' | 'interaction';
+type SettingsSectionId =
+  | 'appearance'
+  | 'typography'
+  | 'buddy'
+  | 'language'
+  | 'interaction'
+  | 'notifications'
+  | 'data';
 
 const FONT_PREVIEW_STACKS: Record<FontFamilyId, string> = {
   inter: "'Inter Variable', 'Noto Sans SC Variable', -apple-system, sans-serif",
@@ -39,155 +74,55 @@ const FONT_PREVIEW_STACKS: Record<FontFamilyId, string> = {
   system: "-apple-system, BlinkMacSystemFont, 'Roboto', 'PingFang SC', sans-serif",
 };
 
-const THEME_MODES: readonly { id: ThemeMode; label: string }[] = [
-  { id: 'light', label: '浅色' },
-  { id: 'dark', label: '深色' },
-  { id: 'system', label: '跟随系统' },
-];
+const FONT_FAMILY_LABELS_EN: Record<FontFamilyId, string> = {
+  inter: 'Inter Modern',
+  jakarta: 'Plus Jakarta Sans',
+  serif: 'Newsreader Serif',
+  noto: 'Noto Sans SC',
+  mono: 'JetBrains Mono',
+  system: 'System Default',
+};
 
-function ThemePreviewThumb({ mode }: { mode: ThemeMode }) {
-  if (mode === 'system') {
-    return (
-      <div
-        aria-hidden="true"
-        className="relative grid h-11 w-full grid-cols-2 overflow-hidden rounded-lg border border-[var(--m-border)]"
-      >
-        <div className="flex flex-col justify-between bg-[#ffffff] p-1.5">
-          <span className="h-1.5 w-6 rounded-full bg-[#e4e4e7]" />
-          <span className="h-2.5 w-8 self-end rounded bg-[#ececef]" />
-          <span className="h-1.5 w-7 rounded-full bg-[#168352]/70" />
-        </div>
-        <div className="flex flex-col justify-between bg-[#141518] p-1.5">
-          <span className="h-1.5 w-6 rounded-full bg-[#2c2f38]" />
-          <span className="h-2.5 w-8 self-end rounded bg-[#23262e]" />
-          <span className="h-1.5 w-7 rounded-full bg-[#38b679]/80" />
-        </div>
-      </div>
-    );
-  }
+const FONT_SCALE_LABELS_EN: Record<FontScaleId, string> = {
+  sm: 'Compact',
+  md: 'Standard',
+  lg: 'Comfortable',
+  xl: 'Large',
+};
 
-  const dark = mode === 'dark';
-  return (
-    <div
-      aria-hidden="true"
-      className="flex h-11 w-full flex-col justify-between overflow-hidden rounded-lg border border-[var(--m-border)] p-1.5"
-      style={{ background: dark ? '#141518' : '#ffffff' }}
-    >
-      <div className="flex items-center justify-between">
-        <span
-          className="h-1.5 w-8 rounded-full"
-          style={{ background: dark ? '#2c2f38' : '#e4e4e7' }}
-        />
-        <span
-          className="size-1.5 rounded-full"
-          style={{ background: dark ? '#38b679' : '#168352' }}
-        />
-      </div>
-      <div
-        className="h-2.5 w-11 self-end rounded"
-        style={{ background: dark ? '#23262e' : '#ececef' }}
-      />
-      <div className="flex items-center gap-1">
-        <span
-          className="h-1.5 flex-1 rounded-full"
-          style={{ background: dark ? '#262932' : '#e7e7ea' }}
-        />
-        <span
-          className="size-2.5 rounded-full"
-          style={{ background: dark ? '#eceef2' : '#18181b' }}
-        />
-      </div>
-    </div>
-  );
-}
+const PREVIEW_AVATAR_BOX: Record<MobileAvatarSize, { box: string; mark: 'sm' | 'md' }> = {
+  sm: { box: 'size-9', mark: 'sm' },
+  md: { box: 'size-11', mark: 'sm' },
+  lg: { box: 'size-12', mark: 'md' },
+  xl: { box: 'size-14', mark: 'md' },
+};
 
-interface SettingSwitchRowProps {
-  title: string;
-  description: string;
-  checked: boolean;
-  disabled?: boolean;
-  onToggle: () => void;
-}
+const PREVIEW_AVATAR_BACKDROP: Record<MobileAvatarBackdrop, string> = {
+  system: 'bg-[var(--m-surface)] border border-[var(--m-border)]',
+  warm: 'bg-[#FBF9F5] dark:bg-[#23211E] border border-black/5 dark:border-white/10',
+  tinted: 'bg-[var(--m-avatar-tint)] border border-[var(--m-border)]',
+  clear: 'bg-transparent border-0',
+};
 
-function SettingSwitchRow({
-  title,
-  description,
-  checked,
-  disabled = false,
-  onToggle,
-}: SettingSwitchRowProps) {
-  return (
-    <div className={`flex items-center justify-between gap-3 py-3 ${disabled ? 'opacity-50' : ''}`}>
-      <div className="min-w-0">
-        <div className="text-sm font-medium text-[var(--m-ink)]">{title}</div>
-        <p className="mt-0.5 text-xs leading-relaxed text-[var(--m-ink-tertiary)]">{description}</p>
-      </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        aria-label={title}
-        disabled={disabled}
-        onClick={onToggle}
-        className="mobile-touch-target inline-flex shrink-0 items-center justify-end"
-      >
-        <span
-          aria-hidden="true"
-          className={`relative inline-flex h-6 w-11 items-center rounded-full border transition-colors ${
-            checked
-              ? 'border-transparent bg-[var(--m-accent)]'
-              : 'border-[var(--m-border-strong)] bg-[var(--m-surface-muted)]'
-          }`}
-        >
-          <span
-            className={`inline-block size-4 rounded-full shadow-sm transition-transform ${
-              checked ? 'translate-x-6 bg-[var(--m-primary-text)]' : 'translate-x-1 bg-white'
-            }`}
-          />
-        </span>
-      </button>
-    </div>
-  );
-}
-
-function SubpageBreadcrumb({
-  title,
-  subtitle,
-  onBack,
-}: {
-  title: string;
-  subtitle: string;
-  onBack: () => void;
-}) {
-  return (
-    <div className="space-y-2 pb-1">
-      <button
-        type="button"
-        onClick={() => {
-          void hapticTap('light');
-          onBack();
-        }}
-        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-[var(--m-border)] bg-[var(--m-surface)] px-3 text-xs font-medium text-[var(--m-ink-secondary)] shadow-2xs transition active:scale-95"
-      >
-        <ArrowLeft size={14} />
-        返回设置目录
-      </button>
-      <div className="px-0.5">
-        <h1 className="text-lg font-semibold tracking-tight text-[var(--m-ink)]">{title}</h1>
-        <p className="mt-0.5 text-xs text-[var(--m-ink-tertiary)]">{subtitle}</p>
-      </div>
-    </div>
-  );
-}
+const FIXED_LOCALE_SAMPLE_DATE = new Date('2026-12-06T14:30:00Z');
 
 /**
- * Hierarchical 2-level Settings Center (`#/settings` tree index + `#/settings/:section` subpages).
- * Avoids a single monolithic wall of controls while keeping every preset and preview one tap away.
+ * Meta Muse Settings Hub & Subpages:
+ * - Hub (`/settings`): top Context & Host Hero card + grouped rounded-[24px] white icon rows
+ * - Appearance, Language & Region, Typography, Buddy, Voice & Input, Notifications, Data & Privacy
  */
 export function MobileSettingsPage() {
   const navigate = useNavigate();
   const { section } = useParams<{ section?: string }>();
-  const { assistantDisplayName, connection, prefs, updatePrefs } = useRemote();
+  const { bridge, assistantDisplayName, connection, prefs, updatePrefs } = useRemote();
+  const { lang, isEn, t } = useMobileI18n();
+
+  const [contextStats, setContextStats] = useState<RouterContextStats | null>(null);
+  const [compactStatus, setCompactStatus] = useState<string | null>(null);
+  const [cacheStatus, setCacheStatus] = useState<string | null>(null);
+  const [tabResetStatus, setTabResetStatus] = useState<string | null>(null);
+  const [compacting, setCompacting] = useState(false);
+  const [pickerSheet, setPickerSheet] = useState<'size' | 'backdrop' | null>(null);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const resetDialogRef = useRef<HTMLDialogElement | null>(null);
   const resetTitleId = useId();
@@ -196,7 +131,10 @@ export function MobileSettingsPage() {
     section === 'appearance' ||
     section === 'typography' ||
     section === 'buddy' ||
-    section === 'interaction'
+    section === 'language' ||
+    section === 'interaction' ||
+    section === 'notifications' ||
+    section === 'data'
       ? section
       : null;
 
@@ -205,6 +143,20 @@ export function MobileSettingsPage() {
       void preloadMobileFonts();
     }
   }, [activeSection]);
+
+  useEffect(() => {
+    if (activeSection !== null || connection.phase !== 'connected') return undefined;
+    let alive = true;
+    void bridge
+      .call<RouterContextStats>('chat.getContextStats')
+      .then((stats) => {
+        if (alive && stats) setContextStats(stats);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [activeSection, bridge, connection.phase]);
 
   useEffect(() => {
     const dialog = resetDialogRef.current;
@@ -222,307 +174,427 @@ export function MobileSettingsPage() {
   const effectiveTheme = resolveMobileTheme(prefs.theme, prefersDark);
   const scalePercent = fontSizePercent(prefs.fontScale);
 
+  const dateSample = useMemo(() => {
+    try {
+      return new Intl.DateTimeFormat(lang, {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      }).format(FIXED_LOCALE_SAMPLE_DATE);
+    } catch {
+      return '2026-12-06';
+    }
+  }, [lang]);
+
   const handleSelect = <K extends keyof typeof prefs>(key: K, value: (typeof prefs)[K]) => {
     void hapticTap('light');
     updatePrefs({ [key]: value });
   };
 
-  const activePaletteLabel =
-    MOBILE_PALETTES.find((p) => p.id === prefs.palette)?.label ?? 'Buddy 同源';
-  const activeThemeLabel =
-    prefs.theme === 'system' ? `跟随(${effectiveTheme === 'dark' ? '深色' : '浅色'})` : prefs.theme === 'dark' ? '深色' : '浅色';
-  const activeFontLabel =
-    FONT_FAMILIES.find((f) => f.id === prefs.fontFamily)?.labelZh ?? 'Inter 现代';
+  const activeThemeOption = getChatThemeOption(prefs.chatTheme);
+  const activeAvatarSize =
+    MOBILE_AVATAR_SIZES.find((s) => s.id === prefs.avatarSize) ?? MOBILE_AVATAR_SIZES[2]!;
+  const activeAvatarBackdrop =
+    MOBILE_AVATAR_BACKDROPS.find((b) => b.id === prefs.avatarBackdrop) ??
+    MOBILE_AVATAR_BACKDROPS[0]!;
+  const activeFontLabel = isEn
+    ? FONT_FAMILY_LABELS_EN[prefs.fontFamily] ?? 'Inter Modern'
+    : FONT_FAMILIES.find((f) => f.id === prefs.fontFamily)?.labelZh ?? 'Inter 现代';
+  const speechLanguageValue = prefs.speechLanguage ?? 'auto';
+  const speechLanguageSummary =
+    speechLanguageValue === 'zh'
+      ? t('中文优先', 'Chinese')
+      : speechLanguageValue === 'en'
+        ? 'English'
+        : t('自动识别', 'Auto detect');
 
-  // ── Tree Subpage Views ──────────────────────────────────────────────────
+  const themeModes: readonly { id: ThemeMode; label: string }[] = [
+    { id: 'system', label: t('跟随系统', 'System') },
+    { id: 'light', label: t('浅色', 'Light') },
+    { id: 'dark', label: t('深色', 'Dark') },
+  ];
+
+  const goSubpage = (target: string, state?: Record<string, unknown>) => {
+    navigateWithTransition(navigate, target, 'forward', state ? { state } : undefined);
+  };
+  const goBackToHub = () => {
+    navigateWithTransition(navigate, '/settings', 'backward');
+  };
+
+  const handleCompactContext = async () => {
+    if (compacting) return;
+    if (connection.phase !== 'connected') {
+      void hapticTap('light');
+      await bridge.reconnectNow();
+      return;
+    }
+    setCompacting(true);
+    setCompactStatus(null);
+    void hapticTap('medium');
+    try {
+      const res = await bridge.call<{ ok: boolean; reason?: string }>('chat.compactContext');
+      setCompactStatus(
+        res.ok
+          ? t('上下文已整理压缩', 'Context compacted')
+          : res.reason || t('当前无需压缩', 'No compaction needed'),
+      );
+      const nextStats = await bridge
+        .call<RouterContextStats>('chat.getContextStats')
+        .catch(() => null);
+      if (nextStats) setContextStats(nextStats);
+    } catch (err) {
+      setCompactStatus(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCompacting(false);
+    }
+  };
+
+  // ── Subpage: 外观与主题 ───────────────────────────────────────────────────
   if (activeSection === 'appearance') {
+    const previewFrameBorder =
+      effectiveTheme === 'dark'
+        ? activeThemeOption.previewFrameDark
+        : activeThemeOption.previewFrameLight;
+    const previewAvatarBox = PREVIEW_AVATAR_BOX[prefs.avatarSize] ?? PREVIEW_AVATAR_BOX.lg;
+    const previewAvatarBg =
+      PREVIEW_AVATAR_BACKDROP[prefs.avatarBackdrop] ?? PREVIEW_AVATAR_BACKDROP.system;
+
     return (
-      <div className="mobile-scroll-pane min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-8">
-        <div className="mx-auto w-full max-w-2xl space-y-4">
-          <SubpageBreadcrumb
-            title="主题与色彩系统"
-            subtitle="深浅模式与精选调色板均支持即时无缝切换"
-            onBack={() => navigate('/settings')}
-          />
-
-          {/* Live Theme Miniature Preview */}
-          <section
-            aria-label="实时质感预览"
-            className="rounded-2xl border border-[var(--m-border)] bg-[var(--m-surface)] p-4 shadow-[var(--m-shadow-card)]"
+      <SettingsPageScaffold
+        title={t('外观', 'Appearance')}
+        backLabel={t('返回设置', 'Back to Settings')}
+        onBack={goBackToHub}
+      >
+        {/* Live Mini-Phone Preview Stage */}
+        <div className="flex justify-center px-4 pt-1 pb-2">
+          <div
+            aria-label={t('聊天外观实时预览', 'Chat appearance preview')}
+            style={{ borderColor: previewFrameBorder }}
+            className="relative w-[228px] overflow-hidden rounded-t-[34px] border-[3px] border-b-0 bg-[var(--m-bg)] px-3.5 pt-3 pb-4 shadow-[var(--m-shadow-card)]"
           >
-            <div className="mb-2.5 flex items-center justify-between text-xs text-[var(--m-ink-secondary)]">
-              <span className="font-medium">{activePaletteLabel} · {activeThemeLabel}</span>
-              <span className="rounded-full bg-[var(--m-surface-muted)] px-2 py-0.5 text-[10px]">
-                实时生效
-              </span>
+            <div className="relative flex flex-col items-center">
+              <div
+                className={`relative z-20 flex items-center justify-center overflow-hidden rounded-full transition-all ${previewAvatarBox.box} ${previewAvatarBg}`}
+              >
+                <MobileBuddyMark
+                  size={previewAvatarBox.mark}
+                  fill
+                  phase="idle"
+                  animated={false}
+                  showAura={false}
+                  showShadow={false}
+                />
+              </div>
+              <div className="m-float-pill relative z-10 -mt-2.5 rounded-full px-2.5 pt-2 pb-0.5 text-[10px] font-semibold text-[var(--m-ink)]">
+                {assistantDisplayName}
+              </div>
             </div>
-            <div
-              className="space-y-2.5 rounded-xl border border-[var(--m-border)] bg-[var(--m-bg)] p-3.5"
-              style={{ fontFamily: FONT_PREVIEW_STACKS[prefs.fontFamily] }}
-            >
+
+            <div className="-mt-6 space-y-2 pt-7">
+              <div className="h-9 w-[74%] rounded-[14px] bg-[var(--m-bubble-assistant)]" />
               <div className="flex justify-end">
-                <div className="buddy-user-bubble max-w-[82%] rounded-2xl rounded-br-sm px-3 py-1.5 text-xs">
-                  对比一下深浅配色和卡片对比度。
-                </div>
+                <div className="h-7 w-[58%] rounded-[13px] bg-[var(--m-bubble-user)]" />
               </div>
-              <div className="text-xs leading-relaxed text-[var(--m-ink)]">
-                背景、对话气泡与 <code className="rounded bg-[var(--m-inline-code-bg)] px-1 text-[11px]">行内代码</code> 已同步应用当前主题。
+              <div className="h-5 w-[64%] rounded-[10px] bg-[var(--m-bubble-assistant)]" />
+              <div className="flex justify-end">
+                <div className="h-5 w-[52%] rounded-[10px] bg-[var(--m-bubble-user)]" />
               </div>
-            </div>
-          </section>
-
-          <section className="space-y-4 rounded-2xl border border-[var(--m-border)] bg-[var(--m-surface)] p-4">
-            <div role="radiogroup" aria-label="深浅模式" className="grid grid-cols-3 gap-2">
-              {THEME_MODES.map((item) => {
-                const active = prefs.theme === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    onClick={() => handleSelect('theme', item.id)}
-                    className={`mobile-touch-target flex flex-col gap-1.5 rounded-xl border p-2 text-left transition-transform active:scale-[0.98] ${
-                      active
-                        ? 'border-[var(--m-accent)] bg-[var(--m-accent-soft)]'
-                        : 'border-[var(--m-border)] bg-[var(--m-bg)]'
-                    }`}
-                  >
-                    <ThemePreviewThumb mode={item.id} />
-                    <span
-                      className={`px-0.5 text-xs font-medium ${
-                        active ? 'text-[var(--m-accent-text)]' : 'text-[var(--m-ink-secondary)]'
-                      }`}
-                    >
-                      {item.label}
-                    </span>
-                  </button>
-                );
-              })}
             </div>
 
-            <div className="space-y-2 border-t border-[var(--m-border)] pt-3">
-              <div className="text-xs font-medium text-[var(--m-ink-secondary)]">精选调色板</div>
-              <div role="radiogroup" aria-label="界面调色板" className="space-y-2">
-                {MOBILE_PALETTES.map((palette) => {
-                  const active = prefs.palette === palette.id;
-                  return (
-                    <button
-                      key={palette.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      onClick={() => handleSelect('palette', palette.id)}
-                      className={`mobile-touch-target flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition-transform active:scale-[0.99] ${
-                        active
-                          ? 'border-[var(--m-accent)] bg-[var(--m-accent-soft)]'
-                          : 'border-[var(--m-border)] bg-[var(--m-bg)]'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 text-xs font-semibold text-[var(--m-ink)]">
-                          <span>{palette.label}</span>
-                          {palette.id === 'buddy' ? (
-                            <span className="rounded-full bg-[var(--m-surface-muted)] px-1.5 py-0.5 text-[10px] font-normal text-[var(--m-ink-tertiary)]">
-                              桌面同源
-                            </span>
-                          ) : null}
-                        </div>
-                        <p className="mt-0.5 text-[11px] text-[var(--m-ink-tertiary)]">{palette.desc}</p>
-                      </div>
-                      <span className="flex shrink-0 items-center -space-x-1">
-                        <span
-                          className="size-4 rounded-full border border-black/15"
-                          style={{ background: palette.lightSwatch }}
-                        />
-                        <span
-                          className="size-4 rounded-full border border-white/20"
-                          style={{ background: palette.darkSwatch }}
-                        />
-                        <span
-                          className="size-4 rounded-full border border-white/25"
-                          style={{ background: palette.accentSwatch }}
-                        />
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </section>
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-[var(--m-settings-bg)]/85 to-transparent" />
+          </div>
         </div>
-      </div>
+
+        <SettingsSectionGroup label={t('对话主题', 'Chat theme')} divided={false}>
+          <div
+            role="radiogroup"
+            aria-label={t('对话主题', 'Chat theme')}
+            className="flex items-center justify-between gap-2 overflow-x-auto px-4 py-3.5"
+          >
+            {MOBILE_CHAT_THEMES.map((item) => {
+              const selected = prefs.chatTheme === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  aria-label={item.label}
+                  onClick={() => handleSelect('chatTheme', item.id)}
+                  className={`relative flex size-[42px] shrink-0 items-center justify-center rounded-full transition-transform active:scale-92 ${
+                    selected
+                      ? 'ring-2 ring-[var(--m-theme-ring)] ring-offset-2 ring-offset-[var(--m-surface)]'
+                      : ''
+                  }`}
+                  style={{
+                    backgroundColor: item.isAvatarSwatch ? '#E7F2FD' : item.swatchColor,
+                  }}
+                >
+                  {item.isAvatarSwatch ? (
+                    <MobileBuddyMark
+                      size="sm"
+                      animated={false}
+                      showAura={false}
+                      showShadow={false}
+                    />
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        </SettingsSectionGroup>
+
+        <SettingsSectionGroup label={t('桌宠外观', 'Buddy medallion')}>
+          <SettingsSelectRow
+            title={t('尺寸', 'Size')}
+            value={activeAvatarSize.label}
+            onClick={() => setPickerSheet('size')}
+          />
+          <SettingsSelectRow
+            title={t('背景色', 'Backdrop')}
+            value={activeAvatarBackdrop.label}
+            onClick={() => setPickerSheet('backdrop')}
+          />
+        </SettingsSectionGroup>
+
+        <SettingsSectionGroup label={t('模式', 'Color mode')}>
+          <div role="radiogroup" aria-label={t('深浅外观模式', 'Appearance mode')}>
+            {themeModes.map((item) => (
+              <SettingsRadioRow
+                key={item.id}
+                title={item.label}
+                selected={prefs.theme === item.id}
+                onSelect={() => handleSelect('theme', item.id)}
+              />
+            ))}
+          </div>
+        </SettingsSectionGroup>
+
+        <SettingsOptionSheet
+          open={pickerSheet === 'size'}
+          title={t('桌宠尺寸', 'Avatar size')}
+          options={MOBILE_AVATAR_SIZES}
+          value={prefs.avatarSize}
+          onSelect={(id) => handleSelect('avatarSize', id as MobileAvatarSize)}
+          onClose={() => setPickerSheet(null)}
+        />
+        <SettingsOptionSheet
+          open={pickerSheet === 'backdrop'}
+          title={t('桌宠背景色', 'Avatar backdrop')}
+          options={MOBILE_AVATAR_BACKDROPS}
+          value={prefs.avatarBackdrop}
+          onSelect={(id) => handleSelect('avatarBackdrop', id as MobileAvatarBackdrop)}
+          onClose={() => setPickerSheet(null)}
+        />
+      </SettingsPageScaffold>
     );
   }
 
+  // ── Subpage: 语言与地区 ───────────────────────────────────────────────────
+  if (activeSection === 'language') {
+    const languageOptions: Array<{ id: MobileLanguage; title: string; desc: string }> = [
+      {
+        id: 'system',
+        title: t('跟随系统语言', 'Follow system language'),
+        desc: t(
+          '自动依据手机系统设置切换简体中文或英文界面',
+          'Automatically matches your device locale between Chinese and English',
+        ),
+      },
+      {
+        id: 'zh-CN',
+        title: '简体中文',
+        desc: t('手机端菜单、提示语与设置项全部使用简体中文', 'Use Simplified Chinese across Buddy Mobile'),
+      },
+      {
+        id: 'en-US',
+        title: 'English',
+        desc: 'Use English across navigation, Ideas, Library, and Settings',
+      },
+    ];
+
+    const speechOptions: Array<{ id: MobileSpeechLanguage; title: string; desc: string }> = [
+      {
+        id: 'auto',
+        title: t('自动混合识别（推荐）', 'Auto detect (Recommended)'),
+        desc: t('智能兼容中英文口语与专业术语混合输入', 'Supports seamless Chinese & English dictation'),
+      },
+      {
+        id: 'zh',
+        title: t('中文优先', 'Chinese (zh-CN)'),
+        desc: t('优先按中文声学与词库优化语音转写准确率', 'Optimized for Mandarin Chinese speech'),
+      },
+      {
+        id: 'en',
+        title: t('英文优先', 'English (en-US)'),
+        desc: t('适合纯英文沟通与口语指令场景', 'Optimized for English voice input'),
+      },
+    ];
+
+    return (
+      <SettingsPageScaffold
+        title={t('语言与地区', 'Language & Region')}
+        backLabel={t('返回设置', 'Back to Settings')}
+        onBack={goBackToHub}
+      >
+        <SettingsSectionGroup label={t('界面语言', 'Interface language')}>
+          <div role="radiogroup" aria-label={t('界面语言', 'Interface language')}>
+            {languageOptions.map((item) => (
+              <SettingsRadioRow
+                key={item.id}
+                title={item.title}
+                description={item.desc}
+                selected={(prefs.language ?? 'system') === item.id}
+                onSelect={() => handleSelect('language', item.id)}
+              />
+            ))}
+          </div>
+        </SettingsSectionGroup>
+
+        <SettingsSectionGroup label={t('语音识别语言', 'Speech recognition language')}>
+          <div role="radiogroup" aria-label={t('语音识别语言', 'Speech recognition language')}>
+            {speechOptions.map((item) => (
+              <SettingsRadioRow
+                key={item.id}
+                title={item.title}
+                description={item.desc}
+                selected={speechLanguageValue === item.id}
+                onSelect={() => handleSelect('speechLanguage', item.id)}
+              />
+            ))}
+          </div>
+        </SettingsSectionGroup>
+
+        <SettingsSectionGroup label={t('区域预览', 'Locale preview')}>
+          <SettingsInfoRow
+            label={t('当前生效语言', 'Active UI locale')}
+            value={lang === 'en-US' ? 'English (en-US)' : '简体中文 (zh-CN)'}
+          />
+          <SettingsInfoRow
+            label={t('语音识别策略', 'Dictation mode')}
+            value={speechLanguageSummary}
+          />
+          <SettingsInfoRow
+            label={t('日期时间格式', 'Date & time format')}
+            value={dateSample}
+          />
+        </SettingsSectionGroup>
+      </SettingsPageScaffold>
+    );
+  }
+
+  // ── Subpage: 字体与排版 ───────────────────────────────────────────────────
   if (activeSection === 'typography') {
     return (
-      <div className="mobile-scroll-pane min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-8">
-        <div className="mx-auto w-full max-w-2xl space-y-4">
-          <SubpageBreadcrumb
-            title="字体与阅读排版"
-            subtitle="内置全量 CJK 离线可变字体，断网依然保持高清排版质感"
-            onBack={() => navigate('/settings')}
-          />
-
-          <section
-            aria-label="字体实时预览"
-            className="rounded-2xl border border-[var(--m-border)] bg-[var(--m-surface)] p-4 shadow-[var(--m-shadow-card)]"
-          >
-            <div className="mb-2.5 flex items-center justify-between text-xs text-[var(--m-ink-secondary)]">
-              <span className="font-medium">{activeFontLabel}</span>
-              <span className="rounded-md bg-[var(--m-surface-muted)] px-2 py-0.5 font-mono text-[10px]">
-                {scalePercent}%
-              </span>
+      <SettingsPageScaffold
+        title={t('字体与排版', 'Typography & Layout')}
+        backLabel={t('返回设置', 'Back to Settings')}
+        onBack={goBackToHub}
+      >
+        <SettingsSectionGroup label={t('排版预览', 'Typography preview')} divided={false}>
+          <div className="p-5">
+            <div className="mb-2.5 flex items-center justify-between text-xs text-[var(--m-ink-tertiary)]">
+              <span>{activeFontLabel}</span>
+              <span className="font-mono">{scalePercent}%</span>
             </div>
             <div
-              className="space-y-2.5 rounded-xl border border-[var(--m-border)] bg-[var(--m-bg)] p-3.5"
+              className="rounded-2xl bg-[var(--m-surface-muted)] p-3.5 text-[13.5px] leading-relaxed text-[var(--m-ink)]"
               style={{ fontFamily: FONT_PREVIEW_STACKS[prefs.fontFamily] }}
             >
-              <div
-                className={
-                  prefs.chatStyle === 'bubble'
-                    ? 'rounded-xl border border-[var(--m-border)] bg-[var(--m-surface)] p-2.5 text-xs leading-relaxed text-[var(--m-ink)]'
-                    : 'text-xs leading-relaxed text-[var(--m-ink)]'
-                }
-              >
-                中英文混排示例：Buddy Mobile supports variable typography with crisp contrast & 100% offline Chinese glyphs.
-              </div>
+              {t(
+                '中英文混排示例：Buddy Mobile 内置离线字体家族，长文档与代码清晰易读。',
+                'Typography sample: Buddy Mobile supports bundled variable typography with offline CJK glyphs.',
+              )}
             </div>
-          </section>
+          </div>
+        </SettingsSectionGroup>
 
-          <section className="space-y-4 rounded-2xl border border-[var(--m-border)] bg-[var(--m-surface)] p-4">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[var(--m-ink-secondary)]">选择字体族</span>
-              <span className="rounded-full bg-[var(--m-accent-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--m-accent-text)]">
-                CJK 离线内置
-              </span>
-            </div>
+        <SettingsSectionGroup label={t('消息显示', 'Message display')}>
+          <SettingsToggleRow
+            title={t('显示消息时间戳', 'Show message timestamps')}
+            description={t('在对话分组与消息旁展示时间分割线', 'Show centered time dividers in chat')}
+            checked={prefs.showTimestamps ?? true}
+            onToggle={() => handleSelect('showTimestamps', !(prefs.showTimestamps ?? true))}
+          />
+          <SettingsToggleRow
+            title={t('紧凑对话间距', 'Compact message spacing')}
+            description={t('适当减小气泡间距，同屏显示更多聊天内容', 'Fit more conversation turns on screen')}
+            checked={Boolean(prefs.compactMessageDensity)}
+            onToggle={() =>
+              handleSelect('compactMessageDensity', !prefs.compactMessageDensity)
+            }
+          />
+        </SettingsSectionGroup>
 
-            <div role="radiogroup" aria-label="字体族" className="grid grid-cols-2 gap-2">
-              {FONT_FAMILIES.map((font) => {
-                const active = prefs.fontFamily === font.id;
-                return (
-                  <button
-                    key={font.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    onClick={() => handleSelect('fontFamily', font.id)}
-                    className={`mobile-touch-target flex flex-col items-start justify-between gap-1 rounded-xl border px-3 py-2.5 text-left transition-transform active:scale-[0.98] ${
-                      active
-                        ? 'border-[var(--m-accent)] bg-[var(--m-accent-soft)]'
-                        : 'border-[var(--m-border)] bg-[var(--m-bg)]'
-                    }`}
-                  >
-                    <span
-                      className="text-sm font-medium text-[var(--m-ink)]"
-                      style={{ fontFamily: FONT_PREVIEW_STACKS[font.id] }}
-                    >
-                      {font.sample}
-                    </span>
-                    <span
-                      className={`text-[11px] ${
-                        active ? 'font-medium text-[var(--m-accent-text)]' : 'text-[var(--m-ink-tertiary)]'
-                      }`}
-                    >
-                      {font.labelZh}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+        <SettingsSectionGroup label={t('字体族（离线内置 CJK）', 'Font family (Offline CJK)')}>
+          <div role="radiogroup" aria-label={t('字体族', 'Font family')}>
+            {FONT_FAMILIES.map((font) => (
+              <SettingsRadioRow
+                key={font.id}
+                title={isEn ? FONT_FAMILY_LABELS_EN[font.id] : font.labelZh}
+                description={font.sample}
+                selected={prefs.fontFamily === font.id}
+                titleStyle={{ fontFamily: FONT_PREVIEW_STACKS[font.id] }}
+                onSelect={() => handleSelect('fontFamily', font.id)}
+              />
+            ))}
+          </div>
+        </SettingsSectionGroup>
 
-            <div className="space-y-2 border-t border-[var(--m-border)] pt-3">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-medium text-[var(--m-ink-secondary)]">阅读字号</span>
-                <span className="font-mono text-[11px] text-[var(--m-ink-tertiary)]">
-                  当前 {scalePercent}%
-                </span>
-              </div>
-              <div
-                role="radiogroup"
-                aria-label="阅读字号"
-                className="grid grid-cols-4 gap-1.5 rounded-xl bg-[var(--m-surface-muted)] p-1"
-              >
-                {FONT_SCALES.map((scale) => {
-                  const active = prefs.fontScale === scale.id;
-                  return (
-                    <button
-                      key={scale.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      onClick={() => handleSelect('fontScale', scale.id)}
-                      className={`mobile-touch-target rounded-lg px-2 py-1.5 text-xs ${
-                        active
-                          ? 'bg-[var(--m-surface)] font-semibold text-[var(--m-ink)] shadow-xs'
-                          : 'text-[var(--m-ink-secondary)]'
-                      }`}
-                    >
-                      <div>{scale.labelZh}</div>
-                      <div className="text-[10px] text-[var(--m-ink-tertiary)]">{scale.percent}%</div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+        <SettingsSectionGroup label={t('阅读字号', 'Font scale')}>
+          <div role="radiogroup" aria-label={t('阅读字号', 'Font scale')}>
+            {FONT_SCALES.map((scale) => (
+              <SettingsRadioRow
+                key={scale.id}
+                title={`${isEn ? FONT_SCALE_LABELS_EN[scale.id] : scale.labelZh} (${scale.percent}%)`}
+                selected={prefs.fontScale === scale.id}
+                onSelect={() => handleSelect('fontScale', scale.id)}
+              />
+            ))}
+          </div>
+        </SettingsSectionGroup>
 
-            <div className="space-y-1.5 border-t border-[var(--m-border)] pt-3">
-              <span className="text-xs font-medium text-[var(--m-ink-secondary)]">助手回复排版</span>
-              <div
-                role="radiogroup"
-                aria-label="助手回复排版"
-                className="grid grid-cols-2 gap-1.5 rounded-xl bg-[var(--m-surface-muted)] p-1"
-              >
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={prefs.chatStyle === 'buddy'}
-                  onClick={() => handleSelect('chatStyle', 'buddy')}
-                  className={`mobile-touch-target rounded-lg px-2.5 py-2 text-xs ${
-                    prefs.chatStyle === 'buddy'
-                      ? 'bg-[var(--m-surface)] font-semibold text-[var(--m-ink)] shadow-xs'
-                      : 'text-[var(--m-ink-secondary)]'
-                  }`}
-                >
-                  无框编排（桌面同源）
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={prefs.chatStyle === 'bubble'}
-                  onClick={() => handleSelect('chatStyle', 'bubble')}
-                  className={`mobile-touch-target rounded-lg px-2.5 py-2 text-xs ${
-                    prefs.chatStyle === 'bubble'
-                      ? 'bg-[var(--m-surface)] font-semibold text-[var(--m-ink)] shadow-xs'
-                      : 'text-[var(--m-ink-secondary)]'
-                  }`}
-                >
-                  柔和卡片气泡
-                </button>
-              </div>
-            </div>
-          </section>
-        </div>
-      </div>
+        <SettingsSectionGroup label={t('助手回复样式', 'Assistant message style')}>
+          <div role="radiogroup" aria-label={t('助手回复排版', 'Assistant message style')}>
+            <SettingsRadioRow
+              title={t('柔和气泡（推荐）', 'Soft bubbles (Recommended)')}
+              description={t(
+                '柔和浅灰大圆角气泡卡片，对话边界清晰舒适',
+                'Rounded Meta Muse cards with clear turn boundaries',
+              )}
+              selected={prefs.chatStyle === 'bubble'}
+              onSelect={() => handleSelect('chatStyle', 'bubble')}
+            />
+            <SettingsRadioRow
+              title={t('无框编排（桌面同源）', 'Frameless prose (Desktop style)')}
+              description={t(
+                '全宽沉浸阅读，适合高频阅读长代码与表格',
+                'Full-width editorial flow ideal for code and tables',
+              )}
+              selected={prefs.chatStyle === 'buddy'}
+              onSelect={() => handleSelect('chatStyle', 'buddy')}
+            />
+          </div>
+        </SettingsSectionGroup>
+      </SettingsPageScaffold>
     );
   }
 
+  // ── Subpage: 桌宠与互动 ─────────────────────────────────────────────────────
   if (activeSection === 'buddy') {
     return (
-      <div className="mobile-scroll-pane min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-8">
-        <div className="mx-auto w-full max-w-2xl space-y-4">
-          <SubpageBreadcrumb
-            title="桌宠与动态互动"
-            subtitle="自定义顶部小熊圆章形象、微动画和倾听反馈"
-            onBack={() => navigate('/settings')}
-          />
-
-          <section className="flex flex-col items-center rounded-2xl border border-[var(--m-border)] bg-[var(--m-surface)] py-5 text-center shadow-[var(--m-shadow-card)]">
-            <div className="flex size-20 items-center justify-center overflow-hidden rounded-full border border-[var(--m-border)] bg-[var(--m-bg)] shadow-xs">
+      <SettingsPageScaffold
+        title={t('桌宠与互动', 'Buddy & Presence')}
+        backLabel={t('返回设置', 'Back to Settings')}
+        onBack={goBackToHub}
+      >
+        <SettingsSectionGroup divided={false}>
+          <div className="flex flex-col items-center px-5 py-6 text-center">
+            <div className="relative z-20 flex size-22 items-center justify-center overflow-hidden rounded-full border border-[var(--m-border)] bg-[var(--m-bg)] shadow-[var(--m-shadow-card)]">
               <MobileBuddyMark
                 size="lg"
+                fill
                 phase="idle"
                 animated={prefs.buddyAnimated}
                 showAura={false}
@@ -530,336 +602,497 @@ export function MobileSettingsPage() {
                 interactive
               />
             </div>
-            <div className="-mt-2.5 rounded-2xl border border-[var(--m-border)] bg-[var(--m-surface-muted)] px-3.5 py-0.5 text-xs font-semibold text-[var(--m-ink)] shadow-2xs">
+            <div className="m-float-pill relative z-10 -mt-3 rounded-full px-4 pt-2.5 pb-1 text-xs font-semibold text-[var(--m-ink)]">
               {assistantDisplayName}
             </div>
             <p className="mt-2.5 text-xs text-[var(--m-ink-tertiary)]">
-              轻拍小熊可触发互动反馈，点击名字胶囊可查看实时任务
-            </p>
-          </section>
-
-          <section className="divide-y divide-[var(--m-border)] rounded-2xl border border-[var(--m-border)] bg-[var(--m-surface)] px-4">
-            <SettingSwitchRow
-              title="顶端圆形桌宠陪伴"
-              description="在顶栏居中圆形徽章中显示可轻拍互动的小熊桌宠"
-              checked={prefs.buddyVisible}
-              onToggle={() => handleSelect('buddyVisible', !prefs.buddyVisible)}
-            />
-            <SettingSwitchRow
-              title="桌宠微动画表情"
-              description="开启思考、执行、开心拍头等 WebP 动态表情（省电模式下可关闭）"
-              checked={prefs.buddyAnimated}
-              disabled={!prefs.buddyVisible}
-              onToggle={() => handleSelect('buddyAnimated', !prefs.buddyAnimated)}
-            />
-            <SettingSwitchRow
-              title="倾听姿态与气泡提示"
-              description="输入文字时桌宠轻微倾身倾听，并在拍头时弹出心情气泡"
-              checked={prefs.buddyBubbles}
-              disabled={!prefs.buddyVisible}
-              onToggle={() => handleSelect('buddyBubbles', !prefs.buddyBubbles)}
-            />
-          </section>
-        </div>
-      </div>
-    );
-  }
-
-  if (activeSection === 'interaction') {
-    return (
-      <div className="mobile-scroll-pane min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-8">
-        <div className="mx-auto w-full max-w-2xl space-y-4">
-          <SubpageBreadcrumb
-            title="导航、输入与交互手感"
-            subtitle="路由菜单样式、发送快捷键、语音习惯与触感反馈"
-            onBack={() => navigate('/settings')}
-          />
-
-          <section className="space-y-4 rounded-2xl border border-[var(--m-border)] bg-[var(--m-surface)] p-4">
-            <div className="space-y-1.5">
-              <span className="text-xs font-medium text-[var(--m-ink-secondary)]">路由菜单栏形态</span>
-              <div
-                role="radiogroup"
-                aria-label="菜单栏形态"
-                className="grid grid-cols-2 gap-1.5 rounded-xl bg-[var(--m-surface-muted)] p-1"
-              >
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={prefs.navMode === 'drawer'}
-                  onClick={() => handleSelect('navMode', 'drawer')}
-                  className={`mobile-touch-target rounded-lg px-2 py-2 text-xs ${
-                    prefs.navMode === 'drawer'
-                      ? 'bg-[var(--m-surface)] font-semibold text-[var(--m-ink)] shadow-xs'
-                      : 'text-[var(--m-ink-secondary)]'
-                  }`}
-                >
-                  沉浸手势抽屉
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={prefs.navMode === 'dock'}
-                  onClick={() => handleSelect('navMode', 'dock')}
-                  className={`mobile-touch-target rounded-lg px-2 py-2 text-xs ${
-                    prefs.navMode === 'dock'
-                      ? 'bg-[var(--m-surface)] font-semibold text-[var(--m-ink)] shadow-xs'
-                      : 'text-[var(--m-ink-secondary)]'
-                  }`}
-                >
-                  底部悬浮导航
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-1.5 border-t border-[var(--m-border)] pt-3">
-              <span className="text-xs font-medium text-[var(--m-ink-secondary)]">回车键行为</span>
-              <div
-                role="radiogroup"
-                aria-label="回车键行为"
-                className="grid grid-cols-2 gap-1.5 rounded-xl bg-[var(--m-surface-muted)] p-1"
-              >
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={prefs.enterBehavior === 'send'}
-                  onClick={() => handleSelect('enterBehavior', 'send')}
-                  className={`mobile-touch-target rounded-lg px-2 py-2 text-xs ${
-                    prefs.enterBehavior === 'send'
-                      ? 'bg-[var(--m-surface)] font-semibold text-[var(--m-ink)] shadow-xs'
-                      : 'text-[var(--m-ink-secondary)]'
-                  }`}
-                >
-                  回车发送
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={prefs.enterBehavior === 'newline'}
-                  onClick={() => handleSelect('enterBehavior', 'newline')}
-                  className={`mobile-touch-target rounded-lg px-2 py-2 text-xs ${
-                    prefs.enterBehavior === 'newline'
-                      ? 'bg-[var(--m-surface)] font-semibold text-[var(--m-ink)] shadow-xs'
-                      : 'text-[var(--m-ink-secondary)]'
-                  }`}
-                >
-                  回车换行
-                </button>
-              </div>
-            </div>
-          </section>
-
-          <section className="divide-y divide-[var(--m-border)] rounded-2xl border border-[var(--m-border)] bg-[var(--m-surface)] px-4">
-            <SettingSwitchRow
-              title="原生触感震动反馈"
-              description="发送消息、轻拍桌宠或批准操作时提供微妙震动回馈"
-              checked={prefs.hapticsEnabled}
-              onToggle={() => handleSelect('hapticsEnabled', !prefs.hapticsEnabled)}
-            />
-            <SettingSwitchRow
-              title="语音转写后自动发送"
-              description="按住麦克风说话松手完成转写后立即发给电脑，无需再次点击发送"
-              checked={prefs.autoSendVoice}
-              onToggle={() => handleSelect('autoSendVoice', !prefs.autoSendVoice)}
-            />
-            <SettingSwitchRow
-              title="后台保活与长任务唤醒"
-              description="运行定时与耗时任务时保持本地加密通道心跳活跃"
-              checked={prefs.keepAliveEnabled}
-              onToggle={() => handleSelect('keepAliveEnabled', !prefs.keepAliveEnabled)}
-            />
-          </section>
-        </div>
-      </div>
-    );
-  }
-
-  // ── Root Tree Directory Menu (`#/settings`) ─────────────────────────────
-  const treeItems: readonly {
-    id: SettingsSectionId;
-    title: string;
-    subtitle: string;
-    value: string;
-    icon: typeof Palette;
-  }[] = [
-    {
-      id: 'appearance',
-      title: '主题与色彩系统',
-      subtitle: '浅色 / 深色模式、Buddy 同源与黑曜石配色',
-      value: `${activePaletteLabel} · ${activeThemeLabel}`,
-      icon: Palette,
-    },
-    {
-      id: 'typography',
-      title: '字体与阅读排版',
-      subtitle: '6 款离线 CJK 字体、字号比例与对话呈现方式',
-      value: `${activeFontLabel} · ${scalePercent}%`,
-      icon: Type,
-    },
-    {
-      id: 'buddy',
-      title: '桌宠与动态互动',
-      subtitle: '顶栏小熊圆章形象、微表情动画与倾听姿态',
-      value: prefs.buddyVisible ? (prefs.buddyAnimated ? '动态陪伴' : '静态显示') : '已隐藏',
-      icon: Sparkles,
-    },
-    {
-      id: 'interaction',
-      title: '导航、键盘与语音',
-      subtitle: '手势抽屉 / 悬浮栏、回车行为、震动与语音习惯',
-      value: `${prefs.navMode === 'drawer' ? '手势抽屉' : '底部栏'} · ${prefs.enterBehavior === 'send' ? '回车发送' : '换行'}`,
-      icon: SlidersHorizontal,
-    },
-  ];
-
-  return (
-    <div className="mobile-scroll-pane min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-8">
-      <div className="mx-auto w-full max-w-2xl space-y-4">
-        <header className="px-0.5">
-          <h1 className="text-lg font-semibold tracking-tight text-[var(--m-ink)]">设置</h1>
-          <p className="mt-0.5 text-xs text-[var(--m-ink-tertiary)]">
-            选择分类进入配置项，所有修改均即时生效
-          </p>
-        </header>
-
-        {/* Hierarchical Tree Menu */}
-        <nav
-          aria-label="设置分类目录"
-          className="divide-y divide-[var(--m-border)] overflow-hidden rounded-2xl border border-[var(--m-border)] bg-[var(--m-surface)] shadow-[var(--m-shadow-card)]"
-        >
-          {treeItems.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  void hapticTap('light');
-                  navigate(`/settings/${item.id}`);
-                }}
-                className="mobile-touch-target flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-[var(--m-surface-hover)] active:bg-[var(--m-surface-hover)]"
-              >
-                <div className="flex min-w-0 items-center gap-3">
-                  <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-[var(--m-accent-soft)] text-[var(--m-accent-text)]">
-                    <Icon size={17} />
-                  </span>
-                  <div className="min-w-0">
-                    <div className="text-sm font-medium text-[var(--m-ink)]">{item.title}</div>
-                    <p className="mt-0.5 truncate text-[11px] text-[var(--m-ink-tertiary)]">
-                      {item.subtitle}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <span className="max-w-[110px] truncate text-xs text-[var(--m-ink-secondary)]">
-                    {item.value}
-                  </span>
-                  <ChevronRight size={16} className="text-[var(--m-ink-quaternary)]" />
-                </div>
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Host Connection Entry */}
-        <section className="overflow-hidden rounded-2xl border border-[var(--m-border)] bg-[var(--m-surface)] shadow-[var(--m-shadow-card)]">
-          <button
-            type="button"
-            onClick={() => {
-              void hapticTap('light');
-              navigate('/host');
-            }}
-            className="mobile-touch-target flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-[var(--m-surface-hover)]"
-          >
-            <div className="flex min-w-0 items-center gap-3">
-              <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-[var(--m-surface-muted)] text-[var(--m-ink-secondary)]">
-                <Monitor size={17} />
-              </span>
-              <div className="min-w-0">
-                <div className="text-sm font-medium text-[var(--m-ink)]">电脑主机与连接</div>
-                <p className="mt-0.5 truncate text-[11px] text-[var(--m-ink-tertiary)]">
-                  {connection.host?.hostName || '未配对主机'} · 管理直连地址、中继与安全解绑
-                </p>
-              </div>
-            </div>
-            <ChevronRight size={16} className="shrink-0 text-[var(--m-ink-quaternary)]" />
-          </button>
-        </section>
-
-        {/* Subtle Reset Trigger */}
-        <button
-          type="button"
-          onClick={() => {
-            void hapticTap('light');
-            setConfirmResetOpen(true);
-          }}
-          className="mobile-touch-target inline-flex w-full items-center justify-center gap-2 rounded-2xl border border-[var(--m-border)] bg-[var(--m-surface)] px-4 py-3 text-xs font-medium text-[var(--m-ink-secondary)] transition active:scale-[0.99]"
-        >
-          <RotateCcw size={14} />
-          恢复默认外观与通用配置
-        </button>
-      </div>
-
-      {/* Native confirmation modal for reset defaults */}
-      <dialog
-        ref={resetDialogRef}
-        aria-labelledby={resetTitleId}
-        onClick={(e) => {
-          const dialog = resetDialogRef.current;
-          if (!dialog) return;
-          const rect = dialog.getBoundingClientRect();
-          const inside =
-            e.clientX >= rect.left &&
-            e.clientX <= rect.right &&
-            e.clientY >= rect.top &&
-            e.clientY <= rect.bottom;
-          if (!inside) setConfirmResetOpen(false);
-        }}
-        onClose={() => {
-          setConfirmResetOpen(false);
-          if (resetDialogRef.current) resetDialogRef.current.returnValue = '';
-        }}
-        className="m-auto w-[min(92vw,380px)] rounded-2xl border border-[var(--m-border)] bg-[var(--m-surface)] p-5 text-[var(--m-ink)] shadow-[var(--m-shadow-popover)] backdrop:bg-black/45"
-      >
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 id={resetTitleId} className="text-base font-semibold">
-              恢复默认配置？
-            </h2>
-            <p className="mt-1.5 text-xs leading-relaxed text-[var(--m-ink-secondary)]">
-              将还原为 Buddy 同源外观、Inter 字体、100% 字号、沉浸抽屉与默认交互偏好（不会解除电脑配对）。
+              {t(
+                '轻拍小熊触发互动反馈，点击名字胶囊可查看实时运行状态',
+                'Tap Buddy for playful feedback, or tap the name pill for live status',
+              )}
             </p>
           </div>
-          <button
-            type="button"
-            aria-label="关闭弹窗"
-            onClick={() => setConfirmResetOpen(false)}
-            className="inline-flex size-8 shrink-0 items-center justify-center rounded-full text-[var(--m-ink-tertiary)]"
-          >
-            <X size={16} />
-          </button>
+        </SettingsSectionGroup>
+
+        <SettingsSectionGroup label={t('桌宠行为', 'Buddy behavior')}>
+          <SettingsToggleRow
+            title={t('顶端圆形桌宠陪伴', 'Floating header Buddy')}
+            description={t('在聊天、灵感与产出库顶栏显示可轻拍的小熊徽章', 'Show Buddy badge in top navigation bar')}
+            checked={prefs.buddyVisible}
+            onToggle={() => handleSelect('buddyVisible', !prefs.buddyVisible)}
+          />
+          <SettingsToggleRow
+            title={t('桌宠微动画表情', 'Animated expressions')}
+            description={t('开启思考、执行、开心拍头等动态表情', 'Animate Buddy while thinking, working, and poked')}
+            checked={prefs.buddyAnimated}
+            disabled={!prefs.buddyVisible}
+            onToggle={() => handleSelect('buddyAnimated', !prefs.buddyAnimated)}
+          />
+          <SettingsToggleRow
+            title={t('倾听姿态与气泡提示', 'Listening lean & poke bubbles')}
+            description={t('输入文字时轻微倾身倾听，轻拍时弹出气泡', 'Lean while typing and show playful poke bubbles')}
+            checked={prefs.buddyBubbles}
+            disabled={!prefs.buddyVisible}
+            onToggle={() => handleSelect('buddyBubbles', !prefs.buddyBubbles)}
+          />
+        </SettingsSectionGroup>
+      </SettingsPageScaffold>
+    );
+  }
+
+  // ── Subpage: 语音与输入 ───────────────────────────────────────────────────
+  if (activeSection === 'interaction') {
+    return (
+      <SettingsPageScaffold
+        title={t('语音与输入', 'Voice & Input')}
+        backLabel={t('返回设置', 'Back to Settings')}
+        onBack={goBackToHub}
+      >
+        <SettingsSectionGroup label={t('语音识别来源', 'Speech engine')}>
+          <div role="radiogroup" aria-label={t('语音识别来源', 'Speech engine')}>
+            <SettingsRadioRow
+              title={t('手机系统语音识别优先', 'Device speech first')}
+              description={t(
+                '直接调用手机系统语音服务实时上屏；若设备无语音服务，自动无缝切换电脑端流式识别',
+                'Uses native Android speech recognition when available, falling back smoothly to desktop ASR',
+              )}
+              selected={prefs.voiceEngine === 'native_first'}
+              onSelect={() => handleSelect('voiceEngine', 'native_first')}
+            />
+            <SettingsRadioRow
+              title={t('始终使用电脑端语音模型', 'Always use desktop ASR')}
+              description={t(
+                '用手机麦克风实时采集音频流，经加密通道交给桌面端配置的语音模型识别',
+                'Streams encrypted mic audio directly to your paired desktop speech model',
+              )}
+              selected={prefs.voiceEngine === 'desktop'}
+              onSelect={() => handleSelect('voiceEngine', 'desktop')}
+            />
+          </div>
+        </SettingsSectionGroup>
+
+        <SettingsSectionGroup label={t('语音行为', 'Voice behavior')}>
+          <SettingsToggleRow
+            title={t('语音转写后自动发送', 'Auto-send after dictation')}
+            description={t(
+              '单句识别完成且输入框原本为空时自动发出',
+              'Automatically send finished dictation when starting from an empty box',
+            )}
+            checked={prefs.autoSendVoice}
+            onToggle={() => handleSelect('autoSendVoice', !prefs.autoSendVoice)}
+          />
+          <SettingsLinkRow
+            title={t('语音识别语言', 'Dictation language')}
+            value={speechLanguageSummary}
+            onClick={() => goSubpage('/settings/language')}
+          />
+        </SettingsSectionGroup>
+
+        <SettingsSectionGroup label={t('回车键与对话输入', 'Keyboard & chat input')}>
+          <div role="radiogroup" aria-label={t('发送与回车方式', 'Enter key behavior')}>
+            <SettingsRadioRow
+              title={t('键盘回车直接发送', 'Enter sends message')}
+              description={t(
+                '输入文字后自动出现圆形发送按钮，键盘回车也可一键发送',
+                'Press Enter/Send on keyboard to submit immediately (Shift+Enter adds newline)',
+              )}
+              selected={prefs.enterBehavior === 'send'}
+              onSelect={() => handleSelect('enterBehavior', 'send')}
+            />
+            <SettingsRadioRow
+              title={t('键盘回车插入换行', 'Enter inserts newline')}
+              description={t(
+                '敲击回车键插入新行，通过输入框右下角发送按钮提交消息',
+                'Press Enter to add a new line; tap the send button to submit',
+              )}
+              selected={prefs.enterBehavior === 'newline'}
+              onSelect={() => handleSelect('enterBehavior', 'newline')}
+            />
+          </div>
+        </SettingsSectionGroup>
+
+        <SettingsSectionGroup label={t('对话体验与触感', 'Chat & haptics')}>
+          <SettingsToggleRow
+            title={t('新回复自动滚动到底部', 'Auto-scroll on new replies')}
+            description={t(
+              '收到桌面端流式消息时平滑跟随滚动至最新内容',
+              'Smoothly follow new incoming desktop messages',
+            )}
+            checked={prefs.autoScrollChat ?? true}
+            onToggle={() => handleSelect('autoScrollChat', !(prefs.autoScrollChat ?? true))}
+          />
+          <SettingsToggleRow
+            title={t('原生触感震动反馈', 'Haptic feedback')}
+            checked={prefs.hapticsEnabled}
+            onToggle={() => handleSelect('hapticsEnabled', !prefs.hapticsEnabled)}
+          />
+        </SettingsSectionGroup>
+      </SettingsPageScaffold>
+    );
+  }
+
+  // ── Subpage: 通知与后台 ───────────────────────────────────────────────────
+  if (activeSection === 'notifications') {
+    return (
+      <SettingsPageScaffold
+        title={t('通知与后台', 'Notifications & Navigation')}
+        backLabel={t('返回设置', 'Back to Settings')}
+        onBack={goBackToHub}
+      >
+        <SettingsSectionGroup label={t('消息推送提醒', 'Alert preferences')}>
+          <SettingsToggleRow
+            title={t('开启后台消息通知', 'Push notifications')}
+            description={t(
+              '应用切至后台时接收 Buddy 完成回复或审批提醒',
+              'Show local notifications when Buddy replies while app is backgrounded',
+            )}
+            checked={prefs.notificationsEnabled ?? true}
+            onToggle={() =>
+              handleSelect('notificationsEnabled', !(prefs.notificationsEnabled ?? true))
+            }
+          />
+          <SettingsToggleRow
+            title={t('仅在需要确认/审批时提醒', 'Approval alerts only')}
+            description={t(
+              '过滤普通对话通知，只在需要你批准桌面操作或回答关键问题时弹窗',
+              'Notify only when an explicit approval or question is waiting for you',
+            )}
+            checked={Boolean(prefs.notifyApprovalsOnly)}
+            disabled={!(prefs.notificationsEnabled ?? true)}
+            onToggle={() => handleSelect('notifyApprovalsOnly', !prefs.notifyApprovalsOnly)}
+          />
+          <SettingsToggleRow
+            title={t('后台保活与长任务唤醒', 'Background keep-alive')}
+            description={t(
+              '在桌面执行长任务期间维持加密通道心跳活跃',
+              'Maintain an active encrypted heartbeat service while paired on Android',
+            )}
+            checked={prefs.keepAliveEnabled}
+            onToggle={() => handleSelect('keepAliveEnabled', !prefs.keepAliveEnabled)}
+          />
+        </SettingsSectionGroup>
+
+        <SettingsSectionGroup label={t('导航形态', 'Navigation mode')}>
+          <div role="radiogroup" aria-label={t('导航形态', 'Navigation mode')}>
+            <SettingsRadioRow
+              title={t('底部开放式 5 图标栏', '5-icon bottom bar')}
+              description={t(
+                '对话、灵感、计划、产出库、主机一键直达，弹起键盘自动收起',
+                'Quick access across all 5 views; hides automatically when keyboard opens',
+              )}
+              selected={prefs.navMode === 'dock'}
+              onSelect={() => handleSelect('navMode', 'dock')}
+            />
+            <SettingsRadioRow
+              title={t('仅手势侧边抽屉', 'Drawer only')}
+              description={t(
+                '隐藏底部图标栏，专注于更沉浸的对话空间',
+                'Hides the bottom bar for a distraction-free canvas',
+              )}
+              selected={prefs.navMode === 'drawer'}
+              onSelect={() => handleSelect('navMode', 'drawer')}
+            />
+          </div>
+        </SettingsSectionGroup>
+
+        <SettingsActionRow
+          label={t('恢复默认底部菜单顺序', 'Reset tab bar order')}
+          tone="accent"
+          onClick={() => {
+            void hapticTap('light');
+            updatePrefs({ tabOrder: [...DEFAULT_MOBILE_TAB_ORDER] });
+            setTabResetStatus(t('已恢复默认排序', 'Restored default tab order'));
+          }}
+        />
+        {tabResetStatus ? (
+          <div className="px-5 pt-2 text-center text-xs font-medium text-[var(--m-ink-secondary)]">
+            {tabResetStatus}
+          </div>
+        ) : null}
+      </SettingsPageScaffold>
+    );
+  }
+
+  // ── Subpage: 存储与数据安全 ───────────────────────────────────────────────
+  if (activeSection === 'data') {
+    return (
+      <SettingsPageScaffold
+        title={t('存储与数据安全', 'Storage & Privacy')}
+        backLabel={t('返回设置', 'Back to Settings')}
+        onBack={goBackToHub}
+      >
+        <SettingsSectionGroup label={t('媒体与流量', 'Media & data usage')}>
+          <SettingsToggleRow
+            title={t('自动加载产出库媒体缩略图', 'Auto-load media thumbnails')}
+            description={t(
+              '关闭后在「产出库」仅显示占位图，点击时才从电脑拉取图片或视频（省流量）',
+              'Turn off to load full-resolution media only on tap (saves mobile data)',
+            )}
+            checked={prefs.mediaAutoLoad ?? true}
+            onToggle={() => handleSelect('mediaAutoLoad', !(prefs.mediaAutoLoad ?? true))}
+          />
+        </SettingsSectionGroup>
+
+        <SettingsActionRow
+          label={t('清理媒体缓存与置顶记录', 'Clear media cache & Library pins')}
+          tone="accent"
+          onClick={() => {
+            void hapticTap('light');
+            mediaUrlCache.clear();
+            writeLibraryPins([]);
+            setCacheStatus(t('已清理本地媒体缓存与置顶记录', 'Cleared local media cache & pins'));
+          }}
+        />
+        {cacheStatus ? (
+          <div className="px-5 pt-2 text-center text-xs font-medium text-[var(--m-ink-secondary)]">
+            {cacheStatus}
+          </div>
+        ) : null}
+
+        <SettingsSectionGroup label={t('应用与安全加密', 'App & security')}>
+          <SettingsInfoRow label={t('应用版本', 'App version')} value="Buddy Mobile 0.1.0" />
+          <SettingsInfoRow
+            label={t('通信加密', 'Encryption')}
+            value="ECDH P-256 + AES-256-GCM"
+            mono
+          />
+          <SettingsInfoRow
+            label={t('已配对主机', 'Paired host')}
+            value={connection.host?.hostName || t('未配对电脑', 'Not paired')}
+          />
+        </SettingsSectionGroup>
+
+        <SettingsActionRow
+          label={t('整理压缩对话上下文', 'Compact conversation context')}
+          tone="accent"
+          onClick={() => void handleCompactContext()}
+        />
+
+        {compactStatus ? (
+          <div className="px-5 pt-2 text-center text-xs font-medium text-[var(--m-ink-secondary)]">
+            {compactStatus}
+          </div>
+        ) : null}
+
+        <SettingsActionRow
+          label={t('恢复默认手机端设置', 'Reset all mobile settings')}
+          tone="danger"
+          onClick={() => setConfirmResetOpen(true)}
+        />
+
+        <dialog
+          ref={resetDialogRef}
+          aria-labelledby={resetTitleId}
+          onClick={(e) => {
+            const dialog = resetDialogRef.current;
+            if (!dialog) return;
+            const rect = dialog.getBoundingClientRect();
+            const inside =
+              e.clientX >= rect.left &&
+              e.clientX <= rect.right &&
+              e.clientY >= rect.top &&
+              e.clientY <= rect.bottom;
+            if (!inside) setConfirmResetOpen(false);
+          }}
+          onClose={() => {
+            setConfirmResetOpen(false);
+            if (resetDialogRef.current) resetDialogRef.current.returnValue = '';
+          }}
+          className="m-auto w-[min(92vw,360px)] rounded-[24px] bg-[var(--m-surface)] p-5 text-[var(--m-ink)] shadow-[var(--m-shadow-popover)] backdrop:bg-black/45"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 id={resetTitleId} className="text-base font-semibold">
+                {t('恢复默认设置？', 'Reset mobile settings?')}
+              </h2>
+              <p className="mt-1.5 text-xs leading-relaxed text-[var(--m-ink-secondary)]">
+                {t(
+                  '将还原外观主题、语言、桌宠设置、字体与交互为默认配置（不会解除电脑配对）。',
+                  'Restores appearance, language, Buddy, fonts, and notifications to defaults. Host pairing stays intact.',
+                )}
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-label={t('关闭弹窗', 'Close dialog')}
+              onClick={() => setConfirmResetOpen(false)}
+              className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--m-surface-muted)] text-[var(--m-ink-tertiary)]"
+            >
+              <X size={16} />
+            </button>
+          </div>
+          <div className="mt-5 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmResetOpen(false)}
+              className="mobile-touch-target rounded-full bg-[var(--m-surface-muted)] px-4 text-xs font-medium text-[var(--m-ink-secondary)]"
+            >
+              {t('取消', 'Cancel')}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void hapticTap('medium');
+                updatePrefs(DEFAULT_MOBILE_PREFS);
+                setConfirmResetOpen(false);
+              }}
+              className="mobile-touch-target rounded-full bg-[var(--m-ink)] px-4 text-xs font-semibold text-[var(--m-bg)]"
+            >
+              {t('确认恢复', 'Reset')}
+            </button>
+          </div>
+        </dialog>
+      </SettingsPageScaffold>
+    );
+  }
+
+  // ── Root Settings View (`#/settings`) ────────────────────────────────────
+  const usagePct = contextStats
+    ? Math.min(100, Math.max(0, Math.round((contextStats.usageRatio || 0) * 100)))
+    : 0;
+  const estK = contextStats ? Math.round(contextStats.estimatedTokens / 1000) : 0;
+  const winK = contextStats ? Math.round(contextStats.contextWindow / 1000) : 128;
+  const hostChannelDesc =
+    connection.phase === 'connected'
+      ? connection.activeEndpoint?.endpoint.kind === 'lan'
+        ? `${t('局域网直连', 'LAN direct')}${connection.rttMs ? ` · ${connection.rttMs}ms` : ''}`
+        : connection.activeEndpoint?.endpoint.kind === 'relay'
+          ? t('E2EE 加密中继在线', 'E2EE Relay online')
+          : t('已加密直连在线', 'Encrypted direct online')
+      : t('未连接到电脑主机', 'Not connected to desktop host');
+
+  return (
+    <SettingsPageScaffold
+      title={t('设置', 'Settings')}
+      backLabel={t('返回对话', 'Back to chat')}
+      onBack={() => navigateWithTransition(navigate, '/chat', 'backward')}
+    >
+      {/* Top Hero Card: Context Window & Desktop Host Status */}
+      <section className="mt-1 px-4">
+        <div className="m-muse-card p-5">
+          <div>
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-[16px] font-medium text-[var(--m-ink)]">
+                {t('对话上下文', 'Conversation context')}
+              </span>
+              <span className="text-[14px] text-[var(--m-ink-tertiary)] tabular-nums">
+                {connection.phase === 'connected' ? `${usagePct}%` : '--'}
+              </span>
+            </div>
+            <div className="mt-0.5 text-[13px] text-[var(--m-ink-tertiary)]">
+              {contextStats
+                ? t(
+                    `共 ${contextStats.entryCount} 条记录 · 约 ${estK}K / ${winK}K`,
+                    `${contextStats.entryCount} entries · ~${estK}K / ${winK}K tokens`,
+                  )
+                : t('连接桌面端后自动同步上下文容量', 'Syncs context capacity once connected')}
+            </div>
+            <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--m-surface-muted)]">
+              <div
+                className="h-full rounded-full bg-[var(--m-action-link)] transition-[width] duration-300"
+                style={{ width: `${usagePct}%` }}
+              />
+            </div>
+          </div>
+
+          <div className="mt-5">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-[16px] font-medium text-[var(--m-ink)]">
+                {connection.host?.hostName || t('桌面端主机', 'Desktop host')}
+              </span>
+              <span className="text-[14px] text-[var(--m-ink-tertiary)] tabular-nums">
+                {connection.phase === 'connected' ? t('在线就绪', 'Online') : t('离线', 'Offline')}
+              </span>
+            </div>
+            <div className="mt-0.5 text-[13px] text-[var(--m-ink-tertiary)]">{hostChannelDesc}</div>
+            <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--m-surface-muted)]">
+              <div
+                className={`h-full rounded-full transition-[width] duration-300 ${
+                  connection.phase === 'connected' ? 'bg-[var(--m-success)]' : 'bg-[var(--m-warning)]'
+                }`}
+                style={{ width: connection.phase === 'connected' ? '100%' : '22%' }}
+              />
+            </div>
+          </div>
+
+          <div className="my-4 h-px bg-[var(--m-border)]" />
+
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              disabled={compacting}
+              onClick={() => void handleCompactContext()}
+              className="text-[16px] font-medium text-[var(--m-action-link)] active:opacity-65 disabled:opacity-50"
+            >
+              {connection.phase === 'connected'
+                ? compacting
+                  ? t('正在整理上下文…', 'Compacting context…')
+                  : t('整理压缩上下文', 'Compact context')
+                : t('重新连接电脑', 'Reconnect desktop')}
+            </button>
+            {compactStatus ? (
+              <span className="text-xs text-[var(--m-ink-tertiary)]">{compactStatus}</span>
+            ) : null}
+          </div>
         </div>
-        <div className="mt-5 flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={() => setConfirmResetOpen(false)}
-            className="mobile-touch-target rounded-xl border border-[var(--m-border)] px-4 text-xs font-medium text-[var(--m-ink-secondary)]"
-          >
-            取消
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              void hapticTap('medium');
-              updatePrefs(DEFAULT_MOBILE_PREFS);
-              setConfirmResetOpen(false);
-            }}
-            className="buddy-send-button mobile-touch-target rounded-xl px-4 text-xs font-semibold"
-          >
-            确认恢复
-          </button>
-        </div>
-      </dialog>
-    </div>
+      </section>
+
+      {/* Menu Card 1: Personalization & Language (Meta Muse clean icon + single-line title rows) */}
+      <SettingsSectionGroup>
+        <SettingsLinkRow
+          icon={<Palette size={20} strokeWidth={1.8} />}
+          title={t('外观与主题', 'Appearance')}
+          onClick={() => goSubpage('/settings/appearance')}
+        />
+        <SettingsLinkRow
+          icon={<Languages size={20} strokeWidth={1.8} />}
+          title={t('语言与地区', 'Language & Region')}
+          onClick={() => goSubpage('/settings/language')}
+        />
+        <SettingsLinkRow
+          icon={<Type size={20} strokeWidth={1.8} />}
+          title={t('字体与排版', 'Typography & Layout')}
+          onClick={() => goSubpage('/settings/typography')}
+        />
+        <SettingsLinkRow
+          icon={<Sparkles size={20} strokeWidth={1.8} />}
+          title={t('桌宠与互动', 'Buddy & Presence')}
+          onClick={() => goSubpage('/settings/buddy')}
+        />
+      </SettingsSectionGroup>
+
+      {/* Menu Card 2: Input & Notifications */}
+      <SettingsSectionGroup>
+        <SettingsLinkRow
+          icon={<Mic size={20} strokeWidth={1.8} />}
+          title={t('语音与输入', 'Voice & Input')}
+          onClick={() => goSubpage('/settings/interaction')}
+        />
+        <SettingsLinkRow
+          icon={<Bell size={20} strokeWidth={1.8} />}
+          title={t('通知与后台', 'Notifications & Navigation')}
+          onClick={() => goSubpage('/settings/notifications')}
+        />
+      </SettingsSectionGroup>
+
+      {/* Menu Card 3: Remote Host, Browser & Privacy */}
+      <SettingsSectionGroup>
+        <SettingsLinkRow
+          icon={<MonitorSmartphone size={20} strokeWidth={1.8} />}
+          title={t('电脑主机与连接', 'Host & Connection')}
+          onClick={() => goSubpage('/host', { fromSettings: true })}
+        />
+        <SettingsLinkRow
+          icon={<Globe size={20} strokeWidth={1.8} />}
+          title={t('远程浏览器接管', 'Desktop Browser Takeover')}
+          onClick={() => goSubpage('/browser')}
+        />
+        <SettingsLinkRow
+          icon={<ShieldCheck size={20} strokeWidth={1.8} />}
+          title={t('存储与数据安全', 'Storage & Privacy')}
+          onClick={() => goSubpage('/settings/data')}
+        />
+      </SettingsSectionGroup>
+    </SettingsPageScaffold>
   );
 }

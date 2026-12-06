@@ -1,17 +1,9 @@
-import type { RouterSchedule } from '@opc/shared/domain';
-
-export type ScheduleFilter = 'all' | 'active' | 'paused' | 'finished';
-
-/** Returns true once a schedule reaches a terminal state (`completed` or `cancelled`). */
-export function isFinishedSchedule(schedule: Pick<RouterSchedule, 'status'>): boolean {
-  return schedule.status === 'completed' || schedule.status === 'cancelled';
-}
-
-export interface VisibleScheduleGroups {
-  allMatches: RouterSchedule[];
-  live: RouterSchedule[];
-  finished: RouterSchedule[];
-}
+export {
+  groupVisibleSchedules,
+  isFinishedSchedule,
+  type ScheduleFilter,
+  type VisibleScheduleGroups,
+} from '@opc/shared/schedules';
 
 export interface HistoryPopoverPosition {
   left: number;
@@ -52,44 +44,4 @@ export function getScheduleHistoryPopoverPosition(
       ? { bottom: viewportHeight - triggerRect.top + POPOVER_GAP }
       : { top: triggerRect.bottom + POPOVER_GAP }),
   };
-}
-
-/** Filters schedules by tab/query and splits ongoing items from finished ones. */
-export function groupVisibleSchedules(
-  schedules: readonly RouterSchedule[],
-  filter: ScheduleFilter,
-  query: string,
-): VisibleScheduleGroups {
-  const needle = query.trim().toLocaleLowerCase();
-  const allMatches: RouterSchedule[] = [];
-  const live: RouterSchedule[] = [];
-  const finished: RouterSchedule[] = [];
-
-  for (const schedule of schedules) {
-    const isFinished = isFinishedSchedule(schedule);
-    const matchesFilter =
-      filter === 'all' ||
-      (filter === 'active' && schedule.status === 'active') ||
-      (filter === 'paused' && schedule.status === 'paused') ||
-      (filter === 'finished' && isFinished);
-    if (!matchesFilter) continue;
-
-    if (
-      needle &&
-      !`${schedule.title} ${schedule.instruction} ${schedule.timezone}`
-        .toLocaleLowerCase()
-        .includes(needle)
-    ) {
-      continue;
-    }
-
-    allMatches.push(schedule);
-    if (isFinished) {
-      finished.push(schedule);
-    } else {
-      live.push(schedule);
-    }
-  }
-
-  return { allMatches, live, finished };
 }

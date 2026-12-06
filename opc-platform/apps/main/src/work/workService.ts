@@ -140,6 +140,9 @@ import type { BrowserBroker } from '../browser/broker';
 import { createBrowserToolExtension } from './browserTool';
 import type { DesktopBroker } from '../desktop/broker';
 import { createDesktopToolExtension, type DesktopApprovalMetadata } from './desktopTool';
+import type { DouyinApprovalMetadata } from '@opc/shared/domain';
+import type { DouyinBroker } from '../douyin/broker';
+import { createDouyinToolExtension } from './douyinTool';
 import {
   summarizeWorkerTools,
   type RouterMcpServerCapability,
@@ -248,6 +251,7 @@ export interface WorkServiceDeps {
       screenshotSelector?: string;
     };
     desktop?: DesktopApprovalMetadata;
+    douyin?: DouyinApprovalMetadata;
     shell?: { command: string; cwd?: string };
     mcp?: McpApprovalMetadata;
   }) => void;
@@ -292,6 +296,8 @@ export interface WorkServiceDeps {
   browser?: BrowserBroker;
   /** Optional native desktop computer-use capability. */
   desktop?: DesktopBroker;
+  /** Optional Buddy-managed Douyin Open CLI capability. */
+  douyin?: DouyinBroker;
   /** Shared time, weather, search, page-reading and calculation tools. */
   assistantTools?: AssistantToolsService;
   /** Shared external channel credentials store (used for built-in GitHub tools). */
@@ -414,6 +420,8 @@ export class WorkService {
     deps.browser?.setArtifactRegistrar((taskId, absolutePath) => registerTaskArtifact(taskId, absolutePath, '浏览器'));
     deps.desktop?.setTaskWorkspaceResolver(resolveTaskWorkspace);
     deps.desktop?.setArtifactRegistrar((taskId, absolutePath) => registerTaskArtifact(taskId, absolutePath, '桌面'));
+    deps.douyin?.setTaskWorkspaceResolver(resolveTaskWorkspace);
+    deps.douyin?.setArtifactRegistrar((taskId, absolutePath) => registerTaskArtifact(taskId, absolutePath, '抖音'));
     this.threads = deps.threads ?? new ThreadRepository(deps.db);
 
     // One environment for the whole company: every tool call and acceptance
@@ -1344,6 +1352,7 @@ export class WorkService {
       screenshotSelector?: string;
     };
     desktop?: DesktopApprovalMetadata;
+    douyin?: DouyinApprovalMetadata;
     shell?: { command: string; cwd?: string };
     mcp?: McpApprovalMetadata;
   }): void => {
@@ -1375,10 +1384,15 @@ export class WorkService {
               : []),
             `来自任务：${task.title}`,
           ]
-        : [
-            `请求执行「${displayTitle}」操作，确认后仅对当前任务生效。`,
-            `来自任务：${task.title}`,
-          ];
+        : input.douyin
+          ? [
+              input.douyin.dryRunOutput || `请求执行抖音操作「${displayTitle}」，确认后仅对本次生效。`,
+              `来自任务：${task.title}`,
+            ]
+          : [
+              `请求执行「${displayTitle}」操作，确认后仅对当前任务生效。`,
+              `来自任务：${task.title}`,
+            ];
 
     const report = this.threads.addReport({
       threadId: task.threadId,
@@ -1400,6 +1414,7 @@ export class WorkService {
         tool: input.tool,
         ...(input.browser ? { browser: input.browser } : {}),
         ...(input.desktop ? { desktop: input.desktop } : {}),
+        ...(input.douyin ? { douyin: input.douyin } : {}),
         ...(input.shell ? { shell: input.shell } : {}),
         ...(enrichedMcp ? { mcp: enrichedMcp } : {}),
       });
@@ -1436,9 +1451,11 @@ export class WorkService {
     tool: string;
     title: string;
     browser?: NonNullable<WorkServiceDeps['onApprovalCard']> extends (arg: infer T) => void ? T extends { browser?: infer B } ? B : never : never;
+    douyin?: DouyinApprovalMetadata;
+    alwaysAsk?: boolean;
     signal?: AbortSignal;
   }): Promise<boolean> => {
-    if (this.consumeToolPermit(input.taskId, input.tool)) return true;
+    if (!input.alwaysAsk && this.consumeToolPermit(input.taskId, input.tool)) return true;
     if (input.signal?.aborted) return false;
 
     const task = this.repository.getTask(input.taskId);
@@ -1449,6 +1466,7 @@ export class WorkService {
       tool: input.tool,
       title: input.title,
       ...(input.browser ? { browser: input.browser } : {}),
+      ...(input.douyin ? { douyin: input.douyin } : {}),
     });
 
     const report = this.threads.pendingApproval(task.id, input.tool);
@@ -1518,7 +1536,7 @@ export class WorkService {
    */
   private requestTakeoverApproval(input: {
     taskId: string;
-    subject: 'browser_takeover' | 'desktop_takeover';
+    subject: 'browser_takeover' | 'desktop_takeover' | 'douyin_takeover';
     tool: string;
     label: string;
     stepPrefix: string;
@@ -1528,7 +1546,9 @@ export class WorkService {
     timeoutNote: string;
     browser?: NonNullable<WorkServiceDeps['onApprovalCard']> extends (arg: infer T) => void ? T extends { browser?: infer B } ? B : never : never;
     desktop?: DesktopApprovalMetadata;
+    douyin?: DouyinApprovalMetadata;
     signal?: AbortSignal;
+    autoComplete?: (signal: AbortSignal) => Promise<{ completed: boolean; note?: string } | null>;
   }): Promise<{ completed: boolean; note?: string }> {
     const task = this.repository.getTask(input.taskId);
     if (!task?.threadId) {
@@ -1559,6 +1579,7 @@ export class WorkService {
         tool: input.tool,
         ...(input.browser ? { browser: input.browser } : {}),
         ...(input.desktop ? { desktop: input.desktop } : {}),
+        ...(input.douyin ? { douyin: input.douyin } : {}),
       });
     } catch (error) {
       console.warn(`${input.label} takeover card delivery failed`, error);
@@ -1566,6 +1587,7 @@ export class WorkService {
 
     return new Promise((resolve) => {
       let settled = false;
+      const watchAbort = input.autoComplete ? new AbortController() : undefined;
       const finish = (outcome: { completed: boolean; note?: string }) => {
         if (settled) return;
         settled = true;
@@ -1574,6 +1596,8 @@ export class WorkService {
           clearTimeout(entry.timer);
           entry.cleanupAbort?.();
           this.pendingTakeovers.delete(report.id);
+        } else {
+          watchAbort?.abort();
         }
         resolve(outcome);
       };
@@ -1596,17 +1620,39 @@ export class WorkService {
         input.signal.addEventListener('abort', onAbort, { once: true });
       }
 
+      const cleanupAbort = () => {
+        if (input.signal) input.signal.removeEventListener('abort', onAbort);
+        watchAbort?.abort();
+      };
+
       this.pendingTakeovers.set(report.id, {
         taskId: task.id,
         threadId: task.threadId!,
         resolve: finish,
         timer,
-        ...(input.signal
-          ? {
-              cleanupAbort: () => input.signal?.removeEventListener('abort', onAbort),
-            }
-          : {}),
+        cleanupAbort,
       });
+
+      if (input.autoComplete && watchAbort) {
+        void input
+          .autoComplete(watchAbort.signal)
+          .then((outcome) => {
+            if (!outcome || watchAbort.signal.aborted) return;
+            const entry = this.pendingTakeovers.get(report.id);
+            if (!entry) return;
+            this.threads.markReportRead(report.id);
+            this.deps.onApprovalResolved?.(report.id, outcome.completed ? 'allowed' : 'denied');
+            this.repository.addStep(
+              task.id,
+              outcome.completed ? `已完成${input.label}` : `已取消${input.label}`,
+            );
+            if (task.threadId) this.threads.setState(task.threadId, 'running');
+            const refreshed = this.repository.getTask(task.id);
+            if (refreshed) this.emit(refreshed);
+            finish(outcome);
+          })
+          .catch(() => undefined);
+      }
     });
   }
 
@@ -1673,6 +1719,40 @@ export class WorkService {
         instructions: input.instructions,
         ...(input.sessionId ? { sessionId: input.sessionId } : {}),
         ...(input.screenshot ? { screenshot: input.screenshot } : {}),
+      },
+    });
+
+  requestDouyinTakeover = (input: {
+    taskId: string;
+    title: string;
+    instructions: string;
+    qrImage?: { taskId: string; relPath: string };
+    verificationUrl?: string;
+    expiresAt?: string;
+    retryAfterSeconds?: number;
+    signal?: AbortSignal;
+    autoComplete?: (signal: AbortSignal) => Promise<{ completed: boolean; note?: string } | null>;
+  }): Promise<{ completed: boolean; note?: string }> =>
+    this.requestTakeoverApproval({
+      taskId: input.taskId,
+      subject: 'douyin_takeover',
+      tool: 'douyin_auth_login',
+      label: '抖音扫码登录',
+      stepPrefix: '等待你扫码登录抖音',
+      titlePrefix: '需要你扫码登录抖音',
+      title: input.title,
+      instructions: input.instructions,
+      timeoutNote: '等待用户在抖音 App 扫码授权超时（10 分钟）',
+      ...(input.signal ? { signal: input.signal } : {}),
+      ...(input.autoComplete ? { autoComplete: input.autoComplete } : {}),
+      douyin: {
+        action: 'takeover',
+        kind: 'login',
+        instructions: input.instructions,
+        ...(input.qrImage ? { qrImage: input.qrImage } : {}),
+        ...(input.verificationUrl ? { verificationUrl: input.verificationUrl } : {}),
+        ...(input.expiresAt ? { expiresAt: input.expiresAt } : {}),
+        ...(input.retryAfterSeconds ? { retryAfterSeconds: input.retryAfterSeconds } : {}),
       },
     });
 
@@ -1800,7 +1880,12 @@ export class WorkService {
       this.pendingTakeovers.delete(report.id);
       this.threads.markReportRead(report.id);
       this.deps.onApprovalResolved?.(report.id, allow ? 'allowed' : 'denied');
-      const takeoverLabel = report.subject === 'desktop_takeover' ? '桌面接管' : '浏览器接管';
+      const takeoverLabel =
+        report.subject === 'desktop_takeover'
+          ? '桌面接管'
+          : report.subject === 'douyin_takeover'
+            ? '抖音扫码登录'
+            : '浏览器接管';
       this.repository.addStep(task.id, allow ? `你完成了${takeoverLabel}` : `你取消了${takeoverLabel}`);
       if (task.threadId) this.threads.setState(task.threadId, 'running');
       const updated = this.repository.getTask(task.id);
@@ -1817,7 +1902,7 @@ export class WorkService {
       clearTimeout(pendingToolApproval.timer);
       pendingToolApproval.cleanupAbort?.();
       this.pendingToolApprovals.delete(report.id);
-      if (allow && scope !== 'once') {
+      if (allow && scope !== 'once' && tool !== 'douyin_write') {
         grantApprovalPermit(task.id);
       }
       this.threads.markReportRead(report.id);
@@ -2333,6 +2418,8 @@ export class WorkService {
       this.deps.modelConfig?.configVersion ?? 0,
       this.deps.browser?.settings().enabled ? 1 : 0,
       this.deps.desktop?.settings().enabled ? 1 : 0,
+      this.deps.douyin?.status().healthy ? 1 : 0,
+      this.deps.douyin?.settings().enabled ? 1 : 0,
       this.deps.skillPacks?.enabledSummaries().map((p) => p.id).join(',') ?? '',
       this.deps.piSkills?.enabled().map((s) => s.name).join(',') ?? '',
     ].join('|');
@@ -2354,7 +2441,12 @@ export class WorkService {
     const standaloneSkills =
       this.deps.piSkills
         ?.enabled()
-        .filter((skill) => skill.scope === 'bundled' || skill.scope === 'custom')
+        .filter(
+          (skill) =>
+            skill.scope === 'bundled' ||
+            skill.scope === 'custom' ||
+            (skill.scope === 'managed' && skill.name === 'douyin-open-cli'),
+        )
         .map((skill) => ({
           name: skill.name,
           summary: skill.description,
@@ -2587,9 +2679,11 @@ export class WorkService {
     );
 
     // Speech: each half is installed only when a model is enabled, so the model
-    // never sees a tool that can only fail.
+    // never sees a tool that can only fail. Workspace file transcription needs a
+    // batch HTTP ASR model; realtime-only WebSocket models still power live mic input.
     const speech = this.deps.speech;
-    const transcribe = speech?.isAsrAvailable() ? speech.transcribe : undefined;
+    const batchAsrReady = speech ? (speech.isBatchAsrAvailable?.() ?? speech.isAsrAvailable()) : false;
+    const transcribe = batchAsrReady ? speech?.transcribe : undefined;
     const synthesize = speech?.isTtsAvailable() ? speech.synthesize : undefined;
     if (transcribe || synthesize) {
       slots.push({
@@ -2895,6 +2989,46 @@ export class WorkService {
             }),
           }
         : { name: 'opc.desktop', essential: false, available: false, reason: 'desktop-not-installed-or-disabled' },
+    );
+
+    const douyin = this.deps.douyin;
+    const douyinAvailable = douyin?.status().healthy === true && douyin.settings().enabled === true;
+    slots.push(
+      douyinAvailable && douyin
+        ? {
+            name: 'opc.douyin',
+            essential: false,
+            available: true,
+            extension: createDouyinToolExtension({
+              broker: douyin,
+              taskId: currentTask,
+              threadId: () => {
+                const taskId = currentTask();
+                return taskId ? this.repository.getTaskSummary(taskId)?.threadId : undefined;
+              },
+              workerId: subject.id,
+              userId: personId,
+              workspace: () => {
+                const taskId = currentTask();
+                const task = taskId ? this.repository.getTaskSummary(taskId) : undefined;
+                return task ? path.resolve(this.deps.paths.workspaceDir, task.workspaceRelPath) : undefined;
+              },
+              requestTakeover: (req) => this.requestDouyinTakeover(req),
+              authorize: (tool, title, metadata, signal) => {
+                const taskId = currentTask();
+                if (!taskId) return false;
+                return this.requestToolApproval({
+                  taskId,
+                  tool,
+                  title,
+                  alwaysAsk: true,
+                  ...(metadata ? { douyin: metadata } : {}),
+                  ...(signal ? { signal } : {}),
+                });
+              },
+            }),
+          }
+        : { name: 'opc.douyin', essential: false, available: false, reason: 'douyin-not-installed-or-disabled' },
     );
 
     return { slots, mcpMount: mcp };

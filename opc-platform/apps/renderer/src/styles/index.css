@@ -2132,3 +2132,59 @@ dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
 }
+
+/* Schedules layout transitions & right-hand detail drawer */
+@keyframes sched-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@keyframes sched-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sched-rise {
+    animation: sched-rise 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+  dialog.sched-drawer-dialog[open] .sched-drawer-panel {
+    animation: sched-drawer-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+
+dialog.sched-drawer-dialog {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  max-width: none;
+  max-height: none;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+}
+
+dialog.sched-drawer-dialog::backdrop {
+  background: rgba(15, 16, 20, 0.42);
+  backdrop-filter: blur(2px);
+}
+
+[data-theme='dark'] dialog.sched-drawer-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.62);
+}
+
+.sched-calendar-well {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+[data-theme='dark'] .sched-calendar-well {
+  box-shadow: none;
+}

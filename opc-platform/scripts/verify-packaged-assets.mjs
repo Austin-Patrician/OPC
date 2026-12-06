@@ -138,7 +138,16 @@ function checkSkillsAndCaches(resources) {
       detail: `missing bundled skills (skill-packs=${skillPacks.length}, skills=${skills.length})`,
     };
   }
-  for (const bundledSkill of ['skill-creator', 'skill-installer']) {
+  for (const bundledSkill of [
+    'skill-creator',
+    'skill-installer',
+    'storage-analyzer',
+    'file-organizer',
+    'humanizer-zh',
+    'contract-reader',
+    'travel-planner',
+    'photo-privacy-helper',
+  ]) {
     for (const file of ['SKILL.md', 'LICENSE.txt']) {
       if (!existsSync(join(resources, 'skills', bundledSkill, file))) {
         return { ok: false, detail: `missing bundled ${bundledSkill}/${file}` };

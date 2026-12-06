@@ -14,6 +14,9 @@
           var raw = localStorage.getItem('buddy.mobile.prefs.v1');
           var prefs = raw ? JSON.parse(raw) : {};
           var root = document.documentElement;
+          var langPref = prefs.language;
+          var navLang = (navigator.language || '').toLowerCase();
+          root.lang = langPref === 'en-US' ? 'en-US' : langPref === 'zh-CN' ? 'zh-CN' : (navLang.indexOf('en') === 0 ? 'en-US' : 'zh-CN');
           var theme = prefs.theme === 'light' || prefs.theme === 'dark' ? prefs.theme : 'system';
           var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
           var resolved = theme === 'system' ? (prefersDark ? 'dark' : 'light') : theme;
@@ -25,17 +28,29 @@
           } else {
             root.dataset.palette = 'buddy';
           }
-          if (typeof prefs.fontFamily === 'string') root.dataset.font = prefs.fontFamily;
-          if (prefs.chatStyle === 'bubble' || prefs.chatStyle === 'buddy') {
-            root.dataset.chatStyle = prefs.chatStyle;
+          var validChatThemes = { sky: 1, glacier: 1, obsidian: 1, sand: 1, emerald: 1, lavender: 1, rose: 1 };
+          if (typeof prefs.chatTheme === 'string' && validChatThemes[prefs.chatTheme]) {
+            root.dataset.chatTheme = prefs.chatTheme;
           } else {
-            root.dataset.chatStyle = 'buddy';
+            root.dataset.chatTheme =
+              root.dataset.palette === 'mist'
+                ? 'glacier'
+                : root.dataset.palette === 'obsidian'
+                  ? 'obsidian'
+                  : 'sky';
           }
+          if (typeof prefs.fontFamily === 'string') root.dataset.font = prefs.fontFamily;
+          var explicitBuddy = localStorage.getItem('buddy.mobile.chat_style_explicit.v2') === '1';
+          root.dataset.chatStyle = explicitBuddy && prefs.chatStyle === 'buddy' ? 'buddy' : 'bubble';
+          var validSizes = { sm: 1, md: 1, lg: 1, xl: 1 };
+          root.dataset.avatarSize = validSizes[prefs.avatarSize] ? prefs.avatarSize : 'lg';
+          var validBackdrops = { system: 1, warm: 1, tinted: 1, clear: 1 };
+          root.dataset.avatarBackdrop = validBackdrops[prefs.avatarBackdrop] ? prefs.avatarBackdrop : 'system';
           var scaleMap = { sm: 90, md: 100, lg: 108, xl: 116 };
           var pct = Object.prototype.hasOwnProperty.call(scaleMap, prefs.fontScale) ? scaleMap[prefs.fontScale] : scaleMap.sm;
           root.style.fontSize = pct + '%';
           var colors = {
-            buddy: { light: '#ffffff', dark: '#141518' },
+            buddy: { light: '#ffffff', dark: '#111215' },
             mist: { light: '#f7f9fc', dark: '#10151f' },
             obsidian: { light: '#fafafa', dark: '#09090b' },
           };
