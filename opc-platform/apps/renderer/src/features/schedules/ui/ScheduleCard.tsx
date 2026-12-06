@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import { CheckCircle2, ChevronRight } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { RouterSchedule, RouterScheduleOccurrence } from '@opc/shared/domain';
 import { cn } from '@/shared/lib/cn';
@@ -12,9 +12,7 @@ import {
 import { isFinishedSchedule } from '../lib/scheduleList';
 import {
   DesktopRuleIcon,
-  DesktopScheduleRunStrip,
   DesktopScheduleSwitch,
-  DesktopStatusBadge,
   formatDesktopRuleLabel,
 } from './DesktopScheduleAtoms';
 
@@ -28,7 +26,7 @@ interface ScheduleCardProps {
   style?: CSSProperties;
 }
 
-/** Native Desktop schedule card: crisp border, direct Switch toggle, compact RunStrip, opens detail drawer. */
+/** Airy frosted desktop journal schedule card: quiet hierarchy, direct Switch toggle, opens detail drawer. */
 export function ScheduleCard({
   schedule,
   occurrences,
@@ -62,14 +60,21 @@ export function ScheduleCard({
       : '';
     hintCls = 'text-accent-ink';
   } else if (schedule.status === 'paused') {
-    timingLabel = isZh ? '已暂停 · 恢复后生效' : 'Paused';
+    timingLabel = isZh ? '已暂停' : 'Paused';
     timingValue = schedule.lastRunAt
       ? t('schedules.lastRunAt', {
           time: formatScheduleDateTime(schedule.lastRunAt, schedule.timezone, locale, nowMs),
         })
       : schedule.timezone;
   } else {
-    timingLabel = schedule.status === 'completed' ? (isZh ? '完成于' : 'Completed') : isZh ? '取消于' : 'Cancelled';
+    timingLabel =
+      schedule.status === 'completed'
+        ? isZh
+          ? '完成于'
+          : 'Completed'
+        : isZh
+          ? '取消于'
+          : 'Cancelled';
     const endedAt = schedule.lastRunAt ?? schedule.updatedAt;
     timingValue = formatZoneMonthDay(endedAt, schedule.timezone, locale);
     timingHint =
@@ -81,6 +86,24 @@ export function ScheduleCard({
           ? '已归档'
           : 'Archived';
   }
+
+  const statusDotCls =
+    schedule.status === 'active'
+      ? 'bg-success'
+      : schedule.status === 'paused'
+        ? 'bg-warning'
+        : 'bg-ink-quaternary';
+
+  const runSummaryText =
+    occurrences.length === 0
+      ? isZh
+        ? '暂无执行记录'
+        : 'No runs yet'
+      : schedule.rule.kind === 'once'
+        ? t('schedules.status.completed')
+        : isZh
+          ? `近 ${recent.length} 次 · ${okCount}/${recent.length}`
+          : `${recent.length} runs · ${okCount}/${recent.length}`;
 
   return (
     <article
@@ -96,106 +119,86 @@ export function ScheduleCard({
       }}
       style={style}
       className={cn(
-        'sched-rise group flex cursor-pointer flex-col justify-between rounded-xl border p-4 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent',
+        'sched-rise group flex cursor-pointer flex-col rounded-[20px] border px-5 py-4 backdrop-blur-sm transition outline-none focus-visible:ring-2 focus-visible:ring-accent',
         schedule.status === 'active'
-          ? 'border-line bg-surface shadow-card hover:border-accent/35'
+          ? 'border-line/75 bg-surface/85 shadow-[0_2px_12px_-6px_rgba(15,23,42,0.06)] hover:border-line-strong hover:bg-surface'
           : schedule.status === 'paused'
-            ? 'border-warning/30 bg-surface/90 shadow-card hover:border-warning/50'
-            : 'border-line/70 bg-surface/45 hover:border-line-strong hover:bg-surface/75',
+            ? 'border-warning/30 bg-surface/85 shadow-[0_2px_12px_-6px_rgba(15,23,42,0.05)] hover:border-warning/50 hover:bg-surface'
+            : 'border-line/60 bg-surface/55 hover:border-line hover:bg-surface/80',
       )}
     >
-      <div>
-        {/* Header Row: Status + Rule Pill + Toggle Switch / Chevron */}
-        <div className="flex items-center justify-between gap-2.5">
-          <div className="flex min-w-0 items-center gap-2">
-            <DesktopStatusBadge status={schedule.status} />
-            <span className="inline-flex min-w-0 items-center gap-1 rounded-md border border-line bg-surface-muted/60 px-1.5 py-0.5 text-3xs text-ink-secondary">
-              <DesktopRuleIcon kind={schedule.rule.kind} size={11} />
-              <span className="truncate tabular-nums">{ruleText}</span>
-            </span>
-          </div>
-
-          {finished ? (
-            <ChevronRight
-              size={15}
-              className="shrink-0 text-ink-quaternary transition-transform group-hover:translate-x-0.5 group-hover:text-ink-secondary"
-              aria-hidden="true"
-            />
-          ) : (
-            <DesktopScheduleSwitch
-              checked={schedule.status === 'active'}
-              onChange={onToggle}
-              label={
-                schedule.status === 'active'
-                  ? `${t('schedules.actions.pause')} ${schedule.title}`
-                  : `${t('schedules.actions.resume')} ${schedule.title}`
-              }
-            />
-          )}
+      {/* Top Row: Subtle Status Dot + Title + Quiet Recurrence Pill + Direct Switch / Chevron */}
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <span
+            aria-label={t(`schedules.status.${schedule.status}`)}
+            className={cn('size-2 shrink-0 rounded-full', statusDotCls)}
+          />
+          <h3
+            className={cn(
+              'min-w-0 truncate text-[15.5px] font-semibold tracking-[-0.01em] transition-colors group-hover:text-accent-ink',
+              finished ? 'text-ink-secondary' : 'text-ink',
+            )}
+          >
+            {schedule.title}
+          </h3>
+          <span className="hidden shrink-0 items-center gap-1 rounded-full border border-line/80 bg-surface-muted/55 px-2.5 py-0.5 text-3xs text-ink-secondary sm:inline-flex">
+            <DesktopRuleIcon kind={schedule.rule.kind} size={11} />
+            <span className="tabular-nums">{ruleText}</span>
+          </span>
         </div>
 
-        {/* Title & Instruction Summary */}
-        <h3
-          className={cn(
-            'mt-2.5 truncate text-base font-semibold transition-colors group-hover:text-accent-ink',
-            finished ? 'text-ink-secondary' : 'text-ink',
-          )}
-        >
-          {schedule.title}
-        </h3>
-        <p
-          className={cn(
-            'mt-1 text-xs-plus leading-relaxed text-ink-secondary',
-            finished ? 'line-clamp-1 opacity-80' : 'line-clamp-2',
-          )}
-        >
-          {schedule.instruction}
-        </p>
+        {finished ? (
+          <ChevronRight
+            size={16}
+            className="shrink-0 text-ink-quaternary transition-transform group-hover:translate-x-0.5 group-hover:text-ink-secondary"
+            aria-hidden="true"
+          />
+        ) : (
+          <DesktopScheduleSwitch
+            checked={schedule.status === 'active'}
+            onChange={onToggle}
+            label={
+              schedule.status === 'active'
+                ? `${t('schedules.actions.pause')} ${schedule.title}`
+                : `${t('schedules.actions.resume')} ${schedule.title}`
+            }
+          />
+        )}
       </div>
 
-      {/* Footer: Timing & Compact Run Strip */}
-      <div className="mt-3.5 flex items-end justify-between gap-3 border-t border-line/70 pt-2.5">
-        <div className="min-w-0">
-          <div className="text-3xs text-ink-quaternary">{timingLabel}</div>
-          <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2 tabular-nums">
-            <span
-              className={cn(
-                'text-xs font-medium',
-                finished ? 'text-ink-tertiary' : 'text-ink',
-              )}
-            >
-              {timingValue}
-            </span>
-            {timingHint ? <span className={cn('text-2xs font-medium', hintCls)}>{timingHint}</span> : null}
-          </div>
+      {/* Recurrence pill fallback on narrow widths */}
+      <div className="mt-1.5 flex items-center gap-1 text-3xs text-ink-tertiary sm:hidden">
+        <DesktopRuleIcon kind={schedule.rule.kind} size={11} />
+        <span className="tabular-nums">{ruleText}</span>
+      </div>
+
+      {/* Instruction Preview */}
+      <p
+        className={cn(
+          'mt-2 text-xs-plus leading-relaxed text-ink-secondary',
+          finished ? 'line-clamp-1 opacity-75' : 'line-clamp-2',
+        )}
+      >
+        {schedule.instruction}
+      </p>
+
+      {/* Quiet Inline Bottom Metadata */}
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-2xs tabular-nums">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
+          <span className="text-ink-quaternary">{timingLabel}</span>
+          <span aria-hidden="true" className="text-ink-quaternary">
+            ·
+          </span>
+          <span className={finished ? 'font-medium text-ink-tertiary' : 'font-medium text-ink'}>
+            {timingValue}
+          </span>
+          {timingHint ? (
+            <span className={cn('font-medium', hintCls)}>· {timingHint}</span>
+          ) : null}
         </div>
 
-        {occurrences.length === 0 ? (
-          <span className="shrink-0 text-3xs text-ink-quaternary">
-            {isZh ? '暂无执行记录' : 'No runs'}
-          </span>
-        ) : schedule.rule.kind === 'once' ? (
-          <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-ink-tertiary">
-            <CheckCircle2 size={13} className="text-success" aria-hidden="true" />
-            {t('schedules.status.completed')}
-          </span>
-        ) : (
-          <div className="flex shrink-0 flex-col items-end gap-1">
-            <span className="text-3xs tabular-nums text-ink-quaternary">
-              {isZh ? `近 ${recent.length} 次 · ` : `${recent.length} runs · `}
-              <span className={finished ? '' : 'text-ink-secondary'}>
-                {okCount}/{recent.length}
-              </span>
-            </span>
-            <DesktopScheduleRunStrip
-              occurrences={occurrences}
-              timezone={schedule.timezone}
-              locale={locale}
-              nowMs={nowMs}
-              muted={finished}
-            />
-          </div>
-        )}
+        <span className="shrink-0 text-3xs text-ink-quaternary">{runSummaryText}</span>
       </div>
     </article>
   );

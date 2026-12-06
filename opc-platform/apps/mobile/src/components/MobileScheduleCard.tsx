@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import { CheckCircle2, ChevronRight } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import type { RouterSchedule, RouterScheduleOccurrence } from '@opc/shared/domain';
 import {
   describeScheduleRule,
@@ -11,12 +11,7 @@ import {
 } from '@opc/shared/schedules';
 import { hapticTap } from '../native/androidBridge';
 import { useMobileI18n } from '../shared/mobileI18n';
-import {
-  ScheduleRuleIcon,
-  ScheduleRunStrip,
-  ScheduleStatusBadge,
-  ScheduleSwitch,
-} from './MobileScheduleControls';
+import { ScheduleRuleIcon, ScheduleSwitch } from './MobileScheduleControls';
 
 interface MobileScheduleCardProps {
   schedule: RouterSchedule;
@@ -27,7 +22,7 @@ interface MobileScheduleCardProps {
   style?: CSSProperties;
 }
 
-/** Editorial schedule card inspired by Figma TaskCard: switch toggle, next trigger, and compact RunStrip. */
+/** Airy frosted Meta Muse journal schedule card: quiet status indicator, clean copy, and direct toggle. */
 export function MobileScheduleCard({
   schedule,
   occurrences,
@@ -45,7 +40,7 @@ export function MobileScheduleCard({
   let timingLabel: string;
   let timingValue: string;
   let timingHint = '';
-  let hintCls = 'text-[var(--m-sched-ink-3)]';
+  let hintCls = 'text-[var(--m-ink-tertiary)]';
 
   if (schedule.status === 'active') {
     timingLabel = t('下次运行', 'Next run');
@@ -55,9 +50,9 @@ export function MobileScheduleCard({
     timingHint = schedule.nextRunAt
       ? formatRelativeCountdown(schedule.nextRunAt, nowMs, lang)
       : '';
-    hintCls = 'text-[var(--m-sched-evergreen)]';
+    hintCls = 'text-[var(--m-action-link)]';
   } else if (schedule.status === 'paused') {
-    timingLabel = t('已暂停 · 恢复后生效', 'Paused · resumes when enabled');
+    timingLabel = t('已暂停', 'Paused');
     timingValue = schedule.lastRunAt
       ? t(
           `上次 ${formatScheduleDateTime(schedule.lastRunAt, schedule.timezone, lang, nowMs)}`,
@@ -71,9 +66,23 @@ export function MobileScheduleCard({
     timingValue = formatZoneMonthDay(endedAt, schedule.timezone, lang);
     timingHint =
       occurrences.length > 0
-        ? t(`近期 ${occurrences.length} 次记录`, `${occurrences.length} recent runs`)
+        ? t(`近期 ${occurrences.length} 次`, `${occurrences.length} runs`)
         : t('已归档', 'Archived');
   }
+
+  const statusDotCls =
+    schedule.status === 'active'
+      ? 'bg-[var(--m-success)]'
+      : schedule.status === 'paused'
+        ? 'bg-[var(--m-warning)]'
+        : 'bg-[var(--m-ink-quaternary)]';
+
+  const runSummaryText =
+    occurrences.length === 0
+      ? t('暂无执行记录', 'No runs yet')
+      : schedule.rule.kind === 'once'
+        ? t('已完成', 'Completed')
+        : `${t(`近 ${recent.length} 次`, `Last ${recent.length}`)} · ${okCount}/${recent.length}`;
 
   return (
     <article
@@ -91,28 +100,35 @@ export function MobileScheduleCard({
         }
       }}
       style={style}
-      className={`m-sched-rise cursor-pointer rounded-[22px] p-[18px] ring-1 ring-[var(--m-sched-line)] transition-transform duration-200 outline-none focus-visible:ring-2 focus-visible:ring-[var(--m-sched-ink)]/30 active:scale-[0.985] ${
+      className={`m-sched-rise cursor-pointer rounded-[22px] border p-4 backdrop-blur-sm transition-transform duration-200 outline-none focus-visible:ring-2 focus-visible:ring-[var(--m-ink)]/30 active:scale-[0.985] ${
         finished
-          ? 'bg-[var(--m-sched-card)]/60'
-          : 'bg-[var(--m-sched-card)] shadow-[var(--m-sched-card-shadow)]'
+          ? 'border-[var(--m-border)] bg-[var(--m-surface)]/55'
+          : schedule.status === 'paused'
+            ? 'border-[var(--m-warning)]/35 bg-[var(--m-surface)]/88 shadow-[var(--m-shadow-card)]'
+            : 'border-[var(--m-border)] bg-[var(--m-surface)]/88 shadow-[var(--m-shadow-card)]'
       }`}
     >
-      {/* Top Row: Status badge + rule + Toggle Switch / Chevron */}
+      {/* Top Row: Subtle Status Dot + Title + Toggle Switch / Chevron */}
       <div className="flex items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <ScheduleStatusBadge status={schedule.status} />
-          <span className="h-3 w-px shrink-0 bg-[var(--m-sched-ink)]/10" aria-hidden="true" />
-          <span className="inline-flex min-w-0 items-center gap-1 text-[12px] text-[var(--m-sched-ink-2)]">
-            <ScheduleRuleIcon kind={schedule.rule.kind} />
-            <span className="truncate tabular-nums">{ruleText}</span>
-          </span>
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <span
+            aria-hidden="true"
+            className={`size-2 shrink-0 rounded-full ${statusDotCls}`}
+          />
+          <h3
+            className={`min-w-0 truncate text-[16px] leading-snug font-semibold tracking-[-0.015em] ${
+              finished ? 'text-[var(--m-ink-secondary)]' : 'text-[var(--m-ink)]'
+            }`}
+          >
+            {schedule.title}
+          </h3>
         </div>
 
         {finished ? (
           <ChevronRight
             size={18}
             strokeWidth={1.75}
-            className="shrink-0 text-[var(--m-sched-ink-3)]"
+            className="shrink-0 text-[var(--m-ink-tertiary)]"
             aria-hidden="true"
           />
         ) : (
@@ -131,68 +147,43 @@ export function MobileScheduleCard({
         )}
       </div>
 
-      {/* Title & Instruction Summary */}
-      <h3
-        className={`mt-3 text-[17px] leading-snug font-semibold tracking-[-0.015em] ${
-          finished ? 'text-[var(--m-sched-ink-2)]' : 'text-[var(--m-sched-ink)]'
-        }`}
-      >
-        {schedule.title}
-      </h3>
+      {/* Quiet Recurrence Chip */}
+      <div className="mt-1.5 flex items-center">
+        <span className="inline-flex max-w-full items-center gap-1 rounded-full bg-[var(--m-surface-muted)]/80 px-2.5 py-0.5 text-[11.5px] text-[var(--m-ink-secondary)]">
+          <ScheduleRuleIcon kind={schedule.rule.kind} />
+          <span className="truncate tabular-nums">{ruleText}</span>
+        </span>
+      </div>
+
+      {/* Instruction Summary */}
       <p
-        className={`mt-1.5 text-[13px] leading-[1.65] text-[var(--m-sched-ink-3)] ${
-          finished ? 'line-clamp-1' : 'line-clamp-2'
+        className={`mt-2 text-[13px] leading-[1.6] text-[var(--m-ink-tertiary)] ${
+          finished ? 'line-clamp-1 opacity-80' : 'line-clamp-2'
         }`}
       >
         {schedule.instruction}
       </p>
 
-      {/* Footer Metadata + Compact Run Strip */}
-      <div className="mt-4 flex items-end justify-between gap-4 border-t border-[var(--m-sched-line)] pt-3.5">
-        <div className="min-w-0">
-          <div className="text-[11px] text-[var(--m-sched-ink-3)]">{timingLabel}</div>
-          <div className="mt-1 flex flex-wrap items-baseline gap-x-2 tabular-nums">
-            <span
-              className={`text-[14px] font-medium ${
-                finished ? 'text-[var(--m-sched-ink-2)]' : 'text-[var(--m-sched-ink)]'
-              }`}
-            >
-              {timingValue}
-            </span>
-            {timingHint ? <span className={`text-[12px] ${hintCls}`}>{timingHint}</span> : null}
-          </div>
+      {/* Quiet Single-Line Bottom Metadata */}
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[12px] tabular-nums">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
+          <span className="text-[var(--m-ink-tertiary)]">{timingLabel}</span>
+          <span aria-hidden="true" className="text-[var(--m-ink-quaternary)]">
+            ·
+          </span>
+          <span
+            className={`font-medium ${
+              finished ? 'text-[var(--m-ink-secondary)]' : 'text-[var(--m-ink)]'
+            }`}
+          >
+            {timingValue}
+          </span>
+          {timingHint ? <span className={`font-medium ${hintCls}`}>· {timingHint}</span> : null}
         </div>
 
-        {occurrences.length === 0 ? (
-          <span className="shrink-0 text-[12px] text-[var(--m-sched-ink-3)]">
-            {t('暂无执行记录', 'No runs yet')}
-          </span>
-        ) : schedule.rule.kind === 'once' ? (
-          <span className="inline-flex shrink-0 items-center gap-1 text-[12px] text-[var(--m-sched-ink-2)]">
-            <CheckCircle2
-              size={14}
-              strokeWidth={1.75}
-              className="text-[var(--m-sched-evergreen)]/80"
-              aria-hidden="true"
-            />
-            {t('已完成', 'Completed')}
-          </span>
-        ) : (
-          <div className="flex shrink-0 flex-col items-end gap-1.5">
-            <span className="text-[11px] tabular-nums text-[var(--m-sched-ink-3)]">
-              {t(`近 ${recent.length} 次`, `Last ${recent.length}`)} ·{' '}
-              <span className={finished ? '' : 'text-[var(--m-sched-ink-2)]'}>
-                {okCount}/{recent.length}
-              </span>
-            </span>
-            <ScheduleRunStrip
-              occurrences={occurrences}
-              timezone={schedule.timezone}
-              nowMs={nowMs}
-              muted={finished}
-            />
-          </div>
-        )}
+        <span className="shrink-0 text-[11.5px] text-[var(--m-ink-tertiary)]">
+          {runSummaryText}
+        </span>
       </div>
     </article>
   );

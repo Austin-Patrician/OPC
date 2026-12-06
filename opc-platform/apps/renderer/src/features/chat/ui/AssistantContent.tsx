@@ -159,6 +159,32 @@ function useRegisteredMediaUrl(input: {
   return { src, error, handleMediaError };
 }
 
+type GroupedContentItem =
+  | {
+      kind: 'files';
+      items: Array<{ block: Extract<ChatContentBlock, { type: 'file' }>; index: number }>;
+      startIndex: number;
+    }
+  | { kind: 'single'; block: ChatContentBlock; index: number };
+
+function groupChatContentBlocks(blocks: readonly ChatContentBlock[]): GroupedContentItem[] {
+  const groups: GroupedContentItem[] = [];
+  for (let index = 0; index < blocks.length; index += 1) {
+    const block = blocks[index]!;
+    if (block.type === 'file') {
+      const last = groups[groups.length - 1];
+      if (last && last.kind === 'files') {
+        last.items.push({ block, index });
+      } else {
+        groups.push({ kind: 'files', items: [{ block, index }], startIndex: index });
+      }
+    } else {
+      groups.push({ kind: 'single', block, index });
+    }
+  }
+  return groups;
+}
+
 export const AssistantContent = memo(function AssistantContent({
   blocks,
   streaming = false,
@@ -168,9 +194,27 @@ export const AssistantContent = memo(function AssistantContent({
   streaming?: boolean;
   onActionCardResolved?: (reportId: string) => void;
 }) {
+  const groupedBlocks = groupChatContentBlocks(blocks);
   return (
     <div className="opc-assistant-content min-w-0 max-w-full overflow-hidden break-words space-y-3">
-      {blocks.map((block, index) => {
+      {groupedBlocks.map((group) => {
+        if (group.kind === 'files') {
+          if (group.items.length === 1) {
+            const single = group.items[0]!;
+            return <FileBlock key={`file:${single.index}`} block={single.block} />;
+          }
+          return (
+            <div
+              key={`files:${group.startIndex}`}
+              className="grid w-full max-w-[42rem] grid-cols-1 gap-2 sm:grid-cols-2"
+            >
+              {group.items.map(({ block, index }) => (
+                <FileBlock key={`file:${index}`} block={block} fillWidth />
+              ))}
+            </div>
+          );
+        }
+        const { block, index } = group;
         // Action cards have local submitting/resolved state. A positional key
         // lets React reuse that state for a different card after one is removed,
         // which can make a newly restored approval look unclickable.
@@ -819,7 +863,13 @@ const TakeoverCard = memo(function TakeoverCard({
   );
 });
 
-const FileBlock = memo(function FileBlock({ block }: { block: Extract<ChatContentBlock, { type: 'file' }> }) {
+const FileBlock = memo(function FileBlock({
+  block,
+  fillWidth = false,
+}: {
+  block: Extract<ChatContentBlock, { type: 'file' }>;
+  fillWidth?: boolean;
+}) {
   const { t } = useTranslation();
   const [message, setMessage] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -858,7 +908,9 @@ const FileBlock = memo(function FileBlock({ block }: { block: Extract<ChatConten
   };
 
   return (
-    <div className="flex w-full max-w-[20rem] items-center gap-2 rounded-xl border border-line bg-surface px-2.5 py-2 shadow-card transition-colors hover:border-line-strong">
+    <div
+      className={`flex w-full ${fillWidth ? 'min-w-0' : 'max-w-[20rem]'} items-center gap-2 rounded-xl border border-line bg-surface px-2.5 py-2 shadow-card transition-colors hover:border-line-strong`}
+    >
       <button
         type="button"
         onClick={preview}

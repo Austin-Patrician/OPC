@@ -24,13 +24,14 @@ vi.mock('../app/RemoteContext', () => ({
   }),
 }));
 
-describe('MobileSchedules editorial UI & parity components', () => {
-  it('renders Figma-inspired hero spotlight, overview metrics, filter bar, and quick templates in empty state', () => {
+describe('MobileSchedules serene journal UI & parity components', () => {
+  it('renders soft ambient backdrop, minimal header, filter bar, and quick templates without Hero or KPI metrics', () => {
     const html = renderToStaticMarkup(<MobileSchedulesPage />);
-    expect(html).toContain('m-sched-hero');
-    expect(html).toContain('未来 7 天');
-    expect(html).toContain('近 7 天触发');
-    expect(html).toContain('送达率');
+    expect(html).toContain('m-sched-ambient-layer');
+    expect(html).not.toContain('m-sched-hero');
+    expect(html).not.toContain('未来 7 天');
+    expect(html).not.toContain('近 7 天触发');
+    expect(html).not.toContain('送达率');
     expect(html).toContain('我的计划');
     expect(html).toContain('新建计划');
     expect(html).toContain('常用模板快速开始');
@@ -243,8 +244,9 @@ describe('MobileSchedules editorial UI & parity components', () => {
     remoteScheduleState.language = 'en-US';
     try {
       const pageHtml = renderToStaticMarkup(<MobileSchedulesPage />);
-      expect(pageHtml).toContain('NEXT 7 DAYS');
-      expect(pageHtml).toContain('7-Day Runs');
+      expect(pageHtml).toContain('m-sched-ambient-layer');
+      expect(pageHtml).not.toContain('NEXT 7 DAYS');
+      expect(pageHtml).not.toContain('7-Day Runs');
       expect(pageHtml).toContain('My Schedules');
       expect(pageHtml).toContain('New Schedule');
       expect(pageHtml).toContain('Quick-start templates');

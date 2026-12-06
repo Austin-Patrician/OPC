@@ -40,4 +40,64 @@ describe('AssistantContent image preview triggers', () => {
     expect(html).not.toContain('aria-label="放大查看图片：锚点徽章"');
     expect(html).not.toMatch(/chat\.imagePreview\.[a-z]/i);
   });
+
+  it('renders single file artifacts compactly and pairs consecutive file artifacts 2-up per row', () => {
+    const singleHtml = renderToStaticMarkup(
+      <I18nextProvider i18n={i18n.cloneInstance({ lng: 'zh-CN' })}>
+        <AssistantContent
+          blocks={[
+            {
+              type: 'file',
+              name: 'summary.md',
+              title: '工作总结',
+              source: { type: 'artifact', taskId: 'task-1', relPath: 'output/summary.md' },
+            },
+          ]}
+        />
+      </I18nextProvider>,
+    );
+    expect(singleHtml).toContain('summary.md');
+    expect(singleHtml).toContain('max-w-[20rem]');
+    expect(singleHtml).not.toContain('sm:grid-cols-2');
+
+    const groupedHtml = renderToStaticMarkup(
+      <I18nextProvider i18n={i18n.cloneInstance({ lng: 'zh-CN' })}>
+        <AssistantContent
+          blocks={[
+            {
+              type: 'file',
+              name: 'report.pdf',
+              title: '季度报告',
+              source: { type: 'artifact', taskId: 'task-1', relPath: 'output/report.pdf' },
+            },
+            {
+              type: 'file',
+              name: 'metrics.xlsx',
+              title: '数据明细',
+              source: { type: 'artifact', taskId: 'task-1', relPath: 'output/metrics.xlsx' },
+            },
+            {
+              type: 'markdown',
+              text: '中间一段说明文字',
+            },
+            {
+              type: 'file',
+              name: 'appendix.txt',
+              title: '补充说明',
+              source: { type: 'artifact', taskId: 'task-1', relPath: 'output/appendix.txt' },
+            },
+          ]}
+        />
+      </I18nextProvider>,
+    );
+
+    expect(groupedHtml).toContain('grid w-full max-w-[42rem] grid-cols-1 gap-2 sm:grid-cols-2');
+    expect(groupedHtml).toContain('report.pdf');
+    expect(groupedHtml).toContain('metrics.xlsx');
+    expect(groupedHtml).toContain('中间一段说明文字');
+    expect(groupedHtml).toContain('appendix.txt');
+    // The standalone third file stays compact after the markdown separator while the paired grid appears once.
+    expect(groupedHtml.match(/sm:grid-cols-2/g)).toHaveLength(1);
+    expect(groupedHtml.match(/max-w-\[20rem\]/g)).toHaveLength(1);
+  });
 });

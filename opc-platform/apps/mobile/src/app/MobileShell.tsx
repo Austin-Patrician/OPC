@@ -135,11 +135,9 @@ export function MobileShell() {
 
   const orderedTabs = getOrderedTabs(prefs.tabOrder);
 
-  const dockBackdropClass = isSchedulesRoute
-    ? 'bg-[var(--m-sched-paper)]'
-    : isSettingsOrHostRoute
-      ? 'bg-[var(--m-settings-bg)]'
-      : 'bg-[var(--m-bg)]';
+  const dockBackdropClass = isSettingsOrHostRoute
+    ? 'bg-[var(--m-settings-bg)]'
+    : 'bg-[var(--m-bg)]';
 
   return (
     <DockVisibleContext.Provider value={showDock}>
@@ -164,10 +162,10 @@ export function MobileShell() {
               ref={stageContentRef}
               className="flex min-h-0 flex-1 flex-col overflow-hidden"
             >
-              {!isSettingsOrHostRoute && !isLibraryRoute && !isIdeasRoute ? (
+              {!isSettingsOrHostRoute && !isLibraryRoute && !isIdeasRoute && !isSchedulesRoute ? (
                 <BuddyHeaderStage
                   floating={isChatRoute}
-                  surface={isSchedulesRoute ? 'schedules' : 'default'}
+                  surface="default"
                   drawerOpen={drawerOpen}
                   onOpenDrawer={openDrawer}
                   onRequestNewChat={requestNewChat}

@@ -10,6 +10,7 @@ import {
   ApprovalBlockCard,
   ArtifactFileButton,
   AssistantMessageFooter,
+  groupChatContentBlocks,
   MarkdownProse,
   QuestionBlockCard,
   RemoteAttachmentMedia,
@@ -498,6 +499,11 @@ const MobileMessageList = memo(function MobileMessageList({
         }
 
         const plainText = messagePlainText(msg);
+        const groupedBlocks =
+          msg.content && msg.content.length > 0 ? groupChatContentBlocks(msg.content) : null;
+        const hasMultiFileGroup = Boolean(
+          groupedBlocks?.some((group) => group.kind === 'files' && group.items.length >= 2),
+        );
         const showIdentityHeader =
           !useBubbleAgent ||
           (Boolean(msg.senderName) &&
@@ -514,7 +520,7 @@ const MobileMessageList = memo(function MobileMessageList({
             <article
               className={
                 useBubbleAgent
-                  ? `m-assistant-bubble max-w-[90%] ${compactDensity ? 'px-3.5 py-2.5' : 'px-4 py-3.5'}`
+                  ? `m-assistant-bubble ${hasMultiFileGroup ? 'w-[90%] ' : ''}max-w-[90%] ${compactDensity ? 'px-3.5 py-2.5' : 'px-4 py-3.5'}`
                   : 'min-w-0 max-w-full'
               }
             >
@@ -535,12 +541,37 @@ const MobileMessageList = memo(function MobileMessageList({
               ) : null}
 
               <div className="min-w-0 space-y-2.5">
-                {msg.content && msg.content.length > 0 ? (
-                  msg.content.map((block, idx) => {
+                {groupedBlocks ? (
+                  groupedBlocks.map((group) => {
+                    if (group.kind === 'files') {
+                      if (group.items.length === 1) {
+                        const single = group.items[0]!;
+                        return (
+                          <ArtifactFileButton
+                            key={`file-${single.index}`}
+                            block={single.block}
+                            onOpenPreview={onPreviewDoc}
+                          />
+                        );
+                      }
+                      return (
+                        <div key={`files-${group.startIndex}`} className="grid w-full grid-cols-2 gap-2">
+                          {group.items.map(({ block, index }) => (
+                            <ArtifactFileButton
+                              key={`file-${index}`}
+                              block={block}
+                              compact
+                              onOpenPreview={onPreviewDoc}
+                            />
+                          ))}
+                        </div>
+                      );
+                    }
+                    const { block, index } = group;
                     if (block.type === 'markdown') {
                       return (
                         <MarkdownProse
-                          key={idx}
+                          key={index}
                           content={block.text}
                           onPreviewImage={onPreviewImage}
                         />
@@ -549,18 +580,9 @@ const MobileMessageList = memo(function MobileMessageList({
                     if (block.type === 'image' || block.type === 'video' || block.type === 'audio') {
                       return (
                         <RemoteMediaBlock
-                          key={idx}
+                          key={index}
                           block={block}
                           onPreview={onPreviewImage}
-                        />
-                      );
-                    }
-                    if (block.type === 'file') {
-                      return (
-                        <ArtifactFileButton
-                          key={idx}
-                          block={block}
-                          onOpenPreview={onPreviewDoc}
                         />
                       );
                     }

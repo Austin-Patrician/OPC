@@ -319,11 +319,42 @@ export function RemoteAttachmentMedia({
   );
 }
 
+export type GroupedChatContentItem =
+  | {
+      kind: 'files';
+      items: Array<{ block: Extract<ChatContentBlock, { type: 'file' }>; index: number }>;
+      startIndex: number;
+    }
+  | { kind: 'single'; block: ChatContentBlock; index: number };
+
+/** Groups consecutive `file` blocks so multi-file message artifacts can render 2-up per row. */
+export function groupChatContentBlocks(
+  blocks: readonly ChatContentBlock[],
+): GroupedChatContentItem[] {
+  const groups: GroupedChatContentItem[] = [];
+  for (let index = 0; index < blocks.length; index += 1) {
+    const block = blocks[index]!;
+    if (block.type === 'file') {
+      const last = groups[groups.length - 1];
+      if (last && last.kind === 'files') {
+        last.items.push({ block, index });
+      } else {
+        groups.push({ kind: 'files', items: [{ block, index }], startIndex: index });
+      }
+    } else {
+      groups.push({ kind: 'single', block, index });
+    }
+  }
+  return groups;
+}
+
 export function ArtifactFileButton({
   block,
+  compact = false,
   onOpenPreview,
 }: {
   block: Extract<ChatContentBlock, { type: 'file' }>;
+  compact?: boolean;
   onOpenPreview: (source: DocPreviewSource, title: string) => void;
 }) {
   const rawName = block.name || block.source.relPath;
@@ -350,9 +381,17 @@ export function ArtifactFileButton({
     <button
       type="button"
       onClick={openDoc}
-      className="mobile-touch-target flex w-full max-w-[320px] items-center gap-2.5 rounded-xl border border-[var(--m-border)] bg-[var(--m-surface)] px-3 py-2 text-left shadow-[var(--m-shadow-card)] transition hover:border-[var(--m-border-strong)] hover:bg-[var(--m-surface-hover)]"
+      className={
+        compact
+          ? 'mobile-touch-target flex w-full min-w-0 items-center gap-2 rounded-xl border border-[var(--m-border)] bg-[var(--m-surface)] px-2.5 py-2 text-left shadow-[var(--m-shadow-card)] transition hover:border-[var(--m-border-strong)] hover:bg-[var(--m-surface-hover)]'
+          : 'mobile-touch-target flex w-full max-w-[320px] items-center gap-2.5 rounded-xl border border-[var(--m-border)] bg-[var(--m-surface)] px-3 py-2 text-left shadow-[var(--m-shadow-card)] transition hover:border-[var(--m-border-strong)] hover:bg-[var(--m-surface-hover)]'
+      }
     >
-      <MobileFileIcon fileName={fileName} extension={extension} className="h-7 w-[26px]" />
+      <MobileFileIcon
+        fileName={fileName}
+        extension={extension}
+        className={compact ? 'h-6 w-[22px]' : 'h-7 w-[26px]'}
+      />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[12px] font-semibold leading-tight text-[var(--m-ink)]">
           {fileName}
@@ -361,7 +400,9 @@ export function ArtifactFileButton({
           {subtitle}
         </span>
       </span>
-      <Eye size={14} className="shrink-0 text-[var(--m-ink-quaternary)]" aria-hidden="true" />
+      {compact ? null : (
+        <Eye size={14} className="shrink-0 text-[var(--m-ink-quaternary)]" aria-hidden="true" />
+      )}
     </button>
   );
 }

@@ -1570,25 +1570,36 @@ html:active-view-transition-type(backward)::view-transition-new(root) {
   padding: 0.35em 0;
 }
 
-/* ── Editorial Schedules UI (Figma Prototype) ───────────────────────────── */
-.m-sched-grain {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0.6 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+/* ── Calm Journal Schedules Ambient Backdrop ────────────────────────────── */
+.m-sched-ambient-layer {
+  background-image: var(--m-sched-bg-light);
+  background-size: cover;
+  background-position: center top;
+  background-repeat: no-repeat;
+  opacity: 0.85;
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 42%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 42%, transparent 100%);
 }
-.m-sched-hero {
-  position: relative;
-  overflow: hidden;
-  border-radius: 28px;
-  background: linear-gradient(148deg, #f3f7ff 0%, #eef4fc 46%, #faf5ed 100%);
-  color: var(--m-ink);
-  box-shadow: 0 18px 40px -26px rgba(24, 52, 92, 0.18);
-  box-sizing: border-box;
-  border: 1px solid rgba(15, 23, 42, 0.075);
+:root[data-theme="dark"] .m-sched-ambient-layer {
+  background-image: var(--m-sched-bg-dark);
+  opacity: 0.7;
 }
-:root[data-theme="dark"] .m-sched-hero {
-  background: linear-gradient(150deg, #1d2433 0%, #171c27 52%, #1d212b 100%);
-  color: #f3f5f8;
-  border-color: rgba(255, 255, 255, 0.08);
-  box-shadow: 0 22px 44px -26px rgba(0, 0, 0, 0.55);
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .m-sched-ambient-layer {
+    background-image: var(--m-sched-bg-dark);
+    opacity: 0.7;
+  }
+}
+.m-sched-ambient-layer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to bottom, transparent 0%, var(--m-bg) 100%);
+}
+@supports (background: linear-gradient(in oklab, white, black)) {
+  .m-sched-ambient-layer::after {
+    background: linear-gradient(to bottom in oklab, transparent 0%, var(--m-bg) 100%);
+  }
 }
 @keyframes m-sched-rise {
   from {

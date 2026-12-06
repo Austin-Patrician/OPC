@@ -7,23 +7,27 @@ import { ScheduleCard } from './ScheduleCard';
 import { ScheduleDetailDrawer } from './ScheduleDetailDrawer';
 import { SchedulesView } from './SchedulesView';
 
-describe('Desktop Schedules native-theme UI', () => {
-  it('renders native Buddy spotlight card, 7-day calendar, metrics, filter bar, and empty templates in zh-CN & en-US', () => {
+describe('Desktop Schedules serene journal UI', () => {
+  it('renders ambient backdrop, minimal header, filter bar, and 3 calm templates without Hero/Dashboard KPIs in zh-CN & en-US', () => {
     const zhHtml = renderToStaticMarkup(
       <I18nextProvider i18n={i18n.cloneInstance({ lng: 'zh-CN' })}>
         <SchedulesView />
       </I18nextProvider>,
     );
-    expect(zhHtml).not.toContain('sched-hero-card');
+    expect(zhHtml).toContain('sched-ambient-layer');
     expect(zhHtml).toContain('bg-panel');
-    expect(zhHtml).toContain('sched-calendar-well');
-    expect(zhHtml).toContain('size-8 place-items-center rounded-full');
-    expect(zhHtml).toContain('未来 7 天排程');
-    expect(zhHtml).toContain('近 7 天执行概览');
-    expect(zhHtml).toContain('有效送达率');
     expect(zhHtml).toContain('定时计划');
     expect(zhHtml).toContain('从常用模板快速开始');
+    expect(zhHtml).toContain('每日工作晨报');
+    expect(zhHtml).toContain('工作日收尾总结');
+    expect(zhHtml).toContain('每周复盘清单');
+    expect(zhHtml).not.toContain('单次事项提醒');
     expect(zhHtml).toContain('新建计划');
+    expect(zhHtml).not.toContain('sched-hero-card');
+    expect(zhHtml).not.toContain('sched-calendar-well');
+    expect(zhHtml).not.toContain('未来 7 天排程');
+    expect(zhHtml).not.toContain('近 7 天执行概览');
+    expect(zhHtml).not.toContain('有效送达率');
     expect(zhHtml).not.toMatch(/schedules\.(title|metrics|filters)\b/i);
 
     const enHtml = renderToStaticMarkup(
@@ -31,13 +35,15 @@ describe('Desktop Schedules native-theme UI', () => {
         <SchedulesView />
       </I18nextProvider>,
     );
-    expect(enHtml).toContain('Next 7 days');
-    expect(enHtml).toContain('Last 7d runs');
-    expect(enHtml).toContain('Delivery rate');
+    expect(enHtml).toContain('sched-ambient-layer');
+    expect(enHtml).toContain('Schedules');
     expect(enHtml).toContain('New schedule');
+    expect(enHtml).not.toContain('Next 7 days');
+    expect(enHtml).not.toContain('Last 7d runs');
+    expect(enHtml).not.toContain('Delivery rate');
   });
 
-  it('renders native Desktop card with switch toggle, rule summary, and RunStrip', () => {
+  it('renders calm frosted Desktop card with switch toggle, recurrence pill, and quiet run summary', () => {
     const nowMs = Date.UTC(2026, 5, 10, 8, 0);
     const schedule: RouterSchedule = {
       id: 'd1',
@@ -79,6 +85,7 @@ describe('Desktop Schedules native-theme UI', () => {
     expect(html).toContain('role="switch"');
     expect(html).toContain('近 1 次');
     expect(html).toContain('1/1');
+    expect(html).not.toContain('w-[4px]');
 
     const pausedHtml = renderToStaticMarkup(
       <I18nextProvider i18n={i18n.cloneInstance({ lng: 'zh-CN' })}>
@@ -106,7 +113,7 @@ describe('Desktop Schedules native-theme UI', () => {
         />
       </I18nextProvider>,
     );
-    expect(completedHtml).toContain('bg-surface/45');
+    expect(completedHtml).toContain('bg-surface/55');
   });
 
   it('renders right-side native detail drawer with closedby="any", facts, timeline, and edit/pause/cancel buttons', () => {

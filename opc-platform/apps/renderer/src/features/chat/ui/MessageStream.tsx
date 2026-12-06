@@ -533,7 +533,11 @@ const AttachmentList = memo(function AttachmentList({
   const { t } = useTranslation();
   if (!attachments?.length) return null;
   return (
-    <div className="buddy-sent-attachments" aria-label={`已发送 ${attachments.length} 个附件`}>
+    <div
+      className="buddy-sent-attachments"
+      data-multi={attachments.length > 1 ? 'true' : undefined}
+      aria-label={`已发送 ${attachments.length} 个附件`}
+    >
       {attachments.map((file) => {
         const extension = file.name.includes('.') ? file.name.split('.').pop() : undefined;
         const missing = file.availability === 'missing';

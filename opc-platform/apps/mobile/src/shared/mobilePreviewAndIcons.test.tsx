@@ -2,7 +2,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import { formatFileSize, getFileIconForPath } from '@opc/shared/fileIcons';
-import { ArtifactFileButton, RemoteAttachmentMedia } from '../components/MessageBlocks';
+import {
+  ArtifactFileButton,
+  groupChatContentBlocks,
+  RemoteAttachmentMedia,
+} from '../components/MessageBlocks';
 import {
   computeComposerMultiline,
   MobileComposer,
@@ -636,5 +640,52 @@ describe('mobile file icons, markdown preview, Meta Muse settings primitives, an
     } finally {
       remoteMockState.language = 'system';
     }
+  });
+
+  it('groups consecutive chat file blocks for 2-up rows and supports compact mobile ArtifactFileButton', () => {
+    const groups = groupChatContentBlocks([
+      {
+        type: 'file',
+        name: 'report.pdf',
+        source: { type: 'artifact', taskId: 't-1', relPath: 'out/report.pdf' },
+      },
+      {
+        type: 'file',
+        name: 'data.xlsx',
+        source: { type: 'artifact', taskId: 't-1', relPath: 'out/data.xlsx' },
+      },
+      { type: 'markdown', text: '中间文本' },
+      {
+        type: 'file',
+        name: 'notes.md',
+        source: { type: 'artifact', taskId: 't-1', relPath: 'out/notes.md' },
+      },
+    ]);
+    expect(groups.map((g) => (g.kind === 'files' ? `files:${g.items.length}` : g.block.type))).toEqual([
+      'files:2',
+      'markdown',
+      'files:1',
+    ]);
+
+    const fileBlock = {
+      type: 'file' as const,
+      name: 'report.pdf',
+      title: '季度报告',
+      source: { type: 'artifact' as const, taskId: 't-1', relPath: 'out/report.pdf' },
+    };
+    const standardHtml = renderToStaticMarkup(
+      <ArtifactFileButton block={fileBlock} onOpenPreview={() => undefined} />,
+    );
+    expect(standardHtml).toContain('max-w-[320px]');
+    expect(standardHtml).toContain('w-[26px]');
+    expect(standardHtml).toContain('lucide-eye');
+
+    const compactHtml = renderToStaticMarkup(
+      <ArtifactFileButton block={fileBlock} compact onOpenPreview={() => undefined} />,
+    );
+    expect(compactHtml).not.toContain('max-w-[320px]');
+    expect(compactHtml).toContain('min-w-0');
+    expect(compactHtml).toContain('w-[22px]');
+    expect(compactHtml).not.toContain('lucide-eye');
   });
 });

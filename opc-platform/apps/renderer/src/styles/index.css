@@ -970,6 +970,17 @@ dialog.opc-native-dialog::backdrop {
   gap: 5px;
   margin-top: 9px;
 }
+.buddy-sent-attachments[data-multi='true'] {
+  display: grid;
+  max-width: min(100%, 520px);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+@media (max-width: 520px) {
+  .buddy-sent-attachments[data-multi='true'] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .buddy-sent-attachment {
   display: flex;
   min-width: 0;
@@ -2181,10 +2192,30 @@ dialog.sched-drawer-dialog::backdrop {
   background: rgba(0, 0, 0, 0.62);
 }
 
-.sched-calendar-well {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
+.sched-ambient-layer {
+  background-image: var(--sched-bg-light);
+  background-size: cover;
+  background-position: center top;
+  background-repeat: no-repeat;
+  opacity: 0.82;
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 45%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 45%, transparent 100%);
 }
 
-[data-theme='dark'] .sched-calendar-well {
-  box-shadow: none;
+[data-theme='dark'] .sched-ambient-layer {
+  background-image: var(--sched-bg-dark);
+  opacity: 0.68;
+}
+
+.sched-ambient-layer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to bottom, transparent 0%, var(--panel-bg-base) 100%);
+}
+
+@supports (background: linear-gradient(in oklab, white, black)) {
+  .sched-ambient-layer::after {
+    background: linear-gradient(to bottom in oklab, transparent 0%, var(--panel-bg-base) 100%);
+  }
 }

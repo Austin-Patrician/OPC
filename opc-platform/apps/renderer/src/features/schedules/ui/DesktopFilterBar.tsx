@@ -16,7 +16,6 @@ interface DesktopFilterBarProps {
   counts: Record<ScheduleFilter, number>;
   query: string;
   onQuery: (next: string) => void;
-  currentZone: string;
 }
 
 export function DesktopFilterBar({
@@ -25,7 +24,6 @@ export function DesktopFilterBar({
   counts,
   query,
   onQuery,
-  currentZone,
 }: DesktopFilterBarProps) {
   const { t } = useTranslation();
   const activeIndex = Math.max(
@@ -34,16 +32,16 @@ export function DesktopFilterBar({
   );
 
   return (
-    <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2.5">
-      {/* Native Desktop Segmented Capsule aligned with tokens.css */}
+    <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+      {/* Soft Frosted Segmented Capsule */}
       <div
         role="tablist"
         aria-label={t('schedules.title')}
-        className="relative inline-flex h-8 w-full max-w-[360px] rounded-lg border border-line bg-surface-muted/75 p-0.5"
+        className="relative inline-flex h-9 w-full max-w-[360px] rounded-full border border-line/75 bg-surface/70 p-1 backdrop-blur-md"
       >
         <span
           aria-hidden="true"
-          className="absolute top-0.5 bottom-0.5 left-0.5 w-[calc((100%-4px)/4)] rounded-[6px] bg-surface shadow-[0_1px_2px_rgba(0,0,0,0.06)] transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]"
+          className="absolute top-1 bottom-1 left-1 w-[calc((100%-8px)/4)] rounded-full bg-surface shadow-[0_1px_3px_rgba(0,0,0,0.06)] transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]"
           style={{ transform: `translateX(${activeIndex * 100}%)` }}
         />
         {FILTER_OPTIONS.map((opt) => {
@@ -69,30 +67,25 @@ export function DesktopFilterBar({
         })}
       </div>
 
-      <div className="flex w-full items-center gap-2 sm:w-auto">
-        <span className="hidden rounded-md bg-surface-muted/80 px-2 py-1 font-mono text-3xs text-ink-quaternary lg:inline-flex">
-          {currentZone}
-        </span>
-        <label className="flex h-8 w-full items-center gap-2 rounded-lg border border-line bg-surface px-2.5 text-ink-quaternary focus-within:border-accent sm:w-[240px]">
-          <Search size={14} aria-hidden="true" />
-          <input
-            value={query}
-            onChange={(event) => onQuery(event.target.value)}
-            placeholder={t('schedules.searchPlaceholder')}
-            className="min-w-0 flex-1 bg-transparent text-xs text-ink outline-none placeholder:text-ink-quaternary"
-          />
-          {query ? (
-            <button
-              type="button"
-              onClick={() => onQuery('')}
-              aria-label={t('schedules.clearSearch')}
-              className="rounded p-0.5 text-ink-quaternary hover:text-ink"
-            >
-              <X size={12} />
-            </button>
-          ) : null}
-        </label>
-      </div>
+      <label className="flex h-9 w-full items-center gap-2 rounded-full border border-line/75 bg-surface/75 px-3.5 text-ink-quaternary backdrop-blur-md transition focus-within:border-line-strong focus-within:bg-surface sm:w-[230px]">
+        <Search size={14} aria-hidden="true" />
+        <input
+          value={query}
+          onChange={(event) => onQuery(event.target.value)}
+          placeholder={t('schedules.searchPlaceholder')}
+          className="min-w-0 flex-1 bg-transparent text-xs text-ink outline-none placeholder:text-ink-quaternary"
+        />
+        {query ? (
+          <button
+            type="button"
+            onClick={() => onQuery('')}
+            aria-label={t('schedules.clearSearch')}
+            className="rounded-full p-0.5 text-ink-quaternary hover:text-ink"
+          >
+            <X size={12} />
+          </button>
+        ) : null}
+      </label>
     </div>
   );
 }

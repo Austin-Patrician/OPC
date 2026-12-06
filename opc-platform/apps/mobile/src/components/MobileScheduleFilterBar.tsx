@@ -38,11 +38,11 @@ export function MobileScheduleFilterBar({
   return (
     <div className="mt-4 flex items-center gap-2">
       {searchOpen ? (
-        <label className="flex h-11 min-w-0 flex-1 items-center gap-2.5 rounded-full bg-[var(--m-sched-card)] px-4 ring-1 ring-[var(--m-sched-line)] focus-within:ring-[var(--m-sched-ink)]/25">
+        <label className="flex h-11 min-w-0 flex-1 items-center gap-2.5 rounded-full bg-[var(--m-surface)]/75 px-4 backdrop-blur-md ring-1 ring-[var(--m-border)] focus-within:ring-[var(--m-border-strong)]">
           <Search
             size={16}
             strokeWidth={1.75}
-            className="shrink-0 text-[var(--m-sched-ink-3)]"
+            className="shrink-0 text-[var(--m-ink-tertiary)]"
             aria-hidden="true"
           />
           <input
@@ -52,18 +52,18 @@ export function MobileScheduleFilterBar({
             onChange={(e) => onQuery(e.target.value)}
             placeholder={t('搜索名称、指令或时区', 'Search title, prompt, or timezone')}
             aria-label={t('搜索定时计划', 'Search schedules')}
-            className="h-full min-w-0 flex-1 bg-transparent text-[14px] text-[var(--m-sched-ink)] outline-none placeholder:text-[var(--m-sched-ink-3)]"
+            className="h-full min-w-0 flex-1 bg-transparent text-[14px] text-[var(--m-ink)] outline-none placeholder:text-[var(--m-ink-quaternary)]"
           />
         </label>
       ) : (
         <div
           role="tablist"
           aria-label={t('定时计划状态筛选', 'Filter schedules by status')}
-          className="relative flex h-11 min-w-0 flex-1 rounded-full bg-[var(--m-sched-paper-deep)] p-1"
+          className="relative flex h-11 min-w-0 flex-1 rounded-full border border-[var(--m-border)] bg-[var(--m-surface)]/75 p-1 backdrop-blur-md"
         >
           <span
             aria-hidden="true"
-            className="absolute top-1 bottom-1 left-1 w-[calc((100%-8px)/4)] rounded-full bg-[var(--m-sched-card)] shadow-[0_1px_2px_rgb(26_26_24/0.06),0_3px_10px_-3px_rgb(26_26_24/0.12)] transition-transform duration-[380ms] ease-[cubic-bezier(0.32,0.72,0,1)]"
+            className="absolute top-1 bottom-1 left-1 w-[calc((100%-8px)/4)] rounded-full bg-[var(--m-surface)] shadow-xs transition-transform duration-[380ms] ease-[cubic-bezier(0.32,0.72,0,1)]"
             style={{ transform: `translateX(${activeIndex * 100}%)` }}
           />
           {FILTER_OPTIONS.map((opt) => {
@@ -80,12 +80,12 @@ export function MobileScheduleFilterBar({
                 }}
                 className={`relative z-10 flex flex-1 basis-0 items-center justify-center gap-1 whitespace-nowrap text-[13px] transition-colors ${
                   active
-                    ? 'font-medium text-[var(--m-sched-ink)]'
-                    : 'text-[var(--m-sched-ink-2)]'
+                    ? 'font-medium text-[var(--m-ink)]'
+                    : 'text-[var(--m-ink-secondary)]'
                 }`}
               >
                 <span>{isEn ? opt.labelEn : opt.labelZh}</span>
-                <span className="text-[11px] tabular-nums text-[var(--m-sched-ink-3)]">
+                <span className="text-[11px] tabular-nums text-[var(--m-ink-tertiary)]">
                   {counts[opt.key]}
                 </span>
               </button>
@@ -102,7 +102,7 @@ export function MobileScheduleFilterBar({
           if (searchOpen) onQuery('');
           onSearchOpen(!searchOpen);
         }}
-        className="grid size-11 shrink-0 place-items-center rounded-full bg-[var(--m-sched-paper-deep)] text-[var(--m-sched-ink-2)] transition-colors active:opacity-80"
+        className="grid size-11 shrink-0 place-items-center rounded-full border border-[var(--m-border)] bg-[var(--m-surface)]/75 text-[var(--m-ink-secondary)] backdrop-blur-md transition-colors active:opacity-80"
       >
         {searchOpen ? <X size={18} strokeWidth={1.75} /> : <Search size={17} strokeWidth={1.75} />}
       </button>
