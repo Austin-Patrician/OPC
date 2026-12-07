@@ -1714,6 +1714,258 @@ export interface RouterScheduleOccurrence {
   triage: TriageState;
 }
 
+/** Generic scalar value extracted by a domain-agnostic real-time workflow. */
+export type RealtimeSampleValue = string | number | boolean | null;
+
+/** Structured observation record emitted by extracting a raw real-time signal. */
+export type RealtimeSample = Record<string, RealtimeSampleValue>;
+
+export type RealtimeFlowStatus = 'active' | 'paused' | 'needs_attention' | 'completed' | 'error';
+
+export type RealtimeUrgency = 'normal' | 'high';
+
+export type RealtimeSourceSpec =
+  | {
+      kind: 'http';
+      url: string;
+      method?: 'GET' | 'POST';
+      headers?: Record<string, string>;
+      body?: string;
+      intervalMs: number;
+      timeoutMs?: number;
+      responseType?: 'json' | 'text';
+    }
+  | {
+      kind: 'websocket';
+      url: string;
+      headers?: Record<string, string>;
+      subscribeMessages?: string[];
+      heartbeatMessage?: string;
+      heartbeatIntervalMs?: number;
+      reconnectBaseMs?: number;
+      reconnectMaxMs?: number;
+    }
+  | {
+      kind: 'fs';
+      path: string;
+      mode: 'dir_watch' | 'file_tail';
+      glob?: string;
+      encoding?: 'utf8';
+    }
+  | {
+      kind: 'sse';
+      url: string;
+      headers?: Record<string, string>;
+      eventTypes?: string[];
+      reconnectBaseMs?: number;
+      reconnectMaxMs?: number;
+    }
+  | {
+      kind: 'webhook';
+      pathKey: string;
+      secret?: string;
+    }
+  | {
+      kind: 'browser_cdp';
+      url: string;
+      intervalMs: number;
+      reloadOnPoll?: boolean;
+      waitAfterLoadMs?: number;
+    };
+
+export type RealtimeExtractField =
+  | {
+      name: string;
+      kind: 'json_path';
+      path: string;
+      coerce?: 'number' | 'string' | 'boolean';
+    }
+  | {
+      name: string;
+      kind: 'regex';
+      pattern: string;
+      flags?: string;
+      group?: number | string;
+      coerce?: 'number' | 'string' | 'boolean';
+    }
+  | {
+      name: string;
+      kind: 'css_selector';
+      selector: string;
+      attr?: string;
+      mode?: 'text' | 'exists' | 'count';
+      coerce?: 'number' | 'string' | 'boolean';
+    }
+  | {
+      name: string;
+      kind: 'meta';
+      prop: 'status' | 'latencyMs' | 'length' | 'hash' | 'filename' | 'line';
+    };
+
+export interface RealtimeDerivedField {
+  name: string;
+  expr: string;
+}
+
+export interface RealtimeExtractSpec {
+  fields: RealtimeExtractField[];
+  derived?: RealtimeDerivedField[];
+}
+
+export type RealtimeConditionExpr =
+  | { op: 'all' | 'any'; conditions: RealtimeConditionExpr[] }
+  | { op: 'not'; condition: RealtimeConditionExpr }
+  | {
+      op: 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte';
+      field: string;
+      value: RealtimeSampleValue;
+    }
+  | { op: 'between'; field: string; min: number; max: number }
+  | {
+      op: 'cross_above' | 'cross_below';
+      field: string;
+      threshold: number;
+      hysteresis?: number;
+    }
+  | {
+      op: 'window_delta' | 'window_pct_change';
+      field: string;
+      windowMs: number;
+      direction: 'up' | 'down' | 'either';
+      threshold: number;
+    }
+  | { op: 'changed'; field: string }
+  | {
+      op: 'transition';
+      field: string;
+      from?: RealtimeSampleValue;
+      to: RealtimeSampleValue;
+    }
+  | {
+      op: 'contains' | 'not_contains';
+      field: string;
+      needle: string;
+      caseSensitive?: boolean;
+    }
+  | { op: 'matches'; field: string; pattern: string; flags?: string }
+  | { op: 'silence'; timeoutMs: number };
+
+export interface RealtimeActiveWindow {
+  /** ISO-style weekdays: 1 = Monday .. 7 = Sunday. Omit for every day. */
+  daysOfWeek?: number[];
+  /** Inclusive wall-clock start time in HH:mm. */
+  start: string;
+  /** Exclusive wall-clock end time in HH:mm (supports overnight wrap when end < start). */
+  end: string;
+}
+
+export interface RealtimePolicySpec {
+  timezone?: string;
+  activeWindows?: RealtimeActiveWindow[];
+  startsAt?: number;
+  expiresAt?: number;
+  triggerMode?: 'edge' | 'level' | 'every_change';
+  consecutiveMatches?: number;
+  cooldownMs?: number;
+  maxTriggers?: number;
+  maxConsecutiveErrors?: number;
+}
+
+export interface RealtimeReactionSpec {
+  mode: 'notify_direct' | 'router_analyze' | 'notify_and_analyze';
+  urgency?: RealtimeUrgency;
+  callbackInstruction?: string;
+  threadKey?: string;
+  notifyTitleTemplate?: string;
+  notifyBodyTemplate?: string;
+  channelAddress?: string;
+  focusBrowserOnTrigger?: boolean;
+}
+
+export interface RealtimeFlowSpec {
+  source: RealtimeSourceSpec;
+  extract: RealtimeExtractSpec;
+  evaluate: RealtimeConditionExpr;
+  policy?: RealtimePolicySpec;
+  reaction: RealtimeReactionSpec;
+}
+
+export interface RealtimeFlowState {
+  lastSample: RealtimeSample | null;
+  prevSample: RealtimeSample | null;
+  isConditionMet: boolean;
+  consecutiveMatches: number;
+  lastCheckedAt: number | null;
+  lastTriggeredAt: number | null;
+  consecutiveErrors: number;
+  lastError: string | null;
+}
+
+export interface RealtimeFlow {
+  id: string;
+  title: string;
+  description?: string;
+  status: RealtimeFlowStatus;
+  spec: RealtimeFlowSpec;
+  state: RealtimeFlowState;
+  triggerCount: number;
+  checkCount?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface RealtimeFlowDraft {
+  title: string;
+  description?: string;
+  spec: RealtimeFlowSpec;
+}
+
+export interface RealtimeFlowPatch {
+  title?: string;
+  description?: string;
+  status?: 'active' | 'paused' | 'completed';
+  spec?: RealtimeFlowSpec;
+}
+
+export interface RealtimeFlowTriggerRecord {
+  id: string;
+  flowId: string;
+  triggeredAt: number;
+  eventId: string | null;
+  summary: string;
+  sample: RealtimeSample | null;
+  prevSample: RealtimeSample | null;
+  matchedReasons: string[];
+  deliveredFast: boolean;
+  triage: TriageState | null;
+}
+
+export type RealtimeFlowCheckOutcome = 'sampled' | 'triggered' | 'not_modified' | 'error';
+
+export interface RealtimeFlowCheckRecord {
+  id: string;
+  flowId: string;
+  checkedAt: number;
+  outcome: RealtimeFlowCheckOutcome;
+  latencyMs?: number;
+  sample: RealtimeSample | null;
+  matched: boolean;
+  reasons?: string[];
+  error?: string;
+}
+
+export interface RealtimeFlowDryRunResult {
+  ok: boolean;
+  rawPreview?: string;
+  sample?: RealtimeSample;
+  matched?: boolean;
+  matchedReasons?: string[];
+  webhookEndpointUrl?: string;
+  warnings: string[];
+  error?: string;
+  latencyMs: number;
+}
+
 export type WorkerStatus = 'idle' | 'running' | 'retired';
 
 export interface Worker {
@@ -1749,7 +2001,7 @@ export interface Worker {
 }
 
 /** Where an event came from. v1 only wires `manual` and `folder` (§9). */
-export type TriggerSource = 'manual' | 'folder' | 'calendar' | 'github' | 'im';
+export type TriggerSource = 'manual' | 'folder' | 'calendar' | 'github' | 'im' | 'realtime';
 
 /** Stable address used to send a Router reply back to its source channel. */
 export interface TriggerReplyTarget {

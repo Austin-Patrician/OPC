@@ -228,7 +228,10 @@ export class Router {
           scheduled.push(event);
           continue;
         }
-        if ((this.deps.prefilter?.(event) ?? 'keep') === 'drop') {
+        if (
+          event.kind !== 'realtime.triggered' &&
+          (this.deps.prefilter?.(event) ?? 'keep') === 'drop'
+        ) {
           this.deps.threads.triageEvent(event.id, 'dropped');
           report.dropped += 1;
           continue;
@@ -260,7 +263,10 @@ export class Router {
       const bypassed: TriggerEvent[] = [];
       const screenable: TriggerEvent[] = [];
       for (const event of slow) {
-        if (event.payload?.directUser === true) {
+        if (
+          event.payload?.directUser === true ||
+          (event.kind === 'realtime.triggered' && event.payload?.urgency === 'high')
+        ) {
           bypassed.push(event);
         } else {
           screenable.push(event);
@@ -422,6 +428,26 @@ export function composeInput(
       const body = bodyOf(event.payload);
       if (event.kind === 'schedule.due') {
         lines.push(indent(`这是用户提前创建的定时请求，到期时间 ${new Date(Number(event.payload.scheduledFor)).toISOString()}（时区 ${String(event.payload.timezone ?? '')}）。请按当时上下文判断是否派发；若信息不足再询问用户。`));
+      } else if (event.kind === 'realtime.triggered') {
+        const flowTitle = typeof event.payload.title === 'string' ? event.payload.title : '实时监控';
+        const flowId = typeof event.payload.flowId === 'string' ? event.payload.flowId : '';
+        const urgency = event.payload.urgency === 'high' ? 'high' : 'normal';
+        const reasons = Array.isArray(event.payload.reasons)
+          ? event.payload.reasons.map((item) => String(item)).join('；')
+          : '';
+        const sampleStr = event.payload.sample ? JSON.stringify(event.payload.sample) : '';
+        const prevStr = event.payload.prevSample ? JSON.stringify(event.payload.prevSample) : '';
+        const triggeredAt =
+          typeof event.payload.triggeredAt === 'number'
+            ? new Date(event.payload.triggeredAt).toISOString()
+            : '';
+        lines.push(
+          indent(
+            `这是实时工作流触发的回调事件（流：${flowTitle}${flowId ? ` · ${flowId}` : ''}，紧急度：${urgency}${triggeredAt ? `，触发时刻：${triggeredAt}` : ''}）。` +
+              (reasons ? `\n触发依据：${reasons}` : '') +
+              (sampleStr ? `\n当前采样：${sampleStr}${prevStr ? `（前次：${prevStr}）` : ''}` : ''),
+          ),
+        );
       }
       if (body) lines.push(indent(spillText(body, `recall ${event.id}`, perItem)));
       const attachments = attachmentsOfPayload(event.payload);

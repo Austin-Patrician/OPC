@@ -688,4 +688,57 @@ describe('Router 的负载', () => {
     expect(delivered[0]).toContain('执行体汇报');
     expect(delivered[0]).toContain('要不要发');
   });
+
+  it('实时触发回调跳过无状态 60s 重复去重，高紧急度同时绕过语义门并支持 threadKey 直通', async () => {
+    // 1. High urgency realtime.triggered bypasses both repeat prefilter and semantic gate
+    const payload = {
+      flowId: 'flow-1',
+      title: 'Generic Price Watch',
+      urgency: 'high',
+      triggeredAt: 1_700_000_010_000,
+      reasons: ['price 下穿 100'],
+      sample: { price: 99 },
+      prevSample: { price: 101 },
+      instruction: 'Check impact',
+    };
+    threads.enqueueEvent({ source: 'realtime', kind: 'realtime.triggered', payload });
+    threads.enqueueEvent({ source: 'realtime', kind: 'realtime.triggered', payload });
+
+    const { router, delivered } = make({
+      semantic: async (events) => ({
+        keep: [],
+        dropped: [...events],
+      }),
+    });
+
+    const report = await router.tick();
+    expect(report.dropped).toBe(0);
+    expect(report.gated).toBe(0);
+    expect(report.routed).toBe(2);
+    expect(delivered[0]).toContain('Generic Price Watch');
+    expect(delivered[0]).toContain('触发依据：price 下穿 100');
+    expect(delivered[0]).toContain('当前采样：{"price":99}');
+
+    // 2. realtime.triggered carrying threadKey routes via passthrough to subscribed worker
+    const thread = threads.createThread({ title: '盯盘专线', threadKey: 'realtime:flow-2' });
+    const worker = threads.createWorker({ name: '执行体', threadId: thread.id });
+    threads.subscribe(thread.id, worker.id);
+    threads.enqueueEvent({
+      source: 'realtime',
+      kind: 'realtime.triggered',
+      payload: { ...payload, threadKey: 'realtime:flow-2' },
+    });
+
+    const passed: string[] = [];
+    const routerWithPass = new Router({
+      threads,
+      deliver: () => undefined,
+      passthrough: (intent) => {
+        passed.push(intent.event.id);
+      },
+    });
+    const passReport = await routerWithPass.tick();
+    expect(passReport.passthrough).toBe(1);
+    expect(passed).toHaveLength(1);
+  });
 });

@@ -730,6 +730,38 @@ async function activateCdpTarget(endpoint: string, targetId: string): Promise<bo
   }
 }
 
+async function closeCdpTarget(endpoint: string, targetId: string): Promise<boolean> {
+  const base = cdpHttpBase(endpoint);
+  if (!base || !targetId) return false;
+  try {
+    const response = await fetch(`${base}/json/close/${encodeURIComponent(targetId)}`, {
+      signal: AbortSignal.timeout(1_500),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function createCdpTarget(endpoint: string, url: string): Promise<CdpTargetInfo | null> {
+  const base = cdpHttpBase(endpoint);
+  if (!base) return null;
+  const reqUrl = `${base}/json/new?${encodeURIComponent(url || 'about:blank')}`;
+  for (const method of ['PUT', 'GET'] as const) {
+    try {
+      const response = await fetch(reqUrl, { method, signal: AbortSignal.timeout(2_500) });
+      if (!response.ok) continue;
+      const info = (await response.json()) as CdpTargetInfo;
+      if (info && typeof info.id === 'string' && info.id.length > 0) {
+        return info;
+      }
+    } catch {
+      // Try fallback method.
+    }
+  }
+  return null;
+}
+
 async function openCdpTab(endpoint: string, url?: string): Promise<boolean> {
   const base = cdpHttpBase(endpoint);
   if (!base) return false;
@@ -827,6 +859,7 @@ export class BrowserBroker {
   private readonly snapshotCache = new Map<string, { text: string; at: number }>();
   private readonly sessionApprovedHosts = new Map<string, Set<string>>();
   private readonly locks = new Map<string, Promise<void>>();
+  private readonly observerLeases = new Set<string>();
   private managedRuntime?: ManagedRuntimeState;
   private managedLastUsedAt = 0;
   private managedLaunchPromise?: Promise<ManagedRuntimeState | null>;
@@ -995,6 +1028,71 @@ export class BrowserBroker {
     const base = await this.getCdpBaseUrl();
     if (!base) return false;
     return activateCdpTarget(base, targetId);
+  }
+
+  /** Prevents idle reclamation of managed Chrome while an active real-time page observer is running. */
+  acquireObserverLease(leaseId: string): void {
+    this.observerLeases.add(leaseId);
+    this.managedLastUsedAt = Date.now();
+  }
+
+  releaseObserverLease(leaseId: string): void {
+    this.observerLeases.delete(leaseId);
+    this.managedLastUsedAt = Date.now();
+  }
+
+  /** Opens a dedicated CDP page target without acquiring the worker `agent-browser` lock. */
+  async openCdpPageTarget(
+    url: string,
+    options: { launchManagedIfStopped?: boolean } = {},
+  ): Promise<BrowserCdpPageTarget | null> {
+    const current = this.settings();
+    if (!current.enabled || isUrlBlocked(current, url)) return null;
+    const base = await this.getCdpBaseUrl(options);
+    if (!base) return null;
+    const created = await createCdpTarget(base, url);
+    if (!created?.id) return null;
+    if (
+      typeof created.webSocketDebuggerUrl === 'string' &&
+      /^wss?:\/\//i.test(created.webSocketDebuggerUrl)
+    ) {
+      return {
+        id: created.id,
+        title: created.title ?? '',
+        url: created.url ?? url,
+        webSocketDebuggerUrl: created.webSocketDebuggerUrl,
+      };
+    }
+    const list = await this.listCdpPageTargets({ launchManagedIfStopped: false });
+    return list.find((item) => item.id === created.id) ?? null;
+  }
+
+  /** Closes an observer CDP tab on stop or teardown. */
+  async closeCdpPageTarget(targetId: string): Promise<boolean> {
+    const base = await this.getCdpBaseUrl();
+    if (!base) return false;
+    return closeCdpTarget(base, targetId);
+  }
+
+  /** Activates a dedicated CDP observer tab and focuses the hosting browser window for user handoff. */
+  async focusCdpPageTarget(targetId: string): Promise<boolean> {
+    const current = this.settings();
+    const base = await this.getCdpBaseUrl();
+    if (!base) return false;
+    const activated = await activateCdpTarget(base, targetId);
+    if (current.mode === 'managed' && this.managedRuntime) {
+      tryFocusProcessWindow({
+        pid: this.managedRuntime.pid,
+        executablePath: this.managedRuntime.executablePath,
+        fallbackAppName: 'Google Chrome',
+      });
+    } else if (current.mode === 'attach' && process.platform === 'darwin') {
+      tryFocusProcessWindow({
+        executablePath: this.install.resolvedBrowser()?.executablePath,
+        fallbackAppName: 'Google Chrome',
+      });
+    }
+    return activated;
   }
 
   isUrlAllowed(url: string): boolean {
@@ -1825,9 +1923,10 @@ export class BrowserBroker {
       this.sessionApprovedHosts.delete(session.id);
       if (this.visibleTask === session.taskId) this.visibleTask = undefined;
     }
-    // Reclaim idle managed Chrome process (300–800 MB) once all browser sessions have closed.
+    // Reclaim idle managed Chrome process (300–800 MB) once all sessions & observers have closed.
     if (
       this.sessions.size === 0 &&
+      this.observerLeases.size === 0 &&
       this.managedRuntime?.ownedByProcess &&
       this.managedLastUsedAt > 0 &&
       now - this.managedLastUsedAt >= BrowserBroker.MANAGED_BROWSER_IDLE_MS

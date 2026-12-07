@@ -58,6 +58,7 @@ import {
   summarizeThreadLatestActivity,
 } from "./routerRecallFormat";
 import type { RouterWorkerCapability } from "./routerCapabilities";
+import type { RealtimeFlowService } from "../realtime/service";
 
 /**
  * 把 Router 装起来。
@@ -184,6 +185,7 @@ export interface RouterHostDeps {
   usageRepository?: UsageRepository;
   pricingMode?: () => PricingMode;
   schedules?: RouterScheduleRepository;
+  realtimeFlows?: RealtimeFlowService;
 }
 
 export interface RouterHost {
@@ -819,6 +821,14 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
           list: () => deps.schedules!.list(),
           update: (id, patch) => deps.schedules!.update(id, patch),
           cancel: (id) => deps.schedules!.cancel(id),
+        } : undefined,
+        realtimeFlows: deps.realtimeFlows ? {
+          test: (spec) => deps.realtimeFlows!.test(spec),
+          create: (draft) => deps.realtimeFlows!.create(draft),
+          list: () => deps.realtimeFlows!.list(),
+          update: (id, patch) => deps.realtimeFlows!.update(id, patch),
+          pause: (id) => deps.realtimeFlows!.pause(id),
+          delete: (id) => deps.realtimeFlows!.delete(id),
         } : undefined,
         channels: deps.channels,
         assistantTools: deps.assistantTools,

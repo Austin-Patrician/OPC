@@ -26,7 +26,7 @@ import { PageHeader, Row, Section, Segmented } from '../kit';
  *
  * 无论怎么配，活都不会丢：两层的失败方向都是"往上交"。
  */
-const SOURCES: readonly TriggerSource[] = ['im', 'folder', 'manual', 'calendar', 'github'];
+const SOURCES: readonly TriggerSource[] = ['im', 'folder', 'manual', 'calendar', 'github', 'realtime'];
 
 const THRESHOLDS = [0.5, 0.7, 0.9] as const;
 

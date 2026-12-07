@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { ChevronDown, ChevronRight, Plus, RefreshCw, SearchX, Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type {
+  RealtimeFlow,
   RouterSchedule,
   RouterScheduleDraft,
   RouterScheduleOccurrence,
@@ -30,6 +31,8 @@ import { DesktopFilterBar } from './DesktopFilterBar';
 import { ScheduleCard } from './ScheduleCard';
 import { ScheduleDetailDrawer } from './ScheduleDetailDrawer';
 import { ScheduleDialog, type ScheduleDraftSource } from './ScheduleDialog';
+import { isAttentionOrErrorFlow } from '../../realtime/lib/realtimeTemplates';
+import { RealtimeFlowsPanel } from '../../realtime/ui/RealtimeFlowsPanel';
 
 export function SchedulesView() {
   const { t, i18n } = useTranslation();
@@ -40,6 +43,14 @@ export function SchedulesView() {
 
   const [schedules, setSchedules] = useState<RouterSchedule[]>([]);
   const [occurrences, setOccurrences] = useState<Record<string, RouterScheduleOccurrence[]>>({});
+  const [realtimeFlows, setRealtimeFlows] = useState<RealtimeFlow[]>([]);
+  const [webhookBaseUrl, setWebhookBaseUrl] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<'schedules' | 'realtime'>('schedules');
+  const [realtimeCreateNonce, setRealtimeCreateNonce] = useState(0);
+  const plansTabId = useId();
+  const realtimeTabId = useId();
+  const plansTabRef = useRef<HTMLButtonElement | null>(null);
+  const realtimeTabRef = useRef<HTMLButtonElement | null>(null);
   const [detailScheduleId, setDetailScheduleId] = useState<string | null>(null);
   const [editing, setEditing] = useState<RouterSchedule | null>(null);
   const [seed, setSeed] = useState<ScheduleTemplatePreset | ScheduleDraftSource | null>(null);
@@ -61,8 +72,14 @@ export function SchedulesView() {
     }
     setLoading(true);
     try {
-      const rows = await window.opc.router.listSchedules();
+      const [rows, flows, hookBase] = await Promise.all([
+        window.opc.router.listSchedules(),
+        window.opc.router.listRealtimeFlows?.() ?? Promise.resolve([]),
+        window.opc.router.getRealtimeWebhookBaseUrl?.() ?? Promise.resolve(null),
+      ]);
       setSchedules(rows);
+      setRealtimeFlows(flows);
+      setWebhookBaseUrl(hookBase);
       const recent = await Promise.all(
         rows.map(
           async (row) => [row.id, await window.opc!.router.listScheduleOccurrences(row.id)] as const,
@@ -78,15 +95,34 @@ export function SchedulesView() {
     }
   }, []);
 
+  const refreshRealtimeFlows = useCallback(async () => {
+    if (!window.opc?.router) return;
+    try {
+      const [flows, hookBase] = await Promise.all([
+        window.opc.router.listRealtimeFlows?.() ?? Promise.resolve([]),
+        window.opc.router.getRealtimeWebhookBaseUrl?.() ?? Promise.resolve(null),
+      ]);
+      setRealtimeFlows(flows);
+      setWebhookBaseUrl(hookBase);
+      setSyncedAtMs(Date.now());
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  }, []);
+
   useEffect(() => {
     void refresh();
     const unsubscribe = window.opc?.router.onScheduleChanged(() => void refresh());
+    const unsubscribeRealtime = window.opc?.router.onRealtimeFlowChanged?.(
+      () => void refreshRealtimeFlows(),
+    );
     const ticker = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => {
       unsubscribe?.();
+      unsubscribeRealtime?.();
       window.clearInterval(ticker);
     };
-  }, [refresh]);
+  }, [refresh, refreshRealtimeFlows]);
 
   const activeSchedules = useMemo(
     () => schedules.filter((schedule) => schedule.status === 'active'),
@@ -239,6 +275,27 @@ export function SchedulesView() {
     [detailScheduleId, schedules],
   );
 
+  const activeRealtimeCount = useMemo(
+    () => realtimeFlows.filter((f) => f.status === 'active').length,
+    [realtimeFlows],
+  );
+  const attentionRealtimeCount = useMemo(
+    () => realtimeFlows.filter((f) => isAttentionOrErrorFlow(f)).length,
+    [realtimeFlows],
+  );
+
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'ArrowRight' || event.key === 'End') {
+      event.preventDefault();
+      setActiveTab('realtime');
+      realtimeTabRef.current?.focus();
+    } else if (event.key === 'ArrowLeft' || event.key === 'Home') {
+      event.preventDefault();
+      setActiveTab('schedules');
+      plansTabRef.current?.focus();
+    }
+  };
+
   const finishedCompletedCount = sortedFinished.filter((s) => s.status === 'completed').length;
   const finishedCancelledCount = sortedFinished.length - finishedCompletedCount;
   const finishedBreakdown = [
@@ -282,13 +339,15 @@ export function SchedulesView() {
 
       <div className="relative z-10 mx-auto w-full max-w-[760px] px-6 pt-12 pb-14 sm:px-8">
         {/* Minimal Editorial Header */}
-        <header className="mb-6 flex flex-wrap items-center justify-between gap-4">
+        <header className="mb-4 flex flex-wrap items-center justify-between gap-4">
           <div className="min-w-0">
             <h1 className="text-[24px] font-bold tracking-tight text-ink">
-              {t('schedules.title')}
+              {activeTab === 'realtime' ? t('realtime.title') : t('schedules.title')}
             </h1>
             <p className="mt-1 text-xs-plus text-ink-tertiary">
-              {t('schedules.subtitle', { assistant: assistantLabel })}
+              {activeTab === 'realtime'
+                ? t('realtime.subtitle', { assistant: assistantLabel })
+                : t('schedules.subtitle', { assistant: assistantLabel })}
             </p>
           </div>
 
@@ -314,15 +373,109 @@ export function SchedulesView() {
 
             <button
               type="button"
-              onClick={() => openCreate(null)}
+              onClick={() => {
+                if (activeTab === 'realtime') {
+                  setRealtimeCreateNonce((n) => n + 1);
+                } else {
+                  openCreate(null);
+                }
+              }}
               className="inline-flex h-9 items-center gap-1.5 rounded-full bg-primary-btn px-4 text-sm font-medium text-primary-btn-text shadow-xs transition hover:bg-primary-btn-hover"
             >
               <Plus size={16} aria-hidden="true" />
-              {t('schedules.newPlan')}
+              {activeTab === 'realtime' ? t('realtime.newFlow') : t('schedules.newPlan')}
             </button>
           </div>
         </header>
 
+        {/* Quiet Accessible Section Switcher with Active Underline Indicator */}
+        <div
+          role="tablist"
+          aria-label={t('schedules.title')}
+          onKeyDown={handleTabKeyDown}
+          className="mb-5 flex flex-nowrap items-center gap-6 overflow-x-auto border-b border-line/70"
+        >
+          <button
+            ref={plansTabRef}
+            id={plansTabId}
+            type="button"
+            role="tab"
+            tabIndex={activeTab === 'schedules' ? 0 : -1}
+            aria-selected={activeTab === 'schedules'}
+            onClick={() => setActiveTab('schedules')}
+            className={cn(
+              'relative inline-flex shrink-0 items-center gap-2 pb-2.5 text-sm transition-colors outline-none focus-visible:text-ink',
+              activeTab === 'schedules'
+                ? 'font-semibold text-ink'
+                : 'text-ink-tertiary hover:text-ink-secondary',
+            )}
+          >
+            <span>{t('schedules.tabs.plans')}</span>
+            {activeSchedules.length > 0 ? (
+              <span className="rounded-full bg-surface-muted px-1.5 py-px font-mono text-3xs text-ink-secondary tabular-nums">
+                {activeSchedules.length}
+              </span>
+            ) : null}
+            {activeTab === 'schedules' ? (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-accent"
+              />
+            ) : null}
+          </button>
+
+          <button
+            ref={realtimeTabRef}
+            id={realtimeTabId}
+            type="button"
+            role="tab"
+            tabIndex={activeTab === 'realtime' ? 0 : -1}
+            aria-selected={activeTab === 'realtime'}
+            onClick={() => setActiveTab('realtime')}
+            className={cn(
+              'relative inline-flex shrink-0 items-center gap-2 pb-2.5 text-sm transition-colors outline-none focus-visible:text-ink',
+              activeTab === 'realtime'
+                ? 'font-semibold text-ink'
+                : 'text-ink-tertiary hover:text-ink-secondary',
+            )}
+          >
+            <span>{t('schedules.tabs.realtime')}</span>
+            {activeRealtimeCount > 0 || realtimeFlows.length > 0 ? (
+              <span className="rounded-full bg-surface-muted px-1.5 py-px font-mono text-3xs text-ink-secondary tabular-nums">
+                {activeRealtimeCount}
+              </span>
+            ) : null}
+            {attentionRealtimeCount > 0 ? (
+              <span
+                aria-label={t('realtime.filters.attention')}
+                className="size-1.5 rounded-full bg-warning"
+              />
+            ) : null}
+            {activeTab === 'realtime' ? (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-accent"
+              />
+            ) : null}
+          </button>
+        </div>
+
+        {activeTab === 'realtime' ? (
+          <div role="tabpanel" aria-labelledby={realtimeTabId} tabIndex={0}>
+            <RealtimeFlowsPanel
+              assistantLabel={assistantLabel}
+              locale={locale}
+              nowMs={nowMs}
+              flows={realtimeFlows}
+              webhookBaseUrl={webhookBaseUrl}
+              error={error}
+              createRequestNonce={realtimeCreateNonce}
+              onRefresh={refreshRealtimeFlows}
+              onError={setError}
+            />
+          </div>
+        ) : (
+          <div role="tabpanel" aria-labelledby={plansTabId}>
         {/* Whisper-Quiet Single-Line Next Up Strip */}
         {nextUpcoming ? (
           <button
@@ -528,6 +681,8 @@ export function SchedulesView() {
             </div>
           )}
         </section>
+          </div>
+        )}
       </div>
 
       <ScheduleDetailDrawer

@@ -223,6 +223,22 @@ export class NotificationService {
     });
   };
 
+  notifyRealtimeAlert = (input: {
+    triggerId: string;
+    title: string;
+    body: string;
+    urgency?: 'normal' | 'high';
+  }): boolean => {
+    const category: NotificationCategory = input.urgency === 'high' ? 'question' : 'reply';
+    return this.dispatch({
+      category,
+      dedupeKey: `realtime:${input.triggerId}`,
+      title: input.title,
+      body: input.body,
+      action: { category, target: { kind: 'chat' } },
+    });
+  };
+
   notifyError = (input: {
     dedupeId: string;
     threadId?: string;

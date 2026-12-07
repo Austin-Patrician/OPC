@@ -27,6 +27,13 @@ import type {
   RouterScheduleDraft,
   RouterScheduleOccurrence,
   RouterSchedulePatch,
+  RealtimeFlow,
+  RealtimeFlowCheckRecord,
+  RealtimeFlowDraft,
+  RealtimeFlowDryRunResult,
+  RealtimeFlowPatch,
+  RealtimeFlowSpec,
+  RealtimeFlowTriggerRecord,
   ModelDefaults,
   ModelKeyScope,
   ModelOption,
@@ -176,6 +183,16 @@ export const IPC = {
     cancelSchedule: "router:cancelSchedule",
     listScheduleOccurrences: "router:listScheduleOccurrences",
     scheduleChangedEvent: "router:scheduleChanged",
+    listRealtimeFlows: "router:listRealtimeFlows",
+    createRealtimeFlow: "router:createRealtimeFlow",
+    updateRealtimeFlow: "router:updateRealtimeFlow",
+    pauseRealtimeFlow: "router:pauseRealtimeFlow",
+    deleteRealtimeFlow: "router:deleteRealtimeFlow",
+    testRealtimeFlow: "router:testRealtimeFlow",
+    listRealtimeFlowTriggers: "router:listRealtimeFlowTriggers",
+    listRealtimeFlowChecks: "router:listRealtimeFlowChecks",
+    getRealtimeWebhookBaseUrl: "router:getRealtimeWebhookBaseUrl",
+    realtimeFlowChangedEvent: "router:realtimeFlowChanged",
   },
   channels: {
     list: "channels:list",
@@ -1078,6 +1095,16 @@ export interface RouterBridge {
   cancelSchedule(id: string): Promise<RouterSchedule>;
   onScheduleChanged(listener: () => void): () => void;
   listScheduleOccurrences(id: string): Promise<RouterScheduleOccurrence[]>;
+  listRealtimeFlows(): Promise<RealtimeFlow[]>;
+  createRealtimeFlow(draft: RealtimeFlowDraft): Promise<RealtimeFlow>;
+  updateRealtimeFlow(id: string, patch: RealtimeFlowPatch): Promise<RealtimeFlow>;
+  pauseRealtimeFlow(id: string): Promise<RealtimeFlow>;
+  deleteRealtimeFlow(id: string): Promise<void>;
+  testRealtimeFlow(spec: RealtimeFlowSpec): Promise<RealtimeFlowDryRunResult>;
+  listRealtimeFlowTriggers(id: string, limit?: number): Promise<RealtimeFlowTriggerRecord[]>;
+  listRealtimeFlowChecks(id: string, limit?: number): Promise<RealtimeFlowCheckRecord[]>;
+  getRealtimeWebhookBaseUrl(): Promise<string | null>;
+  onRealtimeFlowChanged(listener: () => void): () => void;
 }
 
 /**

@@ -107,6 +107,11 @@ import { AssistantToolsService } from './assistant/assistantTools';
 import { UsageRepository } from './data/usageRepository';
 import { RouterScheduleRepository } from './data/routerScheduleRepository';
 import { ScheduleEngine } from './router/scheduleEngine';
+import { RealtimeFlowRepository } from './data/realtimeFlowRepository';
+import { createBrowserCdpObserverBridge } from './realtime/adapters/browserCdpAdapter';
+import { RealtimeWebhookServer } from './realtime/adapters/webhookServer';
+import { RealtimeEngine } from './realtime/engine';
+import { RealtimeFlowService } from './realtime/service';
 import { ObservatoryService } from './observatory/observatoryService';
 import { UpdatePrefsStore } from './update/updatePrefsStore';
 import { ReleaseClient } from './update/releaseClient';
@@ -902,6 +907,7 @@ async function bootstrap(): Promise<void> {
    */
   const triage = new TriagePolicyStore(db);
   const schedules = new RouterScheduleRepository(db);
+  const realtimeFlowRepo = new RealtimeFlowRepository(db);
 
   const channelAttachmentsDir = path.join(appPaths.userData, 'channel-attachments');
   channelManager = new ChannelManager({
@@ -937,6 +943,37 @@ async function bootstrap(): Promise<void> {
     channelManager.registerPlugin(plugin);
   }
 
+  const realtimeWebhookServer = new RealtimeWebhookServer();
+  const realtimeBrowserBridge = browserBroker
+    ? createBrowserCdpObserverBridge(browserBroker)
+    : undefined;
+  const realtimeEngine = new RealtimeEngine({
+    repo: realtimeFlowRepo,
+    network: networkClient,
+    ...(realtimeBrowserBridge ? { browserBridge: realtimeBrowserBridge } : {}),
+    webhookServer: realtimeWebhookServer,
+    faults: systemEvents,
+    onEventEnqueued: () => wakeRouter(),
+    notifyDesktop: (input) =>
+      notifications.notifyRealtimeAlert({
+        triggerId: input.triggerId,
+        title: input.title,
+        body: input.body,
+        urgency: input.urgency,
+      }),
+    sendChannelMessage: (input) =>
+      channelManager
+        ? channelManager.sendProactiveMessage(input)
+        : Promise.resolve({ ok: false, error: '渠道服务未就绪' }),
+  });
+  const realtimeFlows = new RealtimeFlowService({
+    repo: realtimeFlowRepo,
+    engine: realtimeEngine,
+    network: networkClient,
+    ...(realtimeBrowserBridge ? { browserBridge: realtimeBrowserBridge } : {}),
+    webhookServer: realtimeWebhookServer,
+  });
+
   /**
    * Router：一个真的会话。
    *
@@ -970,6 +1007,7 @@ async function bootstrap(): Promise<void> {
     personalPreferences: () => companyService.getPersonalPreferences(),
     workerCapabilities: () => work?.routerCapabilities() ?? [],
     schedules,
+    realtimeFlows,
     openLine: createLineOpener({
       threads,
       createTask: work!.createTask,
@@ -1473,6 +1511,7 @@ async function bootstrap(): Promise<void> {
     remoteEventHub,
     triage,
     schedules,
+    realtimeFlows,
     watchdog: {
       incidents: watchdogIncidents,
       actions: watchdogActions,
@@ -1858,12 +1897,14 @@ async function bootstrap(): Promise<void> {
       },
     });
     scheduleEngine.start();
+    realtimeFlows.start();
 
     // Drain any pending events left over from a prior crash without requiring periodic polling.
     if (threads.listPendingEvents(1).length > 0) {
       pushTick();
     }
 
+    asyncQuitCleanups.push(() => realtimeFlows.stop());
     syncQuitCleanups.push(() => {
       scheduleEngine?.stop();
       watcher.stop();
@@ -1933,6 +1974,7 @@ async function bootstrap(): Promise<void> {
   const onSystemResume = () => {
     publishWallpaperPowerState({ systemSuspended: false });
     scheduleEngine?.reconcile('system-resume');
+    realtimeFlows.reconcile('system-resume');
     if (routerRetryTimer !== null || threads.listPendingEvents(1).length > 0) {
       clearRouterRetry();
       pushTick();
@@ -1944,6 +1986,7 @@ async function bootstrap(): Promise<void> {
   const onUnlockScreen = () => {
     publishWallpaperPowerState({ systemSuspended: false });
     scheduleEngine?.reconcile('unlock-screen');
+    realtimeFlows.reconcile('unlock-screen');
   };
   const onBattery = () => publishWallpaperPowerState({ onBattery: true });
   const onAc = () => publishWallpaperPowerState({ onBattery: false });

@@ -12,7 +12,7 @@ import type { CompanyDatabase } from '../data/companyDatabase';
 
 const KEY = 'router.triage';
 
-const SOURCES: readonly TriggerSource[] = ['im', 'folder', 'manual', 'calendar', 'github'];
+const SOURCES: readonly TriggerSource[] = ['im', 'folder', 'manual', 'calendar', 'github', 'realtime'];
 
 /**
  * 把库里的（或者界面传来的）半份策略补成一份完整的。

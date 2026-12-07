@@ -416,6 +416,28 @@ const bridge: OpcBridge = {
       ipcRenderer.on(IPC.router.scheduleChangedEvent, handler);
       return () => ipcRenderer.removeListener(IPC.router.scheduleChangedEvent, handler);
     },
+    listRealtimeFlows: () => ipcRenderer.invoke(IPC.router.listRealtimeFlows),
+    createRealtimeFlow: (draft: unknown) =>
+      ipcRenderer.invoke(IPC.router.createRealtimeFlow, draft),
+    updateRealtimeFlow: (id: string, patch: unknown) =>
+      ipcRenderer.invoke(IPC.router.updateRealtimeFlow, id, patch),
+    pauseRealtimeFlow: (id: string) =>
+      ipcRenderer.invoke(IPC.router.pauseRealtimeFlow, id),
+    deleteRealtimeFlow: (id: string) =>
+      ipcRenderer.invoke(IPC.router.deleteRealtimeFlow, id),
+    testRealtimeFlow: (spec: unknown) =>
+      ipcRenderer.invoke(IPC.router.testRealtimeFlow, spec),
+    listRealtimeFlowTriggers: (id: string, limit?: number) =>
+      ipcRenderer.invoke(IPC.router.listRealtimeFlowTriggers, id, limit),
+    listRealtimeFlowChecks: (id: string, limit?: number) =>
+      ipcRenderer.invoke(IPC.router.listRealtimeFlowChecks, id, limit),
+    getRealtimeWebhookBaseUrl: () =>
+      ipcRenderer.invoke(IPC.router.getRealtimeWebhookBaseUrl),
+    onRealtimeFlowChanged: (listener: () => void) => {
+      const handler = () => listener();
+      ipcRenderer.on(IPC.router.realtimeFlowChangedEvent, handler);
+      return () => ipcRenderer.removeListener(IPC.router.realtimeFlowChangedEvent, handler);
+    },
   },
   watchdog: {
     incidents: () => ipcRenderer.invoke(IPC.watchdog.incidents),

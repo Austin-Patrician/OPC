@@ -23,7 +23,7 @@ export interface SqliteProbe {
 }
 
 const REPAIRED_SCHEMA_SETTING_KEY = 'db.repaired_schema_version';
-const REPAIRED_SCHEMA_REVISION = 3;
+const REPAIRED_SCHEMA_REVISION = 4;
 
 function schemaRepairStamp(db: CompanyDatabase): string {
   const schemaVersion = Number(db.pragma('schema_version', { simple: true }));
@@ -78,9 +78,107 @@ export function openCompanyDatabase(file: string): CompanyDatabase {
   repairOwnershipColumns(db);
   ensureScopedProviderCredentialsTable(db);
   ensureRemoteTables(db);
+  repairTriggerSourceConstraint(db);
+  ensureRealtimeFlowTables(db);
   ensurePerformanceIndexes(db);
   markSchemaRepaired(db);
   return db;
+}
+
+/**
+ * Widens `event.source` and `thread.source` CHECK constraints to allow `'realtime'`.
+ * Kept idempotent and outside `SCHEMA_VERSION` migrations to avoid running destructive V59.
+ */
+export function repairTriggerSourceConstraint(db: CompanyDatabase): boolean {
+  const sources = ['manual', 'folder', 'calendar', 'github', 'im', 'realtime'];
+  let repairedAny = false;
+
+  for (const tableName of ['event', 'thread'] as const) {
+    const row = db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get(tableName) as { sql: string } | undefined;
+    if (!row?.sql || row.sql.includes("'realtime'")) continue;
+
+    const sourceCheck = /CHECK\s*\(\s*source\s+IN\s*\(([^)]*)\)\s*\)/i.exec(row.sql);
+    if (!sourceCheck) continue;
+
+    const rebuildName = `${tableName}_rebuild`;
+    const rebuilt = row.sql
+      .replace(new RegExp(`^CREATE TABLE\\s+["']?${tableName}["']?`, 'i'), `CREATE TABLE ${rebuildName}`)
+      .replace(sourceCheck[0], `CHECK (source IN (${sources.map((s) => `'${s}'`).join(',')}))`);
+
+    const indexes = (
+      db
+        .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL")
+        .all(tableName) as { name: string; sql: string }[]
+    ).filter((index) => !/^sqlite_autoindex/.test(index.name));
+
+    db.pragma('foreign_keys = OFF');
+    try {
+      db.exec('BEGIN');
+      db.exec(rebuilt);
+      db.exec(`INSERT INTO ${rebuildName} SELECT * FROM ${tableName}`);
+      db.exec(`DROP TABLE ${tableName}`);
+      db.exec(`ALTER TABLE ${rebuildName} RENAME TO ${tableName}`);
+      for (const index of indexes) db.exec(index.sql);
+      db.exec('COMMIT');
+      repairedAny = true;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw new Error(`重建 ${tableName} 表以放宽 source 约束失败：${String(error)}`, { cause: error });
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
+  }
+
+  return repairedAny;
+}
+
+/**
+ * Ensures generic real-time reactive workflow tables exist (idempotent).
+ * Kept outside `SCHEMA_VERSION` migrations to avoid touching legacy pending V59.
+ */
+export function ensureRealtimeFlowTables(db: CompanyDatabase): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS realtime_flow (
+      id            TEXT PRIMARY KEY,
+      title         TEXT NOT NULL,
+      description   TEXT,
+      status        TEXT NOT NULL CHECK (status IN ('active','paused','needs_attention','completed','error')),
+      spec_json     TEXT NOT NULL,
+      trigger_count INTEGER NOT NULL DEFAULT 0,
+      created_at    INTEGER NOT NULL,
+      updated_at    INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_realtime_flow_status
+      ON realtime_flow(status, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS realtime_flow_state (
+      flow_id             TEXT PRIMARY KEY REFERENCES realtime_flow(id) ON DELETE CASCADE,
+      last_sample_json    TEXT,
+      prev_sample_json    TEXT,
+      is_condition_met    INTEGER NOT NULL DEFAULT 0,
+      consecutive_matches INTEGER NOT NULL DEFAULT 0,
+      last_checked_at     INTEGER,
+      last_triggered_at   INTEGER,
+      consecutive_errors  INTEGER NOT NULL DEFAULT 0,
+      last_error          TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS realtime_flow_trigger (
+      id                   TEXT PRIMARY KEY,
+      flow_id              TEXT NOT NULL REFERENCES realtime_flow(id) ON DELETE CASCADE,
+      triggered_at         INTEGER NOT NULL,
+      event_id             TEXT UNIQUE REFERENCES event(id),
+      summary              TEXT NOT NULL,
+      sample_json          TEXT,
+      prev_sample_json     TEXT,
+      matched_reasons_json TEXT NOT NULL,
+      delivered_fast       INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_realtime_flow_trigger_recent
+      ON realtime_flow_trigger(flow_id, triggered_at DESC);
+  `);
 }
 
 /**

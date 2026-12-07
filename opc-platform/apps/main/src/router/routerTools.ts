@@ -3,10 +3,17 @@ import { Type } from 'typebox';
 import type {
   ChannelTargetView,
   ChatContentBlock,
+  RealtimeFlow,
+  RealtimeFlowDraft,
+  RealtimeFlowDryRunResult,
+  RealtimeFlowPatch,
+  RealtimeFlowSpec,
   RouterResponse,
+  RouterSchedule,
+  RouterScheduleDraft,
+  RouterSchedulePatch,
   TaskContract,
 } from '@opc/shared/domain';
-import type { RouterSchedule, RouterScheduleDraft, RouterSchedulePatch } from '@opc/shared/domain';
 import { recallView } from './inline';
 import { renderRouterWorkerCapabilities, type RouterWorkerCapability } from './routerCapabilities';
 import { createAssistantToolsExtension } from '../assistant/assistantTools';
@@ -152,6 +159,14 @@ export interface RouterToolDeps {
     update(id: string, patch: RouterSchedulePatch): RouterSchedule;
     cancel(id: string): RouterSchedule;
   };
+  realtimeFlows?: {
+    test(spec: RealtimeFlowSpec): Promise<RealtimeFlowDryRunResult>;
+    create(draft: RealtimeFlowDraft): RealtimeFlow;
+    list(): RealtimeFlow[];
+    update(id: string, patch: RealtimeFlowPatch): RealtimeFlow;
+    pause(id: string): RealtimeFlow;
+    delete(id: string): boolean;
+  };
   channels?: {
     listTargets(): ChannelTargetView[];
     sendMessage(input: {
@@ -208,6 +223,10 @@ export function createRouterTools(deps: RouterToolDeps) {
           '用户通过聊天上传的附件，在调用 open_line_of_work / continue_line / steer_line 时系统会自动复制文件本体到目标工作区的 inputs/ 目录，执行体可直接读取；不要向用户声称“只收到本地路径/无法访问 D 盘”或要求用户手动拖文件到工作区。',
           '用户明确要求未来某个时间提醒或重复检查时，用 create_schedule 建立计划；用户没有给出必要日期、时间或时区时先询问。',
           '定时请求到期后视作用户预先安排的输入，结合届时上下文决定是否 open_line_of_work；不要只因为计划到期就盲目执行过时或失去意义的请求。',
+          '用户要求持续监听条件变化、实时盯盘、告警检测或持续观测接口/WebSocket/文件日志并在满足条件时回调处理时，使用泛型的 create_realtime_flow（Source -> Extract -> Evaluate -> Policy -> Reaction），不要用 create_schedule 轮询。',
+          '配置实时流前若未知真实数据源端点、提取字段路径或正则结构，先通过 open_line_of_work 派调研执行体探明验证后再编写 spec；激活前务必先用 test_realtime_flow 试跑确认采样字段正确。',
+          'browser_cdp 源仅用于受控只读网页观测与触发时聚焦窗口（focusBrowserOnTrigger）；遇到登录页或人机验证会自动暂停转 needs_attention 交由人工接管，严禁尝试绕过验证或自动下单支付。',
+          '收到 realtime.triggered 回调事件时，结合当前采样数据、上下文记忆与工具能力研判分析再答复或派活，必要时调用 update_realtime_flow / pause_realtime_flow / delete_realtime_flow 动态更新阈值或收尾。',
           '收到来自飞书、钉钉、Slack 等外部渠道的消息且带有 reply_target 时，调用 reply_to_user 并传入对应的 reply_target 即可原路回复该会话；如需主动向外部群/频道或联系人推送消息（例如定时汇报），先用 channel_list_targets 查询真实已知地址，再用 channel_send_message 发送，禁止编造外部会话地址。',
           '',
           '## 你要记得',
@@ -293,6 +312,7 @@ export function createRouterTools(deps: RouterToolDeps) {
       ...(deps.assistantTools ? createAssistantToolsExtension(deps.assistantTools).tools ?? [] : []),
       ...(githubExtension?.tools ?? []),
       ...(deps.schedules ? scheduleTools(deps.schedules) : []),
+      ...(deps.realtimeFlows ? realtimeFlowTools(deps.realtimeFlows) : []),
       ...(deps.channels ? channelTools(deps.channels) : []),
       defineTool({
         name: 'open_line_of_work',
@@ -848,6 +868,308 @@ function scheduleTools(service: NonNullable<RouterToolDeps['schedules']>) {
         } catch (error) {
           return fail(`取消计划失败：${error instanceof Error ? error.message : String(error)}`);
         }
+      },
+    }),
+  ];
+}
+
+function realtimeFlowTools(service: NonNullable<RouterToolDeps['realtimeFlows']>) {
+  const sourceSchema = Type.Union([
+    Type.Object({
+      kind: Type.Literal('http'),
+      url: Type.String({ description: 'HTTP/HTTPS 数据源地址。' }),
+      method: Type.Optional(Type.Union([Type.Literal('GET'), Type.Literal('POST')])),
+      headers: Type.Optional(Type.Record(Type.String(), Type.String())),
+      body: Type.Optional(Type.String()),
+      intervalMs: Type.Number({ description: '轮询间隔（毫秒），最小 3000。' }),
+      timeoutMs: Type.Optional(Type.Number()),
+      responseType: Type.Optional(Type.Union([Type.Literal('json'), Type.Literal('text')])),
+    }),
+    Type.Object({
+      kind: Type.Literal('websocket'),
+      url: Type.String({ description: 'ws:// 或 wss:// WebSocket 地址。' }),
+      headers: Type.Optional(Type.Record(Type.String(), Type.String())),
+      subscribeMessages: Type.Optional(Type.Array(Type.String())),
+      heartbeatMessage: Type.Optional(Type.String()),
+      heartbeatIntervalMs: Type.Optional(Type.Number()),
+      reconnectBaseMs: Type.Optional(Type.Number()),
+      reconnectMaxMs: Type.Optional(Type.Number()),
+    }),
+    Type.Object({
+      kind: Type.Literal('fs'),
+      path: Type.String({ description: '本地文件或目录绝对路径。' }),
+      mode: Type.Union([Type.Literal('dir_watch'), Type.Literal('file_tail')]),
+      glob: Type.Optional(Type.String({ description: 'dir_watch 时可选文件名 glob，如 *.log 或 *.json。' })),
+    }),
+    Type.Object({
+      kind: Type.Literal('sse'),
+      url: Type.String({ description: 'HTTP/HTTPS Server-Sent Events (text/event-stream) 流地址。' }),
+      headers: Type.Optional(Type.Record(Type.String(), Type.String())),
+      eventTypes: Type.Optional(Type.Array(Type.String())),
+      reconnectBaseMs: Type.Optional(Type.Number()),
+      reconnectMaxMs: Type.Optional(Type.Number()),
+    }),
+    Type.Object({
+      kind: Type.Literal('webhook'),
+      pathKey: Type.String({ description: '本地回环接收路径标识（2-64位字母数字/下划线/连字符），完整地址由试跑返回。' }),
+      secret: Type.Optional(Type.String({ description: '可选鉴权密钥（调用方通过 X-Buddy-Token 或 Bearer 携带）。' })),
+    }),
+    Type.Object({
+      kind: Type.Literal('browser_cdp'),
+      url: Type.String({ description: '受控只读浏览器观测网页 URL（仅在托管/接管浏览器模式下可用）。' }),
+      intervalMs: Type.Number({ description: '页面只读检查间隔（毫秒），最小 15000。' }),
+      reloadOnPoll: Type.Optional(Type.Boolean({ description: '每次轮询是否刷新页面（默认 true；SPA 动态页面可设 false）。' })),
+      waitAfterLoadMs: Type.Optional(Type.Number({ description: '加载或刷新后等待页面稳定的毫秒数（0-10000）。' })),
+    }),
+  ]);
+
+  const extractFieldSchema = Type.Union([
+    Type.Object({
+      name: Type.String({ description: '提取后的标量字段名（字母/下划线开头标识符）。' }),
+      kind: Type.Literal('json_path'),
+      path: Type.String({ description: 'JSONPath，如 $.price 或 $.data.items[0].last。' }),
+      coerce: Type.Optional(Type.Union([Type.Literal('number'), Type.Literal('string'), Type.Literal('boolean')])),
+    }),
+    Type.Object({
+      name: Type.String(),
+      kind: Type.Literal('regex'),
+      pattern: Type.String(),
+      flags: Type.Optional(Type.String()),
+      group: Type.Optional(Type.Union([Type.Number(), Type.String()])),
+      coerce: Type.Optional(Type.Union([Type.Literal('number'), Type.Literal('string'), Type.Literal('boolean')])),
+    }),
+    Type.Object({
+      name: Type.String(),
+      kind: Type.Literal('css_selector'),
+      selector: Type.String({ description: '仅 browser_cdp 可用：页面 CSS 选择器。' }),
+      attr: Type.Optional(Type.String({ description: '提取属性名；省略则读取 textContent。' })),
+      mode: Type.Optional(Type.Union([Type.Literal('text'), Type.Literal('exists'), Type.Literal('count')])),
+      coerce: Type.Optional(Type.Union([Type.Literal('number'), Type.Literal('string'), Type.Literal('boolean')])),
+    }),
+    Type.Object({
+      name: Type.String(),
+      kind: Type.Literal('meta'),
+      prop: Type.Union([
+        Type.Literal('status'),
+        Type.Literal('latencyMs'),
+        Type.Literal('length'),
+        Type.Literal('hash'),
+        Type.Literal('filename'),
+        Type.Literal('line'),
+      ]),
+    }),
+  ]);
+
+  const specSchema = Type.Object({
+    source: sourceSchema,
+    extract: Type.Object({
+      fields: Type.Array(extractFieldSchema, { minItems: 1 }),
+      derived: Type.Optional(
+        Type.Array(
+          Type.Object({
+            name: Type.String(),
+            expr: Type.String({
+              description: '安全四则与函数表达式（无 eval），如 price - cost 或 pctDiff(curr, base)，支持 abs/min/max/round/pctDiff。',
+            }),
+          }),
+        ),
+      ),
+    }),
+    evaluate: Type.Object(
+      {
+        op: Type.String({
+          description:
+            '确定性条件操作符：all/any/not/eq/neq/gt/gte/lt/lte/between/cross_above/cross_below/window_delta/window_pct_change/changed/transition/contains/not_contains/matches/silence。',
+        }),
+      },
+      {
+        additionalProperties: true,
+        description:
+          '声明式条件 AST，例如 { op:"cross_below", field:"price", threshold:100, hysteresis:0.5 }、{ op:"window_pct_change", field:"price", windowMs:300000, direction:"down", threshold:3 } 或 { op:"all", conditions:[...] }。',
+      },
+    ),
+    policy: Type.Optional(
+      Type.Object({
+        timezone: Type.Optional(Type.String()),
+        activeWindows: Type.Optional(
+          Type.Array(
+            Type.Object({
+              daysOfWeek: Type.Optional(Type.Array(Type.Number())),
+              start: Type.String(),
+              end: Type.String(),
+            }),
+          ),
+        ),
+        startsAt: Type.Optional(Type.Number()),
+        expiresAt: Type.Optional(Type.Number()),
+        triggerMode: Type.Optional(
+          Type.Union([Type.Literal('edge'), Type.Literal('level'), Type.Literal('every_change')]),
+        ),
+        consecutiveMatches: Type.Optional(Type.Number()),
+        cooldownMs: Type.Optional(Type.Number()),
+        maxTriggers: Type.Optional(Type.Number()),
+        maxConsecutiveErrors: Type.Optional(Type.Number()),
+      }),
+    ),
+    reaction: Type.Object({
+      mode: Type.Union([
+        Type.Literal('notify_direct'),
+        Type.Literal('router_analyze'),
+        Type.Literal('notify_and_analyze'),
+      ]),
+      urgency: Type.Optional(Type.Union([Type.Literal('normal'), Type.Literal('high')])),
+      callbackInstruction: Type.Optional(Type.String()),
+      threadKey: Type.Optional(Type.String()),
+      notifyTitleTemplate: Type.Optional(Type.String()),
+      notifyBodyTemplate: Type.Optional(Type.String()),
+      channelAddress: Type.Optional(Type.String()),
+      focusBrowserOnTrigger: Type.Optional(
+        Type.Boolean({ description: 'browser_cdp 触发时是否立即聚焦该浏览器窗口与标签页以便人工接管。' }),
+      ),
+    }),
+  });
+
+  const formatDryRun = (res: RealtimeFlowDryRunResult): string => {
+    const lines = [
+      `探测耗时：${res.latencyMs}ms`,
+      ...(res.webhookEndpointUrl ? [`Webhook 接收地址：${res.webhookEndpointUrl}`] : []),
+      ...(res.sample ? [`提取采样：${JSON.stringify(res.sample)}`] : []),
+      ...(res.matched !== undefined ? [`当前条件试算：${res.matched ? '命中' : '未命中'}`] : []),
+      ...(res.matchedReasons?.length ? [`命中说明：${res.matchedReasons.join('；')}`] : []),
+      ...(res.warnings.length ? [`提示：${res.warnings.join(' | ')}`] : []),
+      ...(res.rawPreview ? [`原始预览：${res.rawPreview.slice(0, 240)}`] : []),
+    ];
+    return lines.join('\n');
+  };
+
+  return [
+    defineTool({
+      name: 'test_realtime_flow',
+      description: '对泛型的实时工作流 spec 做一次真实数据源干跑采样与字段/条件验证，不落库启动。',
+      parameters: Type.Object({ spec: specSchema }),
+      execute: async (args) => {
+        try {
+          const result = await service.test(args.spec as unknown as RealtimeFlowSpec);
+          if (!result.ok) {
+            return fail(`实时工作流试跑失败：${result.error ?? '未知错误'}\n${formatDryRun(result)}`);
+          }
+          return ok(`实时工作流试跑通过。\n${formatDryRun(result)}`);
+        } catch (error) {
+          return fail(`试跑异常：${error instanceof Error ? error.message : String(error)}`);
+        }
+      },
+    }),
+    defineTool({
+      name: 'create_realtime_flow',
+      description:
+        '创建并激活一个持续运行的泛型实时工作流（0 Token 在后台确定性感知、提取、求值，命中条件后按 reaction 快速提醒或回调 Router 分析）。默认先试跑验证，探测失败则拒绝创建。',
+      parameters: Type.Object({
+        title: Type.String({ description: '实时工作流的简短名称。' }),
+        description: Type.Optional(Type.String()),
+        spec: specSchema,
+        verify_before_create: Type.Optional(
+          Type.Boolean({ description: '创建前是否先试跑一次数据源，默认 true；仅在确认无需前置探测时设 false。' }),
+        ),
+      }),
+      execute: async (args) => {
+        try {
+          const spec = args.spec as unknown as RealtimeFlowSpec;
+          let probeNote = '';
+          if (args.verify_before_create !== false) {
+            const dry = await service.test(spec);
+            if (!dry.ok) {
+              return fail(`创建前试跑失败，未创建监控流：${dry.error ?? '未知错误'}\n${formatDryRun(dry)}`);
+            }
+            probeNote = `\n${formatDryRun(dry)}`;
+          }
+          const created = service.create({
+            title: args.title,
+            ...(args.description ? { description: args.description } : {}),
+            spec,
+          });
+          return ok(`已创建并启用实时工作流「${created.title}」（ID: ${created.id}）。${probeNote}`, {
+            flowId: created.id,
+          });
+        } catch (error) {
+          return fail(`创建实时工作流失败：${error instanceof Error ? error.message : String(error)}`);
+        }
+      },
+    }),
+    defineTool({
+      name: 'list_realtime_flows',
+      description: '查看当前实时工作流列表、状态、触发次数、最近采样和错误信息。',
+      parameters: Type.Object({
+        include_finished: Type.Optional(Type.Boolean()),
+      }),
+      execute: async (args) => {
+        const rows = service
+          .list()
+          .filter((row) => args.include_finished || ['active', 'paused', 'needs_attention', 'error'].includes(row.status));
+        if (rows.length === 0) return ok('当前没有实时工作流。');
+        const lines = rows.map((row) => {
+          const src = row.spec.source;
+          const cadence =
+            src.kind === 'http' || src.kind === 'browser_cdp'
+              ? `每 ${Math.round(src.intervalMs / 1000)}s 轮询`
+              : src.kind;
+          const checks = (row.checkCount ?? 0) > 0 ? ` · 本次已巡检 ${row.checkCount} 次` : '';
+          const sample = row.state.lastSample ? JSON.stringify(row.state.lastSample) : '暂无采样';
+          const err = row.state.lastError ? ` · 最近错误：${row.state.lastError}` : '';
+          return `${row.id} · ${row.title} · ${row.status} · ${cadence}${checks} · 已触发 ${row.triggerCount} 次 · 最近采样：${sample}${err}`;
+        });
+        return ok(lines.join('\n'));
+      },
+    }),
+    defineTool({
+      name: 'update_realtime_flow',
+      description: '修改实时工作流的名称、spec 规则，或切换状态（active / paused / completed）。',
+      parameters: Type.Object({
+        flow_id: Type.String(),
+        title: Type.Optional(Type.String()),
+        description: Type.Optional(Type.String()),
+        status: Type.Optional(
+          Type.Union([Type.Literal('active'), Type.Literal('paused'), Type.Literal('completed')]),
+        ),
+        spec: Type.Optional(specSchema),
+      }),
+      execute: async (args) => {
+        try {
+          const updated = service.update(args.flow_id, {
+            ...(args.title !== undefined ? { title: args.title } : {}),
+            ...(args.description !== undefined ? { description: args.description } : {}),
+            ...(args.status !== undefined ? { status: args.status } : {}),
+            ...(args.spec !== undefined ? { spec: args.spec as unknown as RealtimeFlowSpec } : {}),
+          });
+          return ok(`已更新实时工作流「${updated.title}」，当前状态：${updated.status}。`, {
+            flowId: updated.id,
+          });
+        } catch (error) {
+          return fail(`更新实时工作流失败：${error instanceof Error ? error.message : String(error)}`);
+        }
+      },
+    }),
+    defineTool({
+      name: 'pause_realtime_flow',
+      description: '暂停指定的实时工作流（停止后台轮询/长连接但保留配置和历史）。',
+      parameters: Type.Object({ flow_id: Type.String() }),
+      execute: async (args) => {
+        try {
+          const paused = service.pause(args.flow_id);
+          return ok(`已暂停实时工作流「${paused.title}」。`, { flowId: paused.id });
+        } catch (error) {
+          return fail(`暂停失败：${error instanceof Error ? error.message : String(error)}`);
+        }
+      },
+    }),
+    defineTool({
+      name: 'delete_realtime_flow',
+      description: '永久删除指定的实时工作流及运行历史。',
+      parameters: Type.Object({ flow_id: Type.String() }),
+      execute: async (args) => {
+        const deleted = service.delete(args.flow_id);
+        return deleted
+          ? ok(`已删除实时工作流 ${args.flow_id}。`)
+          : fail(`未找到实时工作流：${args.flow_id}`);
       },
     }),
   ];

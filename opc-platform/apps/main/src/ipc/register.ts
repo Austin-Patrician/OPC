@@ -41,6 +41,9 @@ import type {
   RouterContextStats,
   RouterScheduleDraft,
   RouterSchedulePatch,
+  RealtimeFlowDraft,
+  RealtimeFlowPatch,
+  RealtimeFlowSpec,
   ObservatoryRouterEvent,
   WallpaperPowerState,
   NotificationContextUpdate,
@@ -118,6 +121,7 @@ import type { PiSkillHost } from "../skills/host";
 import type { SkillPackService } from "../skills/packs";
 import type { WorkService } from "../work/workService";
 import type { BillingSettingsService } from "../work/billingSettings";
+import type { RealtimeFlowService } from "../realtime/service";
 import type { BrowserBroker } from "../browser/broker";
 import type { DesktopBroker } from "../desktop/broker";
 import type { DouyinBroker } from "../douyin/broker";
@@ -195,6 +199,7 @@ interface RegisterOptions {
   /** 两层过滤的策略（设置 → 通用 → 调度）：写进 `app_setting`，调度每轮读。 */
   triage: TriagePolicyStore;
   schedules: RouterScheduleRepository;
+  realtimeFlows?: RealtimeFlowService;
   /** 外部应用渠道（飞书等）。 */
   channels: ChannelManager;
   /** Pi 扩展的发现、加载与开关；扫描只读文件，加载才执行代码。 */
@@ -261,6 +266,7 @@ export function registerIpc({
   skillPacks,
   triage,
   schedules,
+  realtimeFlows,
   channels,
   watchdog,
   browser,
@@ -316,6 +322,9 @@ export function registerIpc({
     remoteEventHub?.publish('router:scheduleChanged', undefined);
   };
   const unsubscribeSchedules = schedules.subscribe(broadcastSchedules);
+  const unsubscribeRealtimeFlows = realtimeFlows?.subscribe(() => {
+    broadcast(IPC.router.realtimeFlowChangedEvent, undefined);
+  });
 
   /** IPC may deliver a Uint8Array, an ArrayBuffer or another view. */
   const toBytes = (value: unknown): Uint8Array | undefined => {
@@ -1398,6 +1407,48 @@ export function registerIpc({
     if (typeof id !== 'string') throw new Error('router:cancelSchedule 参数非法');
     return schedules.cancel(id);
   });
+  if (realtimeFlows) {
+    ipcMain.handle(IPC.router.listRealtimeFlows, () => realtimeFlows.list());
+    ipcMain.handle(IPC.router.createRealtimeFlow, (_event, draft: unknown) => {
+      if (!draft || typeof draft !== 'object' || Array.isArray(draft)) {
+        throw new Error('router:createRealtimeFlow 参数非法');
+      }
+      return realtimeFlows.create(draft as RealtimeFlowDraft);
+    });
+    ipcMain.handle(IPC.router.updateRealtimeFlow, (_event, id: unknown, patch: unknown) => {
+      if (typeof id !== 'string' || !patch || typeof patch !== 'object' || Array.isArray(patch)) {
+        throw new Error('router:updateRealtimeFlow 参数非法');
+      }
+      return realtimeFlows.update(id, patch as RealtimeFlowPatch);
+    });
+    ipcMain.handle(IPC.router.pauseRealtimeFlow, (_event, id: unknown) => {
+      if (typeof id !== 'string') throw new Error('router:pauseRealtimeFlow 参数非法');
+      return realtimeFlows.pause(id);
+    });
+    ipcMain.handle(IPC.router.deleteRealtimeFlow, (_event, id: unknown) => {
+      if (typeof id !== 'string') throw new Error('router:deleteRealtimeFlow 参数非法');
+      return realtimeFlows.delete(id);
+    });
+    ipcMain.handle(IPC.router.testRealtimeFlow, (_event, spec: unknown) => {
+      if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+        throw new Error('router:testRealtimeFlow 参数非法');
+      }
+      return realtimeFlows.test(spec as RealtimeFlowSpec);
+    });
+    ipcMain.handle(IPC.router.listRealtimeFlowTriggers, (_event, id: unknown, limit: unknown) => {
+      if (typeof id !== 'string') throw new Error('router:listRealtimeFlowTriggers 参数非法');
+      const safeLimit = typeof limit === 'number' ? limit : undefined;
+      return realtimeFlows.listTriggers(id, safeLimit);
+    });
+    ipcMain.handle(IPC.router.listRealtimeFlowChecks, (_event, id: unknown, limit: unknown) => {
+      if (typeof id !== 'string') throw new Error('router:listRealtimeFlowChecks 参数非法');
+      const safeLimit = typeof limit === 'number' ? limit : undefined;
+      return realtimeFlows.listChecks(id, safeLimit);
+    });
+    ipcMain.handle(IPC.router.getRealtimeWebhookBaseUrl, () =>
+      realtimeFlows.getWebhookBaseUrl(),
+    );
+  }
 
   // Watchdog（W7）：看 + 问 + 调规则。没有"修"——修复由它自己按白名单发起。
   ipcMain.handle(IPC.watchdog.incidents, () =>
@@ -2535,6 +2586,7 @@ export function registerIpc({
     unsubscribeWork();
     unsubscribeUsage();
     unsubscribeSchedules();
+    unsubscribeRealtimeFlows?.();
     unsubscribeSkills();
     unsubscribeDouyin?.();
     ipcMain.removeHandler(IPC.skills.list);
@@ -2566,6 +2618,21 @@ export function registerIpc({
     ipcMain.removeHandler(IPC.billing.get);
     for (const channel of [IPC.router.listSchedules, IPC.router.createSchedule, IPC.router.updateSchedule,
       IPC.router.cancelSchedule, IPC.router.listScheduleOccurrences]) ipcMain.removeHandler(channel);
+    if (realtimeFlows) {
+      for (const channel of [
+        IPC.router.listRealtimeFlows,
+        IPC.router.createRealtimeFlow,
+        IPC.router.updateRealtimeFlow,
+        IPC.router.pauseRealtimeFlow,
+        IPC.router.deleteRealtimeFlow,
+        IPC.router.testRealtimeFlow,
+        IPC.router.listRealtimeFlowTriggers,
+        IPC.router.listRealtimeFlowChecks,
+        IPC.router.getRealtimeWebhookBaseUrl,
+      ]) {
+        ipcMain.removeHandler(channel);
+      }
+    }
     ipcMain.removeHandler(IPC.billing.update);
     ipcMain.removeHandler(IPC.usage.report);
     ipcMain.removeHandler(IPC.usage.exportCsv);

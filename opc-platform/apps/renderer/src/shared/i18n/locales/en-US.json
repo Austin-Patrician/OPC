@@ -1673,7 +1673,8 @@
         "folder": "Folder",
         "manual": "Attention queue",
         "calendar": "Calendar",
-        "github": "GitHub"
+        "github": "GitHub",
+        "realtime": "Realtime"
       },
       "semanticTitle": "Semantic pre-filter (model call)",
       "semanticDesc": "Decides, for events that passed the rule filter, whether they are worth the assistant's attention.",
@@ -3127,6 +3128,10 @@
   "schedules": {
     "title": "Schedules",
     "subtitle": "{{assistant}} runs reminders, check-ins and recurring tasks on time automatically.",
+    "tabs": {
+      "plans": "Schedules",
+      "realtime": "Live Watchers"
+    },
     "refresh": "Refresh",
     "newPlan": "New schedule",
     "spotlight": {
@@ -3254,6 +3259,102 @@
         "title": "One-time reminder",
         "instruction": "Remind me to handle this scheduled task and surface any helpful context."
       }
+    }
+  },
+  "realtime": {
+    "title": "Live Watchers",
+    "subtitle": "{{assistant}} watches signals continuously at zero token cost and reacts the moment conditions fire.",
+    "newFlow": "New watcher",
+    "refresh": "Refresh",
+    "filters": {
+      "all": "All",
+      "active": "Active",
+      "attention": "Attention",
+      "paused": "Paused",
+      "finished": "Ended"
+    },
+    "searchPlaceholder": "Search title, target or condition…",
+    "clearSearch": "Clear search",
+    "status": {
+      "active": "Watching",
+      "paused": "Paused",
+      "needs_attention": "Needs attention",
+      "error": "Error",
+      "completed": "Completed"
+    },
+    "sources": {
+      "http": "HTTP Poll",
+      "websocket": "WebSocket",
+      "sse": "SSE Stream",
+      "webhook": "Webhook",
+      "fs": "File / Log",
+      "browser_cdp": "Browser Page"
+    },
+    "reactions": {
+      "notify_direct": "Fast alert",
+      "router_analyze": "Router analysis",
+      "notify_and_analyze": "Alert + Analysis"
+    },
+    "waitingSample": "Waiting for first sample…",
+    "triggersCount": "{{count}} triggers",
+    "checksCount": "{{count}} checks",
+    "noTriggersYet": "No triggers yet",
+    "lastChecked": "Sampled {{time}}",
+    "pollingInterval": "Polling interval",
+    "probeAndResume": "Test & resume",
+    "probeNow": "Test probe",
+    "probing": "Testing…",
+    "probeSuccess": "Probe passed ({{ms}}ms)",
+    "copyWebhook": "Copy Webhook URL",
+    "copied": "Copied",
+    "latestSample": "Latest sample",
+    "previousSample": "Previous sample",
+    "checkHistory": "Check log",
+    "triggerHistory": "Trigger history",
+    "noChecksYetActive": "Waiting for next check (keeps latest 30 this session)",
+    "noChecksYetPaused": "Watcher is paused; resume to record checks",
+    "checkOutcome": {
+      "sampled": "Sampled",
+      "triggered": "Triggered",
+      "not_modified": "Not modified",
+      "error": "Failed"
+    },
+    "ruleSummary": "Condition",
+    "callbackPrompt": "Callback instruction",
+    "actions": {
+      "pause": "Pause watcher",
+      "resume": "Resume watcher",
+      "edit": "Edit config",
+      "delete": "Delete watcher",
+      "confirmDelete": "Confirm delete"
+    },
+    "finishedSection": {
+      "title": "Ended or errored",
+      "expand": "Expand",
+      "collapse": "Collapse"
+    },
+    "empty": {
+      "title": "No live watchers yet",
+      "subtitle": "Tell {{assistant}} what signal to monitor in Chat (API status, metric threshold, log errors, or page state), and it will verify the source and arm the workflow automatically.",
+      "goChat": "Create in Chat",
+      "manualCreate": "Configure manually",
+      "noMatchTitle": "No watchers match your filter",
+      "noMatchSubtitle": "Try switching status filters or clearing the search query.",
+      "resetFilters": "Show all watchers"
+    },
+    "dialog": {
+      "createTitle": "New live watcher",
+      "editTitle": "Edit live watcher",
+      "subtitle": "Generic flow: Source → Extract → Evaluate → Policy → Reaction",
+      "presetsLabel": "Starter templates",
+      "name": "Watcher name",
+      "namePlaceholder": "e.g. Service health check, Error log tail, Page state watch",
+      "description": "Notes (optional)",
+      "descriptionPlaceholder": "Describe what this watcher tracks and why…",
+      "specLabel": "Flow specification (JSON)",
+      "testButton": "Dry-run probe",
+      "saveEdit": "Save changes",
+      "createSubmit": "Enable watcher"
     }
   },
   "docPreview": {

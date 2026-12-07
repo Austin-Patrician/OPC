@@ -1,6 +1,6 @@
 import { createRegistry } from '@earendil-works/pi-durable';
 import { describe, expect, it } from 'vitest';
-import type { ChatContentBlock, RouterResponse } from '@opc/shared/domain';
+import type { ChatContentBlock, RealtimeFlow, RealtimeFlowSpec, RouterResponse } from '@opc/shared/domain';
 import type { RouterToolDeps } from './routerTools';
 import { createRouterTools } from './routerTools';
 import type { RouterWorkerCapability } from './routerCapabilities';
@@ -20,6 +20,7 @@ function host(
     reply?: (text: string, target?: string, content?: ChatContentBlock[]) => void;
     workerCapabilities?: () => readonly RouterWorkerCapability[] | Promise<readonly RouterWorkerCapability[]>;
     schedules?: RouterToolDeps['schedules'];
+    realtimeFlows?: RouterToolDeps['realtimeFlows'];
   } = {},
 ) {
   const calls: string[] = [];
@@ -92,6 +93,7 @@ function host(
       list: () => [], update: () => { throw new Error('not implemented'); },
       cancel: () => { throw new Error('not implemented'); },
     },
+    ...(overrides.realtimeFlows ? { realtimeFlows: overrides.realtimeFlows } : {}),
   });
   const registry = createRegistry();
   registry.install(extension);
@@ -328,5 +330,110 @@ describe('Router 的工具带', () => {
     const { registry } = host();
     const result = await run(registry, 'recall_memory', { query: '没有相关的事' });
     expect(result.output.map((block) => block.text).join('')).toBe('没有相关的记录。');
+  });
+
+  it('提供泛型实时工作流工具且创建前默认强制干跑探测', async () => {
+    const store = new Map<string, RealtimeFlow>();
+    let probeShouldFail = true;
+    const spec: RealtimeFlowSpec = {
+      source: { kind: 'http', url: 'https://example.com/feed', intervalMs: 5_000 },
+      extract: { fields: [{ name: 'v', kind: 'json_path', path: '$.v', coerce: 'number' }] },
+      evaluate: { op: 'gt', field: 'v', value: 10 },
+      reaction: { mode: 'router_analyze', urgency: 'high' },
+    };
+
+    const { registry } = host({
+      realtimeFlows: {
+        test: async () =>
+          probeShouldFail
+            ? { ok: false, error: '连接超时', warnings: [], latencyMs: 12 }
+            : { ok: true, sample: { v: 5 }, matched: false, matchedReasons: [], warnings: [], latencyMs: 10 },
+        create: (draft) => {
+          const flow: RealtimeFlow = {
+            id: 'rt-1',
+            title: draft.title,
+            status: 'active',
+            spec: draft.spec,
+            state: {
+              lastSample: null,
+              prevSample: null,
+              isConditionMet: false,
+              consecutiveMatches: 0,
+              lastCheckedAt: null,
+              lastTriggeredAt: null,
+              consecutiveErrors: 0,
+              lastError: null,
+            },
+            triggerCount: 0,
+            createdAt: 1,
+            updatedAt: 1,
+          };
+          store.set(flow.id, flow);
+          return flow;
+        },
+        list: () => [...store.values()],
+        update: (id, patch) => {
+          const cur = store.get(id)!;
+          const next = { ...cur, ...(patch.title ? { title: patch.title } : {}), ...(patch.status ? { status: patch.status } : {}) };
+          store.set(id, next);
+          return next;
+        },
+        pause: (id) => {
+          const cur = store.get(id)!;
+          const next = { ...cur, status: 'paused' as const };
+          store.set(id, next);
+          return next;
+        },
+        delete: (id) => store.delete(id),
+      },
+    });
+
+    const toolNames = registry.snapshot().tools().map((t) => t.tool.name);
+    expect(toolNames).toEqual(
+      expect.arrayContaining([
+        'test_realtime_flow',
+        'create_realtime_flow',
+        'list_realtime_flows',
+        'update_realtime_flow',
+        'pause_realtime_flow',
+        'delete_realtime_flow',
+      ]),
+    );
+    expect(toolNames.some((n) => /bash|shell|write|edit|read_file/i.test(n))).toBe(false);
+
+    // Dry-run gate blocks broken spec creation
+    const blocked = (await run(registry, 'create_realtime_flow', { title: 'Test', spec })) as {
+      isError?: boolean;
+      output: { text: string }[];
+    };
+    expect(blocked.isError).toBe(true);
+    expect(store.size).toBe(0);
+
+    // Passes once dry-run succeeds
+    probeShouldFail = false;
+    const tested = await run(registry, 'test_realtime_flow', { spec });
+    expect(tested.output[0]!.text).toContain('试跑通过');
+
+    const created = await run(registry, 'create_realtime_flow', { title: 'Metric Watch', spec });
+    expect(created.output[0]!.text).toContain('rt-1');
+    expect(store.size).toBe(1);
+
+    const listed = await run(registry, 'list_realtime_flows', {});
+    expect(listed.output[0]!.text).toContain('Metric Watch');
+
+    const paused = await run(registry, 'pause_realtime_flow', { flow_id: 'rt-1' });
+    expect(paused.output[0]!.text).toContain('已暂停');
+    expect(store.get('rt-1')?.status).toBe('paused');
+
+    const updated = await run(registry, 'update_realtime_flow', {
+      flow_id: 'rt-1',
+      title: 'Metric Watch V2',
+      status: 'active',
+    });
+    expect(updated.output[0]!.text).toContain('Metric Watch V2');
+
+    const deleted = await run(registry, 'delete_realtime_flow', { flow_id: 'rt-1' });
+    expect(deleted.output[0]!.text).toContain('已删除');
+    expect(store.size).toBe(0);
   });
 });
