@@ -37,8 +37,9 @@ export function getSelectMenuPosition(
   rect: Pick<DOMRect, 'left' | 'top' | 'bottom' | 'width'>,
   viewportWidth: number,
   viewportHeight: number,
+  minWidth = 0,
 ): MenuPosition {
-  const width = Math.min(rect.width, Math.max(0, viewportWidth - VIEWPORT_GUTTER * 2));
+  const width = Math.min(Math.max(rect.width, minWidth), Math.max(0, viewportWidth - VIEWPORT_GUTTER * 2));
   const left = Math.min(
     Math.max(VIEWPORT_GUTTER, rect.left),
     Math.max(VIEWPORT_GUTTER, viewportWidth - width - VIEWPORT_GUTTER),
@@ -63,6 +64,17 @@ export function nextSelectIndex(current: number, delta: number, optionCount: num
 const VIEWPORT_GUTTER = 8;
 const MENU_GAP = 4;
 const MENU_MAX_HEIGHT = 320;
+export const SELECT_TRIGGER_SIZES: Record<SelectSize, string> = {
+  compact: 'h-6 px-1.5 text-2xs',
+  default: 'h-[30px] px-2.5 text-sm',
+  large: 'h-9 px-2.5 text-sm',
+};
+
+export const SELECT_TRIGGER_BASE_CLASS =
+  'flex w-full min-w-0 items-center gap-2 rounded-md border border-line bg-surface text-left text-ink outline-none transition-[border-color,box-shadow,background-color] hover:border-line-strong focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/15 disabled:cursor-not-allowed disabled:opacity-45';
+
+export const SELECT_POPOVER_SURFACE_CLASS =
+  'z-[120] flex flex-col overflow-hidden rounded-md border border-line bg-surface py-1 shadow-popover outline-none';
 const SEARCH_THRESHOLD = 10;
 
 export function shouldShowSelectSearch(optionCount: number, searchable: SelectProps['searchable'] = 'auto') {
@@ -240,12 +252,6 @@ export function Select({
     }
   };
 
-  const triggerSizes: Record<SelectSize, string> = {
-    compact: 'h-6 px-1.5 text-2xs',
-    default: 'h-[30px] px-2.5 text-sm',
-    large: 'h-9 px-2.5 text-sm',
-  };
-
   const menu = open && position && typeof document !== 'undefined'
     ? createPortal(
         <div
@@ -257,7 +263,7 @@ export function Select({
             maxHeight: position.maxHeight,
             ...(position.top !== undefined ? { top: position.top } : { bottom: position.bottom }),
           }}
-          className="z-[120] flex flex-col overflow-hidden rounded-md border border-line bg-surface py-1 shadow-popover outline-none"
+          className={SELECT_POPOVER_SURFACE_CLASS}
         >
           {hasSearch ? (
             <div className="flex shrink-0 items-center gap-2 border-b border-line px-2.5 py-1.5">
@@ -361,8 +367,8 @@ export function Select({
           }
         }}
         className={cn(
-          'flex w-full min-w-0 items-center gap-2 rounded-md border border-line bg-surface text-left text-ink outline-none transition-[border-color,box-shadow,background-color] hover:border-line-strong focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/15 disabled:cursor-not-allowed disabled:opacity-45',
-          triggerSizes[size],
+          SELECT_TRIGGER_BASE_CLASS,
+          SELECT_TRIGGER_SIZES[size],
           className,
         )}
       >

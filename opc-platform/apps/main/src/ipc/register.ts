@@ -959,6 +959,7 @@ export function registerIpc({
         throw new Error("models:setModels 参数非法");
       }
       const updated = models.setModels(providerId, modelList as ModelOption[]);
+      watchdog.onModelChanged?.();
       await work.invalidateAllHarnesses();
       return updated;
     },
@@ -984,6 +985,8 @@ export function registerIpc({
         cacheRead: rates.cacheRead,
         cacheWrite: rates.cacheWrite,
       });
+      watchdog.onModelChanged?.();
+      await work.invalidateAllHarnesses();
       try {
         const mode = billingSettings.get().pricingMode;
         if (mode !== "provider_only") {
@@ -2149,6 +2152,8 @@ export function registerIpc({
       if (typeof providerId !== "string")
         throw new Error("models:applyBuiltinPricing 参数非法");
       const applied = await models.applyBuiltinPricing(providerId);
+      watchdog.onModelChanged?.();
+      await work.invalidateAllHarnesses();
       try {
         const mode = billingSettings.get().pricingMode;
         if (mode !== "provider_only") {

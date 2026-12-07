@@ -1,9 +1,9 @@
 import crypto from "node:crypto";
-import type { PricingMode } from "@opc/shared/domain";
+import type { PricingMode, UsageCostSource } from "@opc/shared/domain";
 import type {
   UsageCallView,
-  UsageCostSource,
   UsageFilter,
+  UsageFilterOptions,
   UsageReport,
 } from "@opc/shared/ipc";
 import type { CompanyDatabase } from "./companyDatabase";
@@ -482,6 +482,15 @@ export class UsageRepository {
     } catch {
       /* show conservative defaults */
     }
+    const options: UsageFilterOptions = {
+      providers: [...providers].sort(),
+      models: [...models].sort(),
+      origins: [...origins].sort(),
+      workers: [...workers.values()],
+    };
+    const rangeOptions = hasDimensionFilters(normalized)
+      ? this.collectRangeOptions(normalized.startAt, normalized.endAt)
+      : options;
     return {
       summary,
       series: [...seriesMap.values()].sort((a, b) => a.at - b.at),
@@ -516,15 +525,48 @@ export class UsageRepository {
       totalCalls,
       page,
       pageSize,
-      options: {
-        providers: [...providers].sort(),
-        models: [...models].sort(),
-        origins: [...origins].sort(),
-        workers: [...workers.values()],
-      },
+      options,
+      rangeOptions,
       coverage,
     };
   };
+
+  private collectRangeOptions(startAt: number, endAt: number): UsageFilterOptions {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT c.provider_id, c.model_id, c.origin, c.worker_id, w.name AS worker_name
+         FROM ai_call c LEFT JOIN worker w ON w.id = c.worker_id
+         WHERE c.started_at >= ? AND c.started_at < ?`,
+      )
+      .all(startAt, endAt) as Array<{
+      provider_id: string;
+      model_id: string;
+      origin: string;
+      worker_id: string | null;
+      worker_name: string | null;
+    }>;
+    const providers = new Set<string>();
+    const models = new Set<string>();
+    const origins = new Set<string>();
+    const workers = new Map<string, { id: string; name: string }>();
+    for (const row of rows) {
+      providers.add(row.provider_id);
+      models.add(row.model_id);
+      origins.add(row.origin);
+      if (row.worker_id) {
+        workers.set(row.worker_id, {
+          id: row.worker_id,
+          name: row.worker_name || row.worker_id,
+        });
+      }
+    }
+    return {
+      providers: [...providers].sort(),
+      models: [...models].sort(),
+      origins: [...origins].sort(),
+      workers: [...workers.values()],
+    };
+  }
 
   rowsForExport = (filter: UsageFilter): UsageCallView[] => {
     const normalized = normalizeFilter(filter);
@@ -639,6 +681,25 @@ export class UsageRepository {
         };
       });
   }
+}
+
+function hasDimensionFilters(filter: UsageFilter): boolean {
+  return Boolean(
+    filter.capabilities?.length ||
+      filter.providers?.length ||
+      filter.models?.length ||
+      filter.origins?.length ||
+      filter.workers?.length ||
+      filter.statuses?.length ||
+      filter.costSources?.length ||
+      filter.query ||
+      filter.minTokens !== undefined ||
+      filter.maxTokens !== undefined ||
+      filter.minCostUsd !== undefined ||
+      filter.maxCostUsd !== undefined ||
+      filter.minDurationMs !== undefined ||
+      filter.maxDurationMs !== undefined,
+  );
 }
 
 function legacyTaskStatus(status: string): UsageCallView["status"] {

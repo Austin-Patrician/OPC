@@ -234,7 +234,7 @@ describe('buildDecisionProviders', () => {
 });
 
 describe('toDecisionModelOption', () => {
-  it('carries the classifier api and pricing into the stored row', () => {
+  it('carries the classifier api, pricing, and context tiers into the stored row', () => {
     expect(toDecisionModelOption(classifier(), true)).toEqual({
       id: 'jev-latest',
       name: 'Jev',
@@ -249,6 +249,37 @@ describe('toDecisionModelOption', () => {
       cacheWriteUsdPerM: 0,
       decisionEnabled: true,
     });
+
+    const tiered = toDecisionModelOption(
+      classifier({
+        id: 'gpt-6-luna',
+        api: 'openai-decisions',
+        price: {
+          input: 0.1,
+          output: 0,
+          cacheRead: 0.1,
+          cacheWrite: 0.1,
+          tiers: [
+            {
+              inputTokensAbove: 272_000,
+              input: 0.2,
+              output: 0,
+              cacheRead: 0.2,
+              cacheWrite: 0.2,
+            },
+          ],
+        },
+      }),
+    );
+    expect(tiered.tiers).toEqual([
+      {
+        inputTokensAbove: 272_000,
+        inputUsdPerM: 0.2,
+        outputUsdPerM: 0,
+        cacheReadUsdPerM: 0.2,
+        cacheWriteUsdPerM: 0.2,
+      },
+    ]);
   });
 });
 
@@ -275,5 +306,30 @@ describe('mergeDecisionModels', () => {
     const merged = mergeDecisionModels([], [classifier()]);
 
     expect(merged).toEqual([toDecisionModelOption(classifier())]);
+  });
+
+  it('surfaces stored classifier rates on DecisionModelView when configured', () => {
+    const [entry] = buildDecisionProviders(
+      [catalogProvider()],
+      [
+        provider([
+          stored({
+            inputUsdPerM: 0.08,
+            outputUsdPerM: 0.02,
+            cacheReadUsdPerM: 0,
+            cacheWriteUsdPerM: 0,
+          }),
+        ]),
+      ],
+      name,
+    );
+
+    expect(entry!.models[0]).toMatchObject({
+      stored: true,
+      inputUsdPerM: 0.08,
+      outputUsdPerM: 0.02,
+      cacheReadUsdPerM: 0,
+      cacheWriteUsdPerM: 0,
+    });
   });
 });

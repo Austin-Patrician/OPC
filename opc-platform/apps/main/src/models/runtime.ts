@@ -22,7 +22,8 @@ import type { FileCredentialStore } from './credentialStore';
 import { defaultNetworkClient, type NetworkClient } from '../network/networkClient';
 import { withNetworkFetch } from '../network/modelNetwork';
 import { normalizeModelId } from './pricingMatch';
-import { resolveProviderBaseUrl } from './wordless';
+import { normalizeBuiltinClassifierCost } from './catalog';
+import { resolveProviderBaseUrl, WORDLESS_CATALOG_MODELS } from './wordless';
 
 interface ProviderPreset {
   id: string;
@@ -112,7 +113,74 @@ export function resolveModelMaxTokens(input: {
 }
 
 function hasPositiveBuiltinCost(cost?: BuiltinCostLike): boolean {
-  return (cost?.input ?? 0) > 0 || (cost?.output ?? 0) > 0;
+  return (
+    (cost?.input ?? 0) > 0 ||
+    (cost?.output ?? 0) > 0 ||
+    (cost?.cacheRead ?? 0) > 0 ||
+    (cost?.cacheWrite ?? 0) > 0 ||
+    Boolean(cost?.tiers && cost.tiers.length > 0)
+  );
+}
+
+function mapStoredTiers(tiers?: ModelOption['tiers']): BuiltinCostLike['tiers'] | undefined {
+  if (!tiers || tiers.length === 0) return undefined;
+  return tiers.map((tier) => ({
+    inputTokensAbove: tier.inputTokensAbove,
+    input: tier.inputUsdPerM,
+    output: tier.outputUsdPerM,
+    cacheRead: tier.cacheReadUsdPerM,
+    cacheWrite: tier.cacheWriteUsdPerM,
+  }));
+}
+
+function resolveModelRuntimeCost(
+  model: ModelOption,
+  fallbackCost: BuiltinCostLike | undefined,
+  options: { respectExplicitZero?: boolean } = {},
+) {
+  const hasExplicitPositive =
+    (model.inputUsdPerM ?? 0) > 0 ||
+    (model.outputUsdPerM ?? 0) > 0 ||
+    (model.cacheReadUsdPerM ?? 0) > 0 ||
+    (model.cacheWriteUsdPerM ?? 0) > 0 ||
+    Boolean(model.tiers && model.tiers.length > 0);
+  const hasDefinedRate =
+    model.inputUsdPerM !== undefined ||
+    model.outputUsdPerM !== undefined ||
+    model.cacheReadUsdPerM !== undefined ||
+    model.cacheWriteUsdPerM !== undefined ||
+    Boolean(model.tiers && model.tiers.length > 0);
+
+  if (hasExplicitPositive || (options.respectExplicitZero && hasDefinedRate)) {
+    const storedTiers = mapStoredTiers(model.tiers);
+    const effectiveTiers = storedTiers ?? (hasExplicitPositive ? fallbackCost?.tiers : undefined);
+    const defaultCacheRead = fallbackCost?.cacheRead ?? model.inputUsdPerM ?? 0;
+    const defaultCacheWrite = fallbackCost?.cacheWrite ?? model.inputUsdPerM ?? 0;
+    return {
+      input: model.inputUsdPerM ?? 0,
+      output: model.outputUsdPerM ?? 0,
+      cacheRead: model.cacheReadUsdPerM ?? (hasExplicitPositive ? defaultCacheRead : 0),
+      cacheWrite: model.cacheWriteUsdPerM ?? (hasExplicitPositive ? defaultCacheWrite : 0),
+      ...(effectiveTiers && effectiveTiers.length > 0 ? { tiers: effectiveTiers } : {}),
+    };
+  }
+
+  if (fallbackCost) {
+    return {
+      input: fallbackCost.input ?? 0,
+      output: fallbackCost.output ?? 0,
+      cacheRead: fallbackCost.cacheRead ?? fallbackCost.input ?? 0,
+      cacheWrite: fallbackCost.cacheWrite ?? fallbackCost.input ?? 0,
+      ...(fallbackCost.tiers && fallbackCost.tiers.length > 0 ? { tiers: fallbackCost.tiers } : {}),
+    };
+  }
+
+  return {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+  };
 }
 
 /**
@@ -302,6 +370,9 @@ export class ModelRuntime {
     // Custom relays (OpenRouter, a company gateway) are not built-in providers,
     // but their model ids often are; a global index keeps those rows correct.
     const globalCapabilities = builtinModels.length === 0 ? await globalBuiltinCapabilities() : null;
+    const builtinClassifiers = canClassify ? await builtinClassifiersFor(config.id) : [];
+    const globalClassifiers =
+      canClassify && builtinClassifiers.length === 0 ? await globalClassifierCosts() : null;
     const chatModels = canChat
       ? config.models
           // A model switched off on the LLM page is not registered at all, so the
@@ -320,50 +391,12 @@ export class ModelRuntime {
             const known = globalCapabilities?.get(normalizeModelId(model.id));
             const vision = model.vision ?? builtin?.input?.includes('image') ?? known?.vision ?? false;
             const reasoning = model.reasoning ?? builtin?.reasoning ?? known?.reasoning ?? false;
-            const hasConfiguredPrice =
-              (model.inputUsdPerM ?? 0) > 0 ||
-              (model.outputUsdPerM ?? 0) > 0 ||
-              (model.cacheReadUsdPerM ?? 0) > 0 ||
-              (model.cacheWriteUsdPerM ?? 0) > 0;
             const fallbackCost = hasPositiveBuiltinCost(builtin?.cost)
               ? builtin?.cost
               : hasPositiveBuiltinCost(known?.cost)
                 ? known?.cost
                 : undefined;
-            const resolvedCost = hasConfiguredPrice
-              ? {
-                  input: model.inputUsdPerM ?? 0,
-                  output: model.outputUsdPerM ?? 0,
-                  cacheRead: model.cacheReadUsdPerM ?? model.inputUsdPerM ?? 0,
-                  cacheWrite: model.cacheWriteUsdPerM ?? model.inputUsdPerM ?? 0,
-                  ...(model.tiers && model.tiers.length > 0
-                    ? {
-                        tiers: model.tiers.map((tier) => ({
-                          inputTokensAbove: tier.inputTokensAbove,
-                          input: tier.inputUsdPerM,
-                          output: tier.outputUsdPerM,
-                          cacheRead: tier.cacheReadUsdPerM,
-                          cacheWrite: tier.cacheWriteUsdPerM,
-                        })),
-                      }
-                    : {}),
-                }
-              : fallbackCost
-                ? {
-                    input: fallbackCost.input ?? 0,
-                    output: fallbackCost.output ?? 0,
-                    cacheRead: fallbackCost.cacheRead ?? fallbackCost.input ?? 0,
-                    cacheWrite: fallbackCost.cacheWrite ?? fallbackCost.input ?? 0,
-                    ...(fallbackCost.tiers && fallbackCost.tiers.length > 0
-                      ? { tiers: fallbackCost.tiers }
-                      : {}),
-                  }
-                : {
-                    input: 0,
-                    output: 0,
-                    cacheRead: 0,
-                    cacheWrite: 0,
-                  };
+            const resolvedCost = resolveModelRuntimeCost(model, fallbackCost);
             const resolvedCompat = resolveModelCompat(model.id, modelApi, builtin?.compat);
             return {
               id: model.id,
@@ -398,12 +431,19 @@ export class ModelRuntime {
           .filter((model) => model.capability === 'classifier' && model.decisionEnabled === true)
           .map((model) => {
             const modelApi = model.api ?? config.api;
-            const rate = {
-              input: model.inputUsdPerM ?? 0,
-              output: model.outputUsdPerM ?? 0,
-              cacheRead: model.cacheReadUsdPerM ?? model.inputUsdPerM ?? 0,
-              cacheWrite: model.cacheWriteUsdPerM ?? model.inputUsdPerM ?? 0,
-            };
+            const builtinClassifier = findBuiltinLike(builtinClassifiers, model.id);
+            const normalizedKey = normalizeModelId(model.id);
+            const knownCost =
+              globalClassifiers?.get(model.id) ??
+              (normalizedKey ? globalClassifiers?.get(normalizedKey) : undefined);
+            const fallbackCost = hasPositiveBuiltinCost(builtinClassifier?.cost)
+              ? builtinClassifier?.cost
+              : hasPositiveBuiltinCost(knownCost)
+                ? knownCost
+                : undefined;
+            const rate = resolveModelRuntimeCost(model, fallbackCost, {
+              respectExplicitZero: true,
+            });
             return {
               type: 'classifier' as const,
               id: model.id,
@@ -596,5 +636,63 @@ async function globalBuiltinCapabilities(): Promise<
     // A catalog failure must not stop model creation; capabilities stay unknown.
   }
   globalCapabilities = map;
+  return map;
+}
+
+/** Built-in classifier definitions for a provider (including Wordless), normalized. */
+async function builtinClassifiersFor(providerId: string): Promise<BuiltinChatLike[]> {
+  try {
+    const { getBuiltinClassifierModels } = await import('@earendil-works/pi-ai/providers/all');
+    const raw =
+      providerId === WORDLESS_PROVIDER_ID
+        ? WORDLESS_CATALOG_MODELS.filter((model) => model.type === 'classifier').map((model) => ({
+            id: model.id,
+            api: model.api,
+            input: model.vision ? ['text', 'image'] : ['text'],
+            cost: model.price,
+          }))
+        : (getBuiltinClassifierModels(providerId as never) as unknown as BuiltinChatLike[]);
+    return raw.map((model) => ({
+      ...model,
+      cost: normalizeBuiltinClassifierCost(providerId, model.id, model.cost),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+let globalClassifierMap: Map<string, BuiltinCostLike> | null = null;
+
+async function globalClassifierCosts(): Promise<Map<string, BuiltinCostLike>> {
+  if (globalClassifierMap) return globalClassifierMap;
+  const map = new Map<string, BuiltinCostLike>();
+  try {
+    const { builtinProviders, getBuiltinClassifierModels } = await import(
+      '@earendil-works/pi-ai/providers/all'
+    );
+    const register = (providerId: string, modelId: string, rawCost?: BuiltinCostLike) => {
+      const normalizedCost = normalizeBuiltinClassifierCost(providerId, modelId, rawCost);
+      if (!hasPositiveBuiltinCost(normalizedCost) || !normalizedCost) return;
+      if (!map.has(modelId)) map.set(modelId, normalizedCost);
+      const norm = normalizeModelId(modelId);
+      if (norm && !map.has(norm)) map.set(norm, normalizedCost);
+    };
+    for (const provider of builtinProviders()) {
+      const models = getBuiltinClassifierModels(
+        provider.id as never,
+      ) as unknown as BuiltinChatLike[];
+      for (const model of models) {
+        register(provider.id, model.id, model.cost);
+      }
+    }
+    for (const model of WORDLESS_CATALOG_MODELS) {
+      if (model.type === 'classifier') {
+        register(WORDLESS_PROVIDER_ID, model.id, model.price);
+      }
+    }
+  } catch {
+    // A catalog failure must not stop classifier creation; rates stay zero.
+  }
+  globalClassifierMap = map;
   return map;
 }

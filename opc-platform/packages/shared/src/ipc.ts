@@ -35,6 +35,7 @@ import type {
   ProviderConfig,
   ProviderDraft,
   ProviderTestResult,
+  UsageCostSource,
   ProxyConfig,
   ProxyConfigInput,
   ProxyTestResult,
@@ -1697,8 +1698,6 @@ export type UsageCapability =
   "chat" | "classifier" | "image" | "video" | "asr" | "tts" | "embedding";
 export type UsageStatus =
   "ok" | "error" | "aborted" | "interrupted" | "unknown";
-export type UsageCostSource =
-  "provider" | "configured" | "builtin" | "unpriced" | "legacy";
 export type UsageBillingUnit =
   "token" | "character" | "second" | "image" | "video" | "megapixel";
 export interface UsageFilter {
@@ -1753,6 +1752,12 @@ export interface UsageCallView {
   chargedCostUsd: number | null;
   costSource: UsageCostSource;
   error: string | null;
+}
+export interface UsageFilterOptions {
+  providers: string[];
+  models: string[];
+  origins: string[];
+  workers: { id: string; name: string }[];
 }
 export interface UsageReport {
   summary: {
@@ -1820,12 +1825,9 @@ export interface UsageReport {
   totalCalls: number;
   page: number;
   pageSize: number;
-  options: {
-    providers: string[];
-    models: string[];
-    origins: string[];
-    workers: { id: string; name: string }[];
-  };
+  options: UsageFilterOptions;
+  /** Unfiltered option pool within [startAt, endAt) so multi-select dropdowns retain unselected choices. */
+  rangeOptions?: UsageFilterOptions;
   coverage: {
     backfillComplete: boolean;
     backfillFrom: number | null;

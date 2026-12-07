@@ -1182,12 +1182,26 @@ export interface DecisionClassifyInput {
   modelId?: string;
 }
 
+export type UsageCostSource =
+  | 'provider'
+  | 'configured'
+  | 'builtin'
+  | 'unpriced'
+  | 'legacy';
+
 export interface DecisionClassifyResult {
   ok: boolean;
   /** The configured model id that answered (`jev-latest`); aliases resolve upstream. */
   model?: string;
   answers?: Record<string, DecisionAnswer>;
-  usage?: { inputTokens: number; outputTokens: number };
+  usage?: {
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens?: number;
+    cacheWriteTokens?: number;
+    costUsd?: number;
+    costSource?: UsageCostSource;
+  };
   error?: string;
 }
 

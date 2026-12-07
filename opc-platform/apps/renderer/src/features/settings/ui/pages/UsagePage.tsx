@@ -22,12 +22,19 @@ import {
   Volume2,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { UsageCallView, UsageFilter, UsageReport } from '@opc/shared/ipc';
+import type { UsageCallView, UsageFilter, UsageReport, UsageStatus } from '@opc/shared/ipc';
 import { useMoney } from '@/entities/billing/model/useBilling';
 import { useModels } from '@/features/models/model/useModels';
 import { appTimeZone, formatAppDate, formatAppTime } from '@/shared/lib/appTime';
 import { cn } from '@/shared/lib/cn';
 import { buttonClass, PageHeader, Section } from '../kit';
+import { UsageActiveFiltersBar, UsageAdvancedFilters } from './UsageFilterBar';
+import {
+  buildActiveUsageFilterChips,
+  buildUsageProviderItems,
+  USAGE_STATUS_STYLES,
+  type ActiveUsageFilterChip,
+} from './usageFilters';
 import {
   buildActorDonutOption,
   buildActorOption,
@@ -280,19 +287,24 @@ export function UsagePage() {
   const [query, setQuery] = useState('');
   const userPickedMetricRef = useRef(false);
   const userPickedActorMetricRef = useRef(false);
+  const loadRequestIdRef = useRef(0);
   const locale = i18n.language.startsWith('zh') ? 'zh-CN' : 'en-US';
 
   const load = useCallback(
     async (next = filter) => {
+      const requestId = ++loadRequestIdRef.current;
       setLoading(true);
       setError(null);
       if (!window.opc?.usage) {
-        setError(t('settings.usage.bridgeUnavailable'));
-        setLoading(false);
+        if (requestId === loadRequestIdRef.current) {
+          setError(t('settings.usage.bridgeUnavailable'));
+          setLoading(false);
+        }
         return;
       }
       try {
         const nextReport = await window.opc.usage.report(next);
+        if (requestId !== loadRequestIdRef.current) return;
         setReport(nextReport);
 
         // Automatically choose the richest non-zero metric so unpriced accounts don't plot flat zeros.
@@ -309,9 +321,13 @@ export function UsagePage() {
           setActorMetric(nextReport.summary.chargedCostUsd > 0 ? 'cost' : 'tokens');
         }
       } catch (caught) {
-        setError(caught instanceof Error ? caught.message : String(caught));
+        if (requestId === loadRequestIdRef.current) {
+          setError(caught instanceof Error ? caught.message : String(caught));
+        }
       } finally {
-        setLoading(false);
+        if (requestId === loadRequestIdRef.current) {
+          setLoading(false);
+        }
       }
     },
     [filter, t],
@@ -320,6 +336,19 @@ export function UsagePage() {
   useEffect(() => {
     void load(filter);
   }, [filter, load]);
+
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (trimmed === (filter.query ?? '')) return undefined;
+    const timer = window.setTimeout(() => {
+      setFilter((current) => {
+        const nextQuery = trimmed || undefined;
+        if ((current.query ?? '') === (nextQuery ?? '')) return current;
+        return { ...current, query: nextQuery, page: 1 };
+      });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [query, filter.query]);
 
   useEffect(() => {
     const timer = window.setInterval(() => void load(filter), 30_000);
@@ -343,25 +372,97 @@ export function UsagePage() {
     setActorMetric(next);
   };
 
-  const setMulti = (key: 'providers' | 'statuses', value: string, checked: boolean) => {
+  const applyProviders = (next: string[]) =>
+    setFilter((current) => ({
+      ...current,
+      providers: next.length ? next : undefined,
+      page: 1,
+    }));
+
+  const applyStatuses = (next: UsageStatus[]) =>
+    setFilter((current) => ({
+      ...current,
+      statuses: next.length ? next : undefined,
+      page: 1,
+    }));
+
+  const submitQuery = () => {
+    const nextQuery = query.trim() || undefined;
     setFilter((current) => {
-      const entries = new Set(current[key] ?? []);
-      if (checked) entries.add(value);
-      else entries.delete(value);
-      return { ...current, [key]: entries.size ? ([...entries] as never) : undefined, page: 1 };
+      if ((current.query ?? '') === (nextQuery ?? '')) return current;
+      return { ...current, query: nextQuery, page: 1 };
     });
   };
 
-  const statusOptions = useMemo(
-    () =>
-      [
-        ['ok', t('settings.usage.ok')],
-        ['error', t('settings.usage.error')],
-        ['aborted', t('settings.usage.aborted')],
-        ['interrupted', t('settings.usage.interrupted')],
-        ['unknown', t('settings.usage.unknown')],
-      ] as [string, string][],
+  const clearQuery = () => {
+    setQuery('');
+    setFilter((current) =>
+      current.query === undefined ? current : { ...current, query: undefined, page: 1 },
+    );
+  };
+
+  const resetAllFilters = () => {
+    setQuery('');
+    setFilter((current) => ({
+      ...current,
+      providers: undefined,
+      statuses: undefined,
+      query: undefined,
+      page: 1,
+    }));
+  };
+
+  const removeFilterChip = (chip: ActiveUsageFilterChip) => {
+    if (chip.kind === 'provider') {
+      setFilter((current) => {
+        const remaining = (current.providers ?? []).filter((id) => id !== chip.providerId);
+        return { ...current, providers: remaining.length ? remaining : undefined, page: 1 };
+      });
+      return;
+    }
+    if (chip.kind === 'status') {
+      setFilter((current) => {
+        const remaining = (current.statuses ?? []).filter((status) => status !== chip.status);
+        return { ...current, statuses: remaining.length ? remaining : undefined, page: 1 };
+      });
+      return;
+    }
+    clearQuery();
+  };
+
+  const legacyHistoryLabel = t('settings.usage.legacyHistoryProvider');
+
+  const providerItems = useMemo(
+    () => buildUsageProviderItems(report, filter.providers, providers, legacyHistoryLabel),
+    [report, filter.providers, providers, legacyHistoryLabel],
+  );
+
+  const statusLabels = useMemo<Record<UsageStatus, string>>(
+    () => ({
+      ok: t('settings.usage.ok'),
+      error: t('settings.usage.error'),
+      aborted: t('settings.usage.aborted'),
+      interrupted: t('settings.usage.interrupted'),
+      unknown: t('settings.usage.unknown'),
+    }),
     [t],
+  );
+
+  const activeChips = useMemo(
+    () =>
+      buildActiveUsageFilterChips({
+        filter,
+        providerItems,
+        configuredProviders: providers,
+        legacyHistoryLabel,
+        statusLabels,
+        categoryLabels: {
+          provider: t('settings.usage.providers'),
+          status: t('settings.usage.statuses'),
+          query: t('settings.usage.query'),
+        },
+      }),
+    [filter, providerItems, providers, legacyHistoryLabel, statusLabels, t],
   );
 
   const applyPreset = (next: Preset) => {
@@ -393,10 +494,6 @@ export function UsagePage() {
       page: 1,
     }));
 
-  const applyAdvanced = () => {
-    setFilter((current) => ({ ...current, query: query.trim() || undefined, page: 1 }));
-  };
-
   const exportCsv = async () => {
     try {
       await window.opc?.usage.exportCsv(filter);
@@ -405,10 +502,7 @@ export function UsagePage() {
     }
   };
 
-  const activeFilterCount =
-    (filter.providers?.length ?? 0) +
-    (filter.statuses?.length ?? 0) +
-    (filter.query ? 1 : 0);
+  const activeFilterCount = activeChips.length;
 
   const summary = report?.summary;
   const series = useMemo(() => report?.series ?? [], [report]);
@@ -672,81 +766,24 @@ export function UsagePage() {
           ) : null}
 
           {advanced ? (
-            <Section title={t('settings.usage.filters')}>
-              <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-3">
-                {(
-                  [
-                    [
-                      t('settings.usage.providers'),
-                      'providers',
-                      (report?.options.providers ?? []).map((x) => [x, x]),
-                    ],
-                    [t('settings.usage.statuses'), 'statuses', statusOptions],
-                  ] as [string, 'providers' | 'statuses', [string, string][]][]
-                ).map(([label, key, options]) => (
-                  <fieldset key={key} className="min-w-0">
-                    <legend className="mb-1.5 text-3xs font-medium tracking-wide text-ink-tertiary uppercase">
-                      {label}
-                    </legend>
-                    <div className="max-h-28 space-y-1 overflow-y-auto rounded-lg border border-line bg-surface-muted/25 px-2.5 py-2">
-                      {options.length ? (
-                        options.map(([value, title]) => (
-                          <label
-                            key={value}
-                            className="flex cursor-pointer items-center gap-2 truncate text-xs text-ink-secondary hover:text-ink"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={filter[key]?.includes(value as never) ?? false}
-                              onChange={(event) => setMulti(key, value, event.target.checked)}
-                              className="accent-accent"
-                            />
-                            <span className="truncate" title={title}>
-                              {title}
-                            </span>
-                          </label>
-                        ))
-                      ) : (
-                        <span className="text-xs text-ink-quaternary">—</span>
-                      )}
-                    </div>
-                  </fieldset>
-                ))}
-
-                <label className="min-w-0 text-3xs font-medium tracking-wide text-ink-tertiary uppercase">
-                  {t('settings.usage.query')}
-                  <input
-                    value={query}
-                    onChange={(event) => setQuery(event.target.value)}
-                    placeholder={t('settings.usage.queryPlaceholder')}
-                    className="mt-1.5 h-8 w-full rounded-lg border border-line bg-surface px-2.5 text-xs font-normal text-ink normal-case outline-none focus:border-accent"
-                  />
-                </label>
-
-                <div className="col-span-full flex justify-end gap-2 border-t border-line pt-3">
-                  <button
-                    type="button"
-                    className={buttonClass.secondary}
-                    onClick={() => {
-                      setQuery('');
-                      setFilter((current) => ({
-                        ...current,
-                        providers: undefined,
-                        statuses: undefined,
-                        query: undefined,
-                        page: 1,
-                      }));
-                    }}
-                  >
-                    {t('settings.usage.reset')}
-                  </button>
-                  <button type="button" className={buttonClass.primary} onClick={applyAdvanced}>
-                    {t('settings.usage.apply')}
-                  </button>
-                </div>
-              </div>
-            </Section>
+            <UsageAdvancedFilters
+              providerItems={providerItems}
+              selectedProviders={filter.providers ?? []}
+              onProvidersChange={applyProviders}
+              selectedStatuses={filter.statuses ?? []}
+              onStatusesChange={applyStatuses}
+              query={query}
+              onQueryChange={setQuery}
+              onSubmitQuery={submitQuery}
+              onClearQuery={clearQuery}
+            />
           ) : null}
+
+          <UsageActiveFiltersBar
+            chips={activeChips}
+            onRemoveChip={removeFilterChip}
+            onClearAll={resetAllFilters}
+          />
 
           {report && !report.coverage.backfillComplete ? (
             <div className="flex items-center gap-2 rounded-xl border border-warning/30 bg-warning/10 px-3.5 py-2 text-xs text-warning">
@@ -1229,16 +1266,7 @@ export function UsagePage() {
                     {report.calls.map((call: UsageCallView) => {
                       const modelLabel = resolveModelName(call.providerId, call.modelId);
                       const statusStyle =
-                        call.status === 'ok'
-                          ? { dot: 'bg-success', badge: 'bg-success/10 text-success' }
-                          : call.status === 'error'
-                            ? { dot: 'bg-danger', badge: 'bg-danger/10 text-danger' }
-                            : call.status === 'aborted' || call.status === 'interrupted'
-                              ? { dot: 'bg-warning', badge: 'bg-warning/10 text-warning' }
-                              : {
-                                  dot: 'bg-ink-quaternary',
-                                  badge: 'bg-surface-muted text-ink-tertiary',
-                                };
+                        USAGE_STATUS_STYLES[call.status] ?? USAGE_STATUS_STYLES.unknown;
 
                       return (
                         <tr key={call.id} className="transition-colors hover:bg-surface-muted/35">

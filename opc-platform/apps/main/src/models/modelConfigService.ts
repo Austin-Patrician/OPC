@@ -24,7 +24,9 @@ import { ModelConfigRepository } from '../data/modelConfigRepository';
 import { decryptSecret, encryptSecret } from './keyCipher';
 import type { FileCredentialStore } from './credentialStore';
 import { matchBuiltinModel, type BuiltinModelEntry } from './pricingMatch';
+import { normalizeBuiltinClassifierCost } from './catalog';
 import { ModelRuntime, PROVIDER_PRESETS } from './runtime';
+import type { TokenPricingRates } from '../work/usage';
 import { defaultNetworkClient, type NetworkClient } from '../network/networkClient';
 import { discoverVideoModels } from './videoDiscovery';
 import {
@@ -269,6 +271,17 @@ export class ModelConfigService {
             outputUsdPerM: model.price?.output,
             cacheReadUsdPerM: model.price?.cacheRead,
             cacheWriteUsdPerM: model.price?.cacheWrite,
+            ...(model.price?.tiers && model.price.tiers.length > 0
+              ? {
+                  tiers: model.price.tiers.map((tier) => ({
+                    inputTokensAbove: tier.inputTokensAbove,
+                    inputUsdPerM: tier.input,
+                    outputUsdPerM: tier.output,
+                    cacheReadUsdPerM: tier.cacheRead,
+                    cacheWriteUsdPerM: tier.cacheWrite,
+                  })),
+                }
+              : {}),
           }));
         if (models.length > 0) {
           this.repository.saveModels(providerId, models);
@@ -486,16 +499,25 @@ export class ModelConfigService {
         capability: previous?.capability ?? catalogCapability ?? model.capability,
       });
       const hasPrice =
-        (previous?.inputUsdPerM ?? 0) > 0 || (previous?.outputUsdPerM ?? 0) > 0;
+        (previous?.inputUsdPerM ?? 0) > 0 ||
+        (previous?.outputUsdPerM ?? 0) > 0 ||
+        (previous?.cacheReadUsdPerM ?? 0) > 0 ||
+        (previous?.cacheWriteUsdPerM ?? 0) > 0 ||
+        Boolean(previous?.tiers && previous.tiers.length > 0);
       const builtinPrice =
         !hasPrice &&
         builtin &&
-        (builtin.inputUsdPerM > 0 || builtin.outputUsdPerM > 0)
+        (builtin.inputUsdPerM > 0 ||
+          builtin.outputUsdPerM > 0 ||
+          builtin.cacheReadUsdPerM > 0 ||
+          builtin.cacheWriteUsdPerM > 0 ||
+          Boolean(builtin.tiers && builtin.tiers.length > 0))
           ? {
               inputUsdPerM: builtin.inputUsdPerM,
               outputUsdPerM: builtin.outputUsdPerM,
               cacheReadUsdPerM: builtin.cacheReadUsdPerM,
               cacheWriteUsdPerM: builtin.cacheWriteUsdPerM,
+              ...(builtin.tiers && builtin.tiers.length > 0 ? { tiers: builtin.tiers } : {}),
             }
           : {};
       if (previous) {
@@ -604,17 +626,10 @@ export class ModelConfigService {
   resolveEffectivePricing = async (
     providerId: string,
     modelId: string,
-  ): Promise<
-    | {
-        inputUsdPerM: number;
-        outputUsdPerM: number;
-        cacheReadUsdPerM: number;
-        cacheWriteUsdPerM: number;
-      }
-    | undefined
-  > => {
+    capability?: ModelOption['capability'],
+  ): Promise<TokenPricingRates | undefined> => {
     const resolver = await this.createPricingResolver();
-    return resolver(providerId, modelId);
+    return resolver(providerId, modelId, capability);
   };
 
   /**
@@ -625,52 +640,101 @@ export class ModelConfigService {
     (
       providerId: string,
       modelId: string,
-    ) =>
-      | {
-          inputUsdPerM: number;
-          outputUsdPerM: number;
-          cacheReadUsdPerM: number;
-          cacheWriteUsdPerM: number;
-        }
-      | undefined
+      capability?: ModelOption['capability'],
+    ) => TokenPricingRates | undefined
   > => {
     const providers = this.listProviders();
     const catalogue = await this.builtinCatalogue().catch(() => [] as BuiltinModelEntry[]);
-    const configured = new Map<
-      string,
-      {
-        inputUsdPerM: number;
-        outputUsdPerM: number;
-        cacheReadUsdPerM: number;
-        cacheWriteUsdPerM: number;
-      }
-    >();
+    const configured = new Map<string, TokenPricingRates>();
+    const modelCapabilities = new Map<string, ModelOption['capability']>();
+    const explicitZeroClassifiers = new Set<string>();
+
+    const toBuiltinRates = (builtin: BuiltinModelEntry): TokenPricingRates => ({
+      inputUsdPerM: builtin.inputUsdPerM,
+      outputUsdPerM: builtin.outputUsdPerM,
+      cacheReadUsdPerM: builtin.cacheReadUsdPerM,
+      cacheWriteUsdPerM: builtin.cacheWriteUsdPerM,
+      ...(builtin.tiers && builtin.tiers.length > 0 ? { tiers: builtin.tiers } : {}),
+    });
+
     for (const provider of providers) {
       for (const model of provider.models) {
+        const key = `${provider.id}::${model.id}`;
+        const capKey = `${key}::${model.capability ?? 'chat'}`;
+        if (!modelCapabilities.has(key) && model.capability) {
+          modelCapabilities.set(key, model.capability);
+        }
         const inRate = model.inputUsdPerM ?? 0;
         const outRate = model.outputUsdPerM ?? 0;
-        if (inRate > 0 || outRate > 0) {
-          configured.set(`${provider.id}::${model.id}`, {
+        const crRate = model.cacheReadUsdPerM ?? 0;
+        const cwRate = model.cacheWriteUsdPerM ?? 0;
+        const hasTiers = Boolean(model.tiers && model.tiers.length > 0);
+        const hasPositive =
+          inRate > 0 || outRate > 0 || crRate > 0 || cwRate > 0 || hasTiers;
+        if (hasPositive) {
+          const builtinFallback =
+            model.capability === 'classifier' &&
+            (model.cacheReadUsdPerM === undefined ||
+              model.cacheWriteUsdPerM === undefined ||
+              !hasTiers)
+              ? matchBuiltinModel(catalogue, {
+                  providerId: provider.id,
+                  modelId: model.id,
+                  capability: model.capability,
+                })
+              : undefined;
+          const rates: TokenPricingRates = {
             inputUsdPerM: inRate,
             outputUsdPerM: outRate,
-            cacheReadUsdPerM: model.cacheReadUsdPerM ?? inRate,
-            cacheWriteUsdPerM: model.cacheWriteUsdPerM ?? inRate,
-          });
+            cacheReadUsdPerM:
+              model.cacheReadUsdPerM ?? builtinFallback?.cacheReadUsdPerM ?? inRate,
+            cacheWriteUsdPerM:
+              model.cacheWriteUsdPerM ?? builtinFallback?.cacheWriteUsdPerM ?? inRate,
+            ...((hasTiers ? model.tiers : builtinFallback?.tiers)?.length
+              ? { tiers: hasTiers ? model.tiers : builtinFallback?.tiers }
+              : {}),
+          };
+          configured.set(capKey, rates);
+          if (!configured.has(key)) configured.set(key, rates);
+        } else if (
+          model.capability === 'classifier' &&
+          model.inputUsdPerM === 0 &&
+          model.outputUsdPerM === 0 &&
+          model.cacheReadUsdPerM === 0 &&
+          model.cacheWriteUsdPerM === 0
+        ) {
+          explicitZeroClassifiers.add(capKey);
+          explicitZeroClassifiers.add(key);
         }
       }
     }
 
-    return (providerId: string, modelId: string) => {
-      const explicit = configured.get(`${providerId}::${modelId}`);
+    return (providerId: string, modelId: string, capability?: ModelOption['capability']) => {
+      const key = `${providerId}::${modelId}`;
+      const capKey = capability ? `${key}::${capability}` : undefined;
+      const explicit = (capKey ? configured.get(capKey) : undefined) ?? configured.get(key);
       if (explicit) return explicit;
-      const builtin = matchBuiltinModel(catalogue, { providerId, modelId, capability: 'chat' });
-      if (builtin && (builtin.inputUsdPerM > 0 || builtin.outputUsdPerM > 0)) {
-        return {
-          inputUsdPerM: builtin.inputUsdPerM,
-          outputUsdPerM: builtin.outputUsdPerM,
-          cacheReadUsdPerM: builtin.cacheReadUsdPerM || builtin.inputUsdPerM,
-          cacheWriteUsdPerM: builtin.cacheWriteUsdPerM || builtin.inputUsdPerM,
-        };
+      if (
+        (capKey && explicitZeroClassifiers.has(capKey)) ||
+        explicitZeroClassifiers.has(key)
+      ) {
+        return undefined;
+      }
+      const targetCapability = capability ?? modelCapabilities.get(key);
+      const builtin = matchBuiltinModel(catalogue, {
+        providerId,
+        modelId,
+        ...(targetCapability ? { capability: targetCapability } : {}),
+      });
+      if (
+        builtin &&
+        (builtin.inputUsdPerM > 0 ||
+          builtin.outputUsdPerM > 0 ||
+          builtin.cacheReadUsdPerM > 0 ||
+          builtin.cacheWriteUsdPerM > 0 ||
+          (builtin.tiers && builtin.tiers.length > 0))
+      ) {
+        return toBuiltinRates(builtin);
       }
       return undefined;
     };
@@ -712,6 +776,7 @@ export class ModelConfigService {
         outputUsdPerM: builtin.outputUsdPerM,
         cacheReadUsdPerM: builtin.cacheReadUsdPerM,
         cacheWriteUsdPerM: builtin.cacheWriteUsdPerM,
+        tiers: builtin.tiers && builtin.tiers.length > 0 ? builtin.tiers : undefined,
       };
     });
 
@@ -754,6 +819,13 @@ export class ModelConfigService {
             cacheRead?: number;
             cacheWrite?: number;
             imageOutput?: number;
+            tiers?: {
+              inputTokensAbove: number;
+              input: number;
+              output: number;
+              cacheRead: number;
+              cacheWrite: number;
+            }[];
           };
           contextWindow?: number;
           input?: string[];
@@ -762,18 +834,30 @@ export class ModelConfigService {
         if (!model.id || !model.cost) continue;
         const capability = typeof model.type === 'string' ? model.type : undefined;
         const round = capability === 'image' ? roundCatalogPrice : (value: number) => value;
+        const effectiveCost =
+          capability === 'classifier'
+            ? (normalizeBuiltinClassifierCost(list.id, model.id, model.cost) ?? model.cost)
+            : model.cost;
+        const tiers = effectiveCost.tiers?.map((tier) => ({
+          inputTokensAbove: tier.inputTokensAbove,
+          inputUsdPerM: round(tier.input ?? 0),
+          outputUsdPerM: round(tier.output ?? 0),
+          cacheReadUsdPerM: round(tier.cacheRead ?? 0),
+          cacheWriteUsdPerM: round(tier.cacheWrite ?? 0),
+        }));
         entries.push({
           providerId: list.id,
           modelId: model.id,
           capability,
-          inputUsdPerM: round(model.cost.input ?? 0),
+          inputUsdPerM: round(effectiveCost.input ?? 0),
           outputUsdPerM: round(
             capability === 'image'
-              ? (model.cost.imageOutput ?? model.cost.output ?? 0)
-              : (model.cost.output ?? 0),
+              ? ((effectiveCost as { imageOutput?: number }).imageOutput ?? effectiveCost.output ?? 0)
+              : (effectiveCost.output ?? 0),
           ),
-          cacheReadUsdPerM: round(model.cost.cacheRead ?? 0),
-          cacheWriteUsdPerM: round(model.cost.cacheWrite ?? 0),
+          cacheReadUsdPerM: round(effectiveCost.cacheRead ?? 0),
+          cacheWriteUsdPerM: round(effectiveCost.cacheWrite ?? 0),
+          ...(tiers && tiers.length > 0 ? { tiers } : {}),
           contextWindow: model.contextWindow,
           vision: model.input?.includes('image') ?? false,
           reasoning: model.reasoning ?? false,
@@ -781,17 +865,31 @@ export class ModelConfigService {
       }
     }
 
-    // Include first-party image models (OpenAI, Gemini, Volcengine Ark Seedream,
-    // Alibaba Bailian Qwen Image) and built-in Wordless models so "使用官方定价"
-    // populates them uniformly.
-    const seenKeys = new Set(entries.map((entry) => `${entry.providerId}::${entry.modelId}`));
+    // Include first-party image models, normalized classifiers, and built-in
+    // Wordless models so "使用官方定价" and the pricing resolver cover every capability.
+    const seenKeys = new Set(
+      entries.map((entry) => `${entry.providerId}::${entry.modelId}::${entry.capability ?? ''}`),
+    );
     for (const provider of await getCatalog()) {
       for (const model of provider.models) {
         if (!model.price) continue;
-        if (model.type !== 'image' && provider.id !== WORDLESS_PROVIDER_ID) continue;
-        const key = `${provider.id}::${model.id}`;
+        if (
+          model.type !== 'image' &&
+          model.type !== 'classifier' &&
+          provider.id !== WORDLESS_PROVIDER_ID
+        ) {
+          continue;
+        }
+        const key = `${provider.id}::${model.id}::${model.type}`;
         if (seenKeys.has(key)) continue;
         seenKeys.add(key);
+        const tiers = model.price.tiers?.map((tier) => ({
+          inputTokensAbove: tier.inputTokensAbove,
+          inputUsdPerM: tier.input,
+          outputUsdPerM: tier.output,
+          cacheReadUsdPerM: tier.cacheRead,
+          cacheWriteUsdPerM: tier.cacheWrite,
+        }));
         entries.push({
           providerId: provider.id,
           modelId: model.id,
@@ -800,6 +898,7 @@ export class ModelConfigService {
           outputUsdPerM: model.price.output,
           cacheReadUsdPerM: model.price.cacheRead,
           cacheWriteUsdPerM: model.price.cacheWrite,
+          ...(tiers && tiers.length > 0 ? { tiers } : {}),
           ...(model.contextWindow !== undefined ? { contextWindow: model.contextWindow } : {}),
           ...(model.vision !== undefined ? { vision: model.vision } : {}),
           ...(model.reasoning !== undefined ? { reasoning: model.reasoning } : {}),

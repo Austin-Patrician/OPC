@@ -14,7 +14,7 @@ export interface PricingFeedback {
 }
 
 /**
- * Summarises `applyBuiltinPricing` for the active settings tab (`chat` or `image`).
+ * Summarises `applyBuiltinPricing` for the active settings tab (`chat`, `image`, or `classifier`).
  * Scoping to one capability prevents unrelated custom models on another tab from
  * inflating the unmatched count under shared built-in providers such as `openai`.
  */

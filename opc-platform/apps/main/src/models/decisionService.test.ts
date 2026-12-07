@@ -333,3 +333,126 @@ describe('DecisionService resolution', () => {
     ).toBe(false);
   });
 });
+
+describe('DecisionService billing and usage recording', () => {
+  it('records provider-reported OpenRouter cost across provider_first and provider_only modes', async () => {
+    const records: Record<string, unknown>[] = [];
+    const usage = {
+      recordSafely: (call: Record<string, unknown>) => records.push(call),
+    } as never;
+    const models = {
+      listProviders: () => [
+        provider([decisionModel({ id: 'typesafe/jev-1.14', inputUsdPerM: 0.042, outputUsdPerM: 0 })], {
+          id: 'openrouter',
+        }),
+      ],
+      getDefaults: () => defaults({ decision: { providerId: 'openrouter', modelId: 'typesafe/jev-1.14' } }),
+      runtime: {
+        classify: async () =>
+          classifierResult({
+            model: 'typesafe/jev-1.14',
+            usage: {
+              input: 1000,
+              output: 0,
+              cacheRead: 500,
+              cacheWrite: 100,
+              totalTokens: 1600,
+              cost: {
+                input: 0.000042,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                total: 0.00009,
+                totalFromProvider: true,
+              } as NonNullable<ClassifierResult['usage']>['cost'],
+            },
+          }),
+      },
+    } as unknown as ModelConfigService;
+
+    const decisions = new DecisionService(models, usage, () => 'provider_only');
+    const result = await decisions.classify(input);
+
+    expect(result.usage).toEqual({
+      inputTokens: 1000,
+      outputTokens: 0,
+      cacheReadTokens: 500,
+      cacheWriteTokens: 100,
+      costUsd: 0.00009,
+      costSource: 'provider',
+    });
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      capability: 'classifier',
+      inputTokens: 1000,
+      outputTokens: 0,
+      cacheReadTokens: 500,
+      cacheWriteTokens: 100,
+      totalTokens: 1600,
+      providerCostUsd: 0.00009,
+      chargedCostUsd: 0.00009,
+      costSource: 'provider',
+    });
+  });
+
+  it('computes dual input/output and tiered fallback costs when runtime returns unpriced usage', async () => {
+    const records: Record<string, unknown>[] = [];
+    const usage = {
+      recordSafely: (call: Record<string, unknown>) => records.push(call),
+    } as never;
+    const models = {
+      listProviders: () => [
+        provider(
+          [
+            decisionModel({
+              id: 'gpt-6-luna',
+              api: 'openai-decisions',
+              inputUsdPerM: 0.1,
+              outputUsdPerM: 0.4,
+              cacheReadUsdPerM: 0.05,
+              cacheWriteUsdPerM: 0.1,
+              tiers: [
+                {
+                  inputTokensAbove: 272_000,
+                  inputUsdPerM: 0.2,
+                  outputUsdPerM: 0.8,
+                  cacheReadUsdPerM: 0.1,
+                  cacheWriteUsdPerM: 0.2,
+                },
+              ],
+            }),
+          ],
+          { id: 'openai' },
+        ),
+      ],
+      getDefaults: () => defaults({ decision: { providerId: 'openai', modelId: 'gpt-6-luna' } }),
+      runtime: {
+        classify: async () =>
+          classifierResult({
+            model: 'gpt-6-luna',
+            usage: {
+              input: 280_000,
+              output: 1_000,
+              cacheRead: 2_000,
+              cacheWrite: 0,
+              totalTokens: 283_000,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+          }),
+      },
+    } as unknown as ModelConfigService;
+
+    const decisions = new DecisionService(models, usage, () => 'provider_first');
+    const result = await decisions.classify(input);
+
+    // >272k tier applies: 280k*0.2 + 1k*0.8 + 2k*0.1 = 56000 + 800 + 200 -> 0.057 USD
+    expect(result.usage?.costUsd).toBeCloseTo(0.057, 10);
+    expect(result.usage?.costSource).toBe('configured');
+    expect(records[0]).toMatchObject({
+      configuredCostUsd: expect.closeTo(0.057, 10),
+      chargedCostUsd: expect.closeTo(0.057, 10),
+      costSource: 'configured',
+      totalTokens: 283_000,
+    });
+  });
+});

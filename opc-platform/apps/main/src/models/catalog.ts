@@ -76,6 +76,44 @@ export function roundCatalogPrice(value: number): number {
   return Math.round(value * 1000) / 1000;
 }
 
+interface ClassifierCostLike {
+  input?: number;
+  output?: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  imageOutput?: number;
+  tiers?: {
+    inputTokensAbove: number;
+    input?: number;
+    output?: number;
+    cacheRead?: number;
+    cacheWrite?: number;
+  }[];
+}
+
+/**
+ * Normalizes built-in classifier catalog rates where upstream pi-ai ships
+ * all-zero placeholder costs for non-free hosted models (currently `typesafe/jev-latest`,
+ * which bills $0.042/M input tokens and $0 output tokens across gateways).
+ */
+export function normalizeBuiltinClassifierCost<T extends ClassifierCostLike>(
+  providerId: string,
+  modelId: string,
+  cost: T | undefined,
+): T | undefined {
+  if (!cost) return undefined;
+  const isAllZero =
+    (cost.input ?? 0) === 0 &&
+    (cost.output ?? 0) === 0 &&
+    (cost.cacheRead ?? 0) === 0 &&
+    (cost.cacheWrite ?? 0) === 0 &&
+    (!cost.tiers || cost.tiers.length === 0);
+  if (providerId === 'typesafe' && modelId === 'jev-latest' && isAllZero) {
+    return { ...cost, input: 0.042, output: 0, cacheRead: 0, cacheWrite: 0 };
+  }
+  return cost;
+}
+
 /**
  * Image models expose `imageOutput` separately from text `output` in pi's
  * pricing data (for pure image generators `output` is 0). Surface `imageOutput`
@@ -424,7 +462,12 @@ export async function getCatalog(): Promise<CatalogProvider[]> {
       ...(type === 'chat' ? { thinkingLevels: supportedLevels(model) } : {}),
       vision: model.input?.includes('image') ?? false,
       ...(type === 'image' ? { imageParameters: imageCapabilitiesForProtocol(model.api) } : {}),
-      price: resolveCatalogPrice(model.cost, type),
+      price: resolveCatalogPrice(
+        type === 'classifier'
+          ? normalizeBuiltinClassifierCost(providerId, model.id, model.cost)
+          : model.cost,
+        type,
+      ),
     });
 
     const chat = safe(() => getBuiltinModels(providerId)) as unknown as BuiltinModelLike[];

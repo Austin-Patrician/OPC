@@ -11,6 +11,8 @@
  * instead of inventing a price.
  */
 
+import type { PriceTier } from '@opc/shared/domain';
+
 export interface BuiltinModelEntry {
   providerId: string;
   modelId: string;
@@ -21,6 +23,8 @@ export interface BuiltinModelEntry {
   outputUsdPerM: number;
   cacheReadUsdPerM: number;
   cacheWriteUsdPerM: number;
+  /** Context-bucket tier pricing (`inputTokensAbove`). */
+  tiers?: PriceTier[];
   contextWindow?: number;
   /** Whether the built-in definition declares image input. */
   vision?: boolean;

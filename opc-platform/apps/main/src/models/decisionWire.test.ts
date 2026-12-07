@@ -162,7 +162,12 @@ describe('DecisionService over the System One wire', () => {
         },
         severity: { type: 'score', score: 2, confidence: 0.7 },
       },
-      usage: { inputTokens: 42, outputTokens: 0 },
+      usage: {
+        inputTokens: 42,
+        outputTokens: 0,
+        costUsd: expect.closeTo((42 * 0.042) / 1_000_000, 12),
+        costSource: 'configured',
+      },
     });
   });
 

@@ -75,4 +75,24 @@ describe('summarizePricingApply', () => {
       applied: 0,
     });
   });
+
+  it('scopes matched/unmatched counts cleanly for classifier models', () => {
+    const providers = providerConfig([
+      { id: 'custom-chat', name: 'Custom Chat', capability: 'chat' },
+      { id: 'gpt-6-luna', name: 'GPT-6 Luna', capability: 'classifier' },
+    ]);
+
+    const summary = summarizePricingApply(
+      fakeT,
+      { providers, matched: 1, unmatched: ['custom-chat'] },
+      'openai',
+      'classifier',
+    );
+
+    expect(summary).toEqual({
+      message: 'settings.pricing.appliedAll:{"matched":1}',
+      tone: 'info',
+      applied: 1,
+    });
+  });
 });

@@ -166,6 +166,47 @@ describe("UsageRepository", () => {
       chargedCostUsd: 0.02,
     });
     expect(report.options.models).toEqual(["model-a"]);
+    expect(report.rangeOptions).toMatchObject({
+      providers: ["relay"],
+      models: ["model-a", "model-b"],
+      origins: ["router", "worker"],
+    });
+  });
+
+  it("keeps unselected providers in rangeOptions when filtered to a subset", () => {
+    const usage = repository();
+    const base = {
+      startedAt: 1_700_000_000_000,
+      capability: "chat" as const,
+      operation: "completion",
+      origin: "worker",
+      status: "ok" as const,
+      billingUnit: "token" as const,
+    };
+    usage.record({
+      ...base,
+      idempotencyKey: "p1",
+      providerId: "anthropic",
+      modelId: "claude-sonnet-4-6",
+      totalTokens: 120,
+    });
+    usage.record({
+      ...base,
+      idempotencyKey: "p2",
+      providerId: "openai",
+      modelId: "gpt-4o",
+      totalTokens: 80,
+    });
+
+    const report = usage.report({
+      startAt: 1_699_999_999_000,
+      endAt: 1_700_000_010_000,
+      timezone: "UTC",
+      providers: ["anthropic"],
+    });
+    expect(report.totalCalls).toBe(1);
+    expect(report.options.providers).toEqual(["anthropic"]);
+    expect(report.rangeOptions?.providers).toEqual(["anthropic", "openai"]);
   });
 
   it("returns full analytics independent of detail pagination and call filters", () => {

@@ -1,4 +1,10 @@
-import type { CatalogModel, CatalogProvider, ModelOption, ProviderConfig } from '@opc/shared/domain';
+import type {
+  CatalogModel,
+  CatalogProvider,
+  ModelOption,
+  PriceTier,
+  ProviderConfig,
+} from '@opc/shared/domain';
 import { WORDLESS_PROVIDER_ID, hasProviderKeyForScope } from '@opc/shared/domain';
 
 /** Wire protocols a decision model can speak (pi ships one adapter each). */
@@ -30,8 +36,30 @@ export interface DecisionModelView {
   stored: boolean;
   /** Explicitly switched on for decisions (`decisionEnabled`), i.e. usable. */
   enabled: boolean;
+  /** Stored rates (USD per 1M tokens) and context tiers, when configured on the row. */
+  inputUsdPerM?: number;
+  outputUsdPerM?: number;
+  cacheReadUsdPerM?: number;
+  cacheWriteUsdPerM?: number;
+  tiers?: PriceTier[];
   /** The pi catalog entry, when this model ships with the app. */
   catalog?: CatalogModel;
+}
+
+function pickStoredPricing(
+  model?: ModelOption,
+): Pick<
+  DecisionModelView,
+  'inputUsdPerM' | 'outputUsdPerM' | 'cacheReadUsdPerM' | 'cacheWriteUsdPerM' | 'tiers'
+> {
+  if (!model) return {};
+  return {
+    ...(model.inputUsdPerM !== undefined ? { inputUsdPerM: model.inputUsdPerM } : {}),
+    ...(model.outputUsdPerM !== undefined ? { outputUsdPerM: model.outputUsdPerM } : {}),
+    ...(model.cacheReadUsdPerM !== undefined ? { cacheReadUsdPerM: model.cacheReadUsdPerM } : {}),
+    ...(model.cacheWriteUsdPerM !== undefined ? { cacheWriteUsdPerM: model.cacheWriteUsdPerM } : {}),
+    ...(model.tiers && model.tiers.length > 0 ? { tiers: model.tiers } : {}),
+  };
 }
 
 /** A provider that can serve decision models, configured or not. */
@@ -86,14 +114,18 @@ export function buildDecisionProviders(
       hasKey: config ? hasProviderKeyForScope(config, 'decision') : false,
       catalogModels,
       models: [
-        ...catalogModels.map((model) => ({
-          id: model.id,
-          name: model.name,
-          api: model.api,
-          stored: storedById.has(model.id),
-          enabled: storedById.get(model.id)?.decisionEnabled === true,
-          catalog: model,
-        })),
+        ...catalogModels.map((model) => {
+          const existing = storedById.get(model.id);
+          return {
+            id: model.id,
+            name: model.name,
+            api: model.api,
+            stored: storedById.has(model.id),
+            enabled: existing?.decisionEnabled === true,
+            ...pickStoredPricing(existing),
+            catalog: model,
+          };
+        }),
         // Hand-added ids (or ids returned by `/models`) the catalog does not know.
         ...storedModels
           .filter((model) => !catalogIds.has(model.id))
@@ -103,6 +135,7 @@ export function buildDecisionProviders(
             api: model.api,
             stored: true,
             enabled: model.decisionEnabled === true,
+            ...pickStoredPricing(model),
           })),
       ],
     });
@@ -136,6 +169,7 @@ export function buildDecisionProviders(
         api: model.api,
         stored: true,
         enabled: model.decisionEnabled === true,
+        ...pickStoredPricing(model),
       })),
     });
   }
@@ -157,8 +191,22 @@ function pickProviderApi(entry: CatalogProvider, config?: ProviderConfig): strin
   );
 }
 
+function mapCatalogTiers(
+  tiers?: NonNullable<CatalogModel['price']>['tiers'],
+): PriceTier[] | undefined {
+  if (!tiers || tiers.length === 0) return undefined;
+  return tiers.map((tier) => ({
+    inputTokensAbove: tier.inputTokensAbove,
+    inputUsdPerM: tier.input,
+    outputUsdPerM: tier.output,
+    cacheReadUsdPerM: tier.cacheRead,
+    cacheWriteUsdPerM: tier.cacheWrite,
+  }));
+}
+
 /** Turns a catalog classifier model into the stored shape. */
 export function toDecisionModelOption(model: CatalogModel, enabled = false): ModelOption {
+  const tiers = mapCatalogTiers(model.price?.tiers);
   return {
     id: model.id,
     name: model.name,
@@ -171,6 +219,7 @@ export function toDecisionModelOption(model: CatalogModel, enabled = false): Mod
     outputUsdPerM: model.price?.output,
     cacheReadUsdPerM: model.price?.cacheRead,
     cacheWriteUsdPerM: model.price?.cacheWrite,
+    ...(tiers ? { tiers } : {}),
     decisionEnabled: enabled,
   };
 }
@@ -189,6 +238,7 @@ export function mergeDecisionModels(
     const builtin = builtins.get(model.id);
     if (!builtin) return model;
     const converted = toDecisionModelOption(builtin, model.decisionEnabled === true);
+    const tiers = model.tiers && model.tiers.length > 0 ? model.tiers : converted.tiers;
     return {
       ...model,
       name: converted.name,
@@ -203,6 +253,7 @@ export function mergeDecisionModels(
       outputUsdPerM: model.outputUsdPerM ?? converted.outputUsdPerM,
       cacheReadUsdPerM: model.cacheReadUsdPerM ?? converted.cacheReadUsdPerM,
       cacheWriteUsdPerM: model.cacheWriteUsdPerM ?? converted.cacheWriteUsdPerM,
+      ...(tiers ? { tiers } : {}),
     };
   });
 

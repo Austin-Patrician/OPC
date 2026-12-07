@@ -3,6 +3,7 @@ import { providerIconUrl, providerVisual } from '@/shared/providers/visuals';
 import { cn } from '@/shared/lib/cn';
 
 const BOX = {
+  '2xs': 'size-[18px] rounded-[4px]',
   xs: 'size-6 rounded-md',
   sm: 'size-7 rounded-lg',
   md: 'size-9 rounded-[0.625rem]',
@@ -10,6 +11,7 @@ const BOX = {
 } as const;
 
 const ICON_INSET = {
+  '2xs': 'p-[2px]',
   xs: 'p-1',
   sm: 'p-1',
   md: 'p-1.5',
@@ -79,7 +81,19 @@ export function ProviderMark({ providerId, icon, label, size = 'sm', className }
           onError={() => setFailed(true)}
         />
       ) : (
-        <span className={size === 'lg' ? 'text-[0.9375rem]' : size === 'md' ? 'text-[0.8125rem]' : size === 'xs' ? 'text-[0.625rem]' : 'text-[0.6875rem]'}>
+        <span
+          className={
+            size === 'lg'
+              ? 'text-[0.9375rem]'
+              : size === 'md'
+                ? 'text-[0.8125rem]'
+                : size === '2xs'
+                  ? 'text-[9px]'
+                  : size === 'xs'
+                    ? 'text-[0.625rem]'
+                    : 'text-[0.6875rem]'
+          }
+        >
           {icon ? visual.initials : initialsOf(label, providerId)}
         </span>
       )}

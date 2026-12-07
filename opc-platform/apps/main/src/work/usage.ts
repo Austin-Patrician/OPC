@@ -5,7 +5,7 @@
  * 迟早有一处忘了把缓存价算进去——而那种错误在账本上看不出来，只会显得"今天便宜"。
  */
 
-import type { PricingMode } from '@opc/shared/domain';
+import type { PriceTier, PricingMode } from '@opc/shared/domain';
 
 interface UsageModelEntryLike {
   input: number;
@@ -129,23 +129,58 @@ export interface TokenPricingRates {
   outputUsdPerM?: number;
   cacheReadUsdPerM?: number;
   cacheWriteUsdPerM?: number;
+  tiers?: PriceTier[];
 }
 
-/** 根据百万 token 单价计算费用，未配置单价或非正数时返回 0。 */
+function resolveEffectiveTokenRates(
+  tokens: { input: number; cacheRead?: number; cacheWrite?: number },
+  price: TokenPricingRates,
+): { inputRate: number; outputRate: number; cacheReadRate: number; cacheWriteRate: number } {
+  const inputRate = price.inputUsdPerM ?? 0;
+  const outputRate = price.outputUsdPerM ?? 0;
+  const cacheReadRate = price.cacheReadUsdPerM ?? inputRate;
+  const cacheWriteRate = price.cacheWriteUsdPerM ?? inputRate;
+  const tiers = price.tiers;
+  if (!tiers || tiers.length === 0) {
+    return { inputRate, outputRate, cacheReadRate, cacheWriteRate };
+  }
+  // 与 pi-ai calculateCost 一致：按 input + cacheRead + cacheWrite 匹配超过阈值的最高上下文分档。
+  const contextTokens = (tokens.input ?? 0) + (tokens.cacheRead ?? 0) + (tokens.cacheWrite ?? 0);
+  let matchedTier: PriceTier | undefined;
+  for (const tier of tiers) {
+    if (
+      contextTokens > tier.inputTokensAbove &&
+      (!matchedTier || tier.inputTokensAbove > matchedTier.inputTokensAbove)
+    ) {
+      matchedTier = tier;
+    }
+  }
+  if (!matchedTier) {
+    return { inputRate, outputRate, cacheReadRate, cacheWriteRate };
+  }
+  return {
+    inputRate: matchedTier.inputUsdPerM,
+    outputRate: matchedTier.outputUsdPerM,
+    cacheReadRate: matchedTier.cacheReadUsdPerM,
+    cacheWriteRate: matchedTier.cacheWriteUsdPerM,
+  };
+}
+
+/** 根据百万 token 单价（含可选上下文分档）计算费用，未配置单价或非正数时返回 0。 */
 export function calculateTokenCost(
   tokens: { input: number; output: number; cacheRead?: number; cacheWrite?: number },
   price: TokenPricingRates | undefined,
 ): number {
   if (!price) return 0;
-  const inRate = price.inputUsdPerM ?? 0;
-  const outRate = price.outputUsdPerM ?? 0;
-  const crRate = price.cacheReadUsdPerM ?? inRate;
-  const cwRate = price.cacheWriteUsdPerM ?? inRate;
+  const { inputRate, outputRate, cacheReadRate, cacheWriteRate } = resolveEffectiveTokenRates(
+    tokens,
+    price,
+  );
   const total =
-    ((tokens.input ?? 0) * inRate +
-      (tokens.output ?? 0) * outRate +
-      (tokens.cacheRead ?? 0) * crRate +
-      (tokens.cacheWrite ?? 0) * cwRate) /
+    ((tokens.input ?? 0) * inputRate +
+      (tokens.output ?? 0) * outputRate +
+      (tokens.cacheRead ?? 0) * cacheReadRate +
+      (tokens.cacheWrite ?? 0) * cacheWriteRate) /
     1_000_000;
   return Number.isFinite(total) && total > 0 ? total : 0;
 }

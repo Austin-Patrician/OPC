@@ -1,15 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { KeyRound, Link2, Loader2, Play, Plus, Search, Trash2, X } from 'lucide-react';
+import { ChevronDown, KeyRound, Link2, Loader2, Play, Plus, Search, Trash2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   WORDLESS_PROVIDER_ID,
   type DecisionAnswer,
+  type DecisionClassifyResult,
   type DecisionQuestion,
   type ModelRef,
 } from '@opc/shared/domain';
+import { useBillingSettings } from '@/entities/billing/model/useBilling';
 import { useModels } from '@/features/models/model/useModels';
 import { useCatalog } from '@/features/models/model/useCatalog';
 import { useModelToggle } from '@/features/settings/model/useModelToggle';
+import { formatMoney } from '@/shared/lib/money';
 import { providerMeta } from '@/shared/providers/catalog';
 import { modelVendorProviderId } from '@/shared/providers/visuals';
 import { ProviderMark } from '@/shared/ui/ProviderMark';
@@ -38,12 +41,28 @@ import {
   type DecisionProviderView,
 } from './decisionProviders';
 import { describeAnswer, formatPercent } from './decisionAnswerView';
+import { summarizePricingApply } from './pricingNotice';
+
+const COLUMNS_STORAGE_KEY = 'opc.settings.decision.columns';
+const BASE_PRICE_FIELDS = ['input', 'output'] as const;
+const ALL_PRICE_FIELDS = ['input', 'output', 'cacheRead', 'cacheWrite'] as const;
+type PriceField = (typeof ALL_PRICE_FIELDS)[number];
+type PriceDraft = Record<PriceField, number>;
 
 const EMPTY_MODEL_DRAFT = {
   id: '',
   name: '',
   api: DECISION_PROTOCOLS[0] as string,
+  input: '',
+  output: '',
+  cacheRead: '',
+  cacheWrite: '',
 };
+
+function parseDraftRate(value: string): number {
+  const num = Number(value);
+  return Number.isFinite(num) && num > 0 ? num : 0;
+}
 
 function defaultDecisionProtocol(entry?: DecisionProviderView): string {
   const candidate =
@@ -55,16 +74,23 @@ function defaultDecisionProtocol(entry?: DecisionProviderView): string {
 
 type QuestionKind = 'bool' | 'choice' | 'score';
 
+const SAMPLE_INSTRUCTION_KEYS: Record<QuestionKind, string> = {
+  bool: 'settings.decision.sampleInstructionsBool',
+  choice: 'settings.decision.sampleInstructionsChoice',
+  score: 'settings.decision.sampleInstructionsScore',
+};
+
 /**
  * Settings → 模型 → Decision.
  *
  * Jev (TypeSafe System One) answers typed questions about a `state`; it is not a
  * chat model and does not speak `/chat/completions`. This page therefore owns its
- * own provider key, model switch and a small console that exercises the real
- * `decisions.classify` path rather than a mock.
+ * own provider key, model switch, pricing table (input/output + foldable cache),
+ * and a small console that exercises the real `decisions.classify` path.
  */
 export function DecisionPage() {
   const { t } = useTranslation();
+  const billingSettings = useBillingSettings();
   const models = useModels();
   const { catalog, loading } = useCatalog();
   const [query, setQuery] = useState('');
@@ -75,29 +101,75 @@ export function DecisionPage() {
   const [keyDraft, setKeyDraft] = useState('');
   const [savedKey, setSavedKey] = useState('');
   const [baseUrlDraft, setBaseUrlDraft] = useState('');
+  const [priceDraft, setPriceDraft] = useState<Record<string, PriceDraft>>({});
   const [customOpen, setCustomOpen] = useState(false);
   const [customModel, setCustomModel] = useState(EMPTY_MODEL_DRAFT);
   const customRowRef = useRef<HTMLTableRowElement>(null);
   const [customError, setCustomError] = useState<string | null>(null);
+  const [modelNotice, setModelNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
   const rowToggles = useModelToggle();
+  const [showAdvancedColumns, setShowAdvancedColumns] = useState(
+    () => typeof localStorage !== 'undefined' && localStorage.getItem(COLUMNS_STORAGE_KEY) === 'all',
+  );
 
-  // Decision console: kept local so a failed run does not touch stored config.
+  const priceFields: readonly PriceField[] = showAdvancedColumns ? ALL_PRICE_FIELDS : BASE_PRICE_FIELDS;
+
+  const toggleAdvancedColumns = () => {
+    setShowAdvancedColumns((previous) => {
+      const next = !previous;
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(COLUMNS_STORAGE_KEY, next ? 'all' : 'base');
+      }
+      return next;
+    });
+  };
+
+  // Decision console: prefilled with ready-to-run defaults so users can verify
+  // the real path in one click; kept local so a failed run never touches stored config.
   const [tryModelRef, setTryModelRef] = useState<ModelRef | null>(null);
-  const [tryState, setTryState] = useState('');
   const [kind, setKind] = useState<QuestionKind>('bool');
-  const [instructions, setInstructions] = useState('');
-  const [choiceLines, setChoiceLines] = useState('');
-  const [levelLines, setLevelLines] = useState('');
+  const [tryState, setTryState] = useState(() => t('settings.decision.sampleState'));
+  const [instructions, setInstructions] = useState(() => t(SAMPLE_INSTRUCTION_KEYS.bool));
+  const [choiceLines, setChoiceLines] = useState(() => t('settings.decision.sampleChoices'));
+  const [levelLines, setLevelLines] = useState(() => t('settings.decision.sampleLevels'));
   const [trying, setTrying] = useState(false);
   const [tryError, setTryError] = useState<string | null>(null);
+
+  const sampleInstructionSet = useMemo(
+    () => new Set(Object.values(SAMPLE_INSTRUCTION_KEYS).map((key) => t(key))),
+    [t],
+  );
+
+  const onKindChange = (nextKind: QuestionKind) => {
+    setKind(nextKind);
+    setInstructions((current) =>
+      !current.trim() || sampleInstructionSet.has(current)
+        ? t(SAMPLE_INSTRUCTION_KEYS[nextKind])
+        : current,
+    );
+  };
+
+  const isSampleModified =
+    tryState !== t('settings.decision.sampleState') ||
+    instructions !== t(SAMPLE_INSTRUCTION_KEYS[kind]) ||
+    (kind === 'choice' && choiceLines !== t('settings.decision.sampleChoices')) ||
+    (kind === 'score' && levelLines !== t('settings.decision.sampleLevels'));
+
+  const resetTrySample = () => {
+    setTryState(t('settings.decision.sampleState'));
+    setInstructions(t(SAMPLE_INSTRUCTION_KEYS[kind]));
+    setChoiceLines(t('settings.decision.sampleChoices'));
+    setLevelLines(t('settings.decision.sampleLevels'));
+    setTryError(null);
+  };
   const [tryResult, setTryResult] = useState<{
     providerId?: string;
     model?: string;
     answers: Record<string, DecisionAnswer>;
-    usage?: { inputTokens: number; outputTokens: number };
+    usage?: DecisionClassifyResult['usage'];
     /** The question that produced these answers, for labels and score rubrics. */
     question?: DecisionQuestion;
     /** What the user asked, shown as the result's heading. */
@@ -205,6 +277,8 @@ export function DecisionPage() {
     setCustomOpen(false);
     setCustomModel({ ...EMPTY_MODEL_DRAFT, api: defaultProtocol });
     setCustomError(null);
+    setPriceDraft({});
+    setModelNotice(null);
     setSaveError(null);
     setSavedNotice(false);
   }, [activeProviderId, defaultProtocol]);
@@ -213,6 +287,14 @@ export function DecisionPage() {
     if (!customOpen) return;
     customRowRef.current?.scrollIntoView({ block: 'nearest' });
   }, [customOpen]);
+
+  const priceOf = (model: DecisionModelView): PriceDraft =>
+    priceDraft[model.id] ?? {
+      input: model.inputUsdPerM ?? model.catalog?.price?.input ?? 0,
+      output: model.outputUsdPerM ?? model.catalog?.price?.output ?? 0,
+      cacheRead: model.cacheReadUsdPerM ?? model.catalog?.price?.cacheRead ?? 0,
+      cacheWrite: model.cacheWriteUsdPerM ?? model.catalog?.price?.cacheWrite ?? 0,
+    };
 
   /** Creates the provider row so a base URL / key / model has somewhere to live. */
   const ensureProvider = async (entry: DecisionProviderView) => {
@@ -224,6 +306,41 @@ export function DecisionPage() {
       api: entry.api,
       isCustom: false,
     });
+  };
+
+  /** Applies built-in catalog pricing to all classifier rows under the provider. */
+  const applyOfficialPricing = async (entry: DecisionProviderView) => {
+    setSaveError(null);
+    setModelNotice(null);
+    setSaving(true);
+    try {
+      await ensureProvider(entry);
+      const bridge = window.opc?.models;
+      const currentModels =
+        (await bridge?.list())?.find((candidate) => candidate.id === entry.id)?.models ??
+        entry.config?.models ??
+        [];
+      if (entry.catalogModels.length > 0) {
+        const merged = mergeDecisionModels(currentModels, entry.catalogModels);
+        const changed =
+          merged.length !== currentModels.length ||
+          merged.some((model, index) => model.capability !== currentModels[index]?.capability);
+        if (changed) {
+          await models.setModels(entry.id, merged);
+        }
+      }
+      const result = await models.applyBuiltinPricing(entry.id);
+      setPriceDraft({});
+      const feedback = summarizePricingApply(t, result, entry.id, 'classifier');
+      if (feedback) {
+        setModelNotice(feedback.message);
+        if (feedback.applied > 0) setSavedNotice(true);
+      }
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSaving(false);
+    }
   };
 
   /** Turns every decision-capable row on in one write. */
@@ -315,10 +432,18 @@ export function DecisionPage() {
     });
   };
 
-  const customRowFilled = Object.values(customModel).some((value) => String(value).trim() !== '');
+  const customRowFilled = Boolean(
+    customModel.id.trim() ||
+      customModel.name.trim() ||
+      customModel.input.trim() ||
+      customModel.output.trim() ||
+      customModel.cacheRead.trim() ||
+      customModel.cacheWrite.trim(),
+  );
   const keyDirty = Boolean(selected) && keyDraft !== savedKey;
   const baseUrlDirty = baseUrlDraft.trim() !== (selectedBaseUrl ?? '').trim();
-  const dirty = keyDirty || baseUrlDirty || (customOpen && customRowFilled);
+  const pricesDirty = Object.keys(priceDraft).length > 0;
+  const dirty = keyDirty || baseUrlDirty || pricesDirty || (customOpen && customRowFilled);
 
   const cancelCustomModel = () => {
     setCustomOpen(false);
@@ -329,14 +454,16 @@ export function DecisionPage() {
   const discardChanges = () => {
     setKeyDraft(savedKey);
     setBaseUrlDraft(selectedBaseUrl ?? '');
+    setPriceDraft({});
     setCustomOpen(false);
     setCustomModel({ ...EMPTY_MODEL_DRAFT, api: defaultProtocol });
     setCustomError(null);
+    setModelNotice(null);
     setSaveError(null);
     setSavedNotice(false);
   };
 
-  /** One save writes the panel: key, Base URL and the pending custom row. */
+  /** One save writes the panel: key, Base URL, edited pricing and custom row. */
   const saveAll = async () => {
     const bridge = window.opc?.models;
     if (!selected || !bridge) return;
@@ -346,6 +473,7 @@ export function DecisionPage() {
     }
     setSaveError(null);
     setCustomError(null);
+    setModelNotice(null);
     setSaving(true);
     try {
       await ensureProvider(selected);
@@ -363,12 +491,54 @@ export function DecisionPage() {
           icon: selectedConfig?.icon,
         });
       }
+      if (pricesDirty) {
+        const currentModels =
+          (await bridge.list()).find((candidate) => candidate.id === selected.id)?.models ??
+          selected.config?.models ??
+          [];
+        const unstoredDirty = Object.keys(priceDraft).filter(
+          (id) => !currentModels.some((entry) => entry.id === id && entry.capability === 'classifier'),
+        );
+        if (unstoredDirty.length > 0) {
+          const dirtySet = new Set(unstoredDirty);
+          const viewById = new Map(selected.models.map((item) => [item.id, item]));
+          const catalogForDirty = selected.catalogModels.filter((item) => dirtySet.has(item.id));
+          const merged = mergeDecisionModels(currentModels, catalogForDirty).map((entry) =>
+            dirtySet.has(entry.id) ? { ...entry, capability: 'classifier' as const } : entry,
+          );
+          const present = new Set(merged.map((entry) => entry.id));
+          for (const id of unstoredDirty) {
+            if (present.has(id)) continue;
+            const view = viewById.get(id);
+            merged.push(
+              toDecisionModelOption(
+                view?.catalog ?? {
+                  id,
+                  name: view?.name ?? id,
+                  type: 'classifier',
+                  api: view?.api ?? defaultProtocol,
+                },
+                view?.enabled === true,
+              ),
+            );
+          }
+          await bridge.setModels(selected.id, merged);
+        }
+        for (const [modelId, price] of Object.entries(priceDraft)) {
+          await bridge.setModelPricing(selected.id, modelId, price);
+        }
+        setPriceDraft({});
+      }
       if (customOpen && customModel.id.trim()) {
         await bridge.addModel(selected.id, {
           id: customModel.id.trim(),
           name: customModel.name.trim() || undefined,
           api: customModel.api,
           capability: 'classifier',
+          inputUsdPerM: parseDraftRate(customModel.input),
+          outputUsdPerM: parseDraftRate(customModel.output),
+          cacheReadUsdPerM: parseDraftRate(customModel.cacheRead),
+          cacheWriteUsdPerM: parseDraftRate(customModel.cacheWrite),
         });
         setCustomModel({ ...EMPTY_MODEL_DRAFT, api: defaultProtocol });
         setCustomOpen(false);
@@ -716,11 +886,33 @@ export function DecisionPage() {
                   </div>
 
                   <div>
-                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                       <span className="text-sm font-medium text-ink-secondary">
                         {t('settings.decision.modelsTitle')}
                       </span>
-                      <div className="flex items-center gap-3">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <button
+                          type="button"
+                          data-testid="toggle-columns"
+                          aria-pressed={showAdvancedColumns}
+                          title={
+                            showAdvancedColumns
+                              ? t('settings.llm.columnsHide')
+                              : t('settings.llm.columnsShow')
+                          }
+                          onClick={toggleAdvancedColumns}
+                          className="flex items-center gap-0.5 text-xs text-accent-ink hover:text-accent"
+                        >
+                          {showAdvancedColumns
+                            ? t('settings.llm.columnsHide')
+                            : t('settings.llm.columnsShow')}
+                          <ChevronDown
+                            className={cn(
+                              'size-3 transition-transform',
+                              showAdvancedColumns && 'rotate-180',
+                            )}
+                          />
+                        </button>
                         <button
                           type="button"
                           data-testid="add-custom-model"
@@ -734,6 +926,15 @@ export function DecisionPage() {
                         </button>
                         <button
                           type="button"
+                          data-testid="apply-builtin-pricing"
+                          disabled={saving || selected.models.length === 0}
+                          onClick={() => void applyOfficialPricing(selected)}
+                          className="text-xs text-accent-ink hover:text-accent disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          {t('settings.pricing.useOfficial')}
+                        </button>
+                        <button
+                          type="button"
                           data-testid="enable-all-decision-models"
                           disabled={!selected.hasKey || saving || selected.models.length === 0}
                           onClick={() => void enableAll(selected)}
@@ -744,73 +945,187 @@ export function DecisionPage() {
                       </div>
                     </div>
                     {customError ? <p className="mb-2 text-xs text-danger">{customError}</p> : null}
+                    {modelNotice ? (
+                      <p data-testid="decision-pricing-notice" className="mb-2 text-2xs text-ink-tertiary">
+                        {modelNotice}
+                      </p>
+                    ) : null}
 
                     <div className="overflow-hidden rounded-lg border border-line">
-                      <div className="overflow-y-auto border-b border-line bg-surface-muted [scrollbar-gutter:stable]">
-                        <table className="w-full table-fixed border-collapse text-sm">
+                      <div
+                        tabIndex={0}
+                        role="region"
+                        aria-label={t('settings.decision.modelsTitle')}
+                        data-testid="decision-model-table"
+                        className="max-h-[22rem] overflow-auto [scrollbar-gutter:stable] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/40"
+                      >
+                        <table
+                          className="w-full table-fixed border-collapse text-sm"
+                          style={{ minWidth: showAdvancedColumns ? '49.5rem' : '40rem' }}
+                        >
                           <colgroup>
                             <col />
-                            <col style={{ width: '11rem' }} />
+                            <col style={{ width: '9.5rem' }} />
+                            <col style={{ width: '4.75rem' }} />
+                            <col style={{ width: '4.75rem' }} />
+                            {showAdvancedColumns ? (
+                              <>
+                                <col style={{ width: '4.75rem' }} />
+                                <col style={{ width: '4.75rem' }} />
+                              </>
+                            ) : null}
                             <col style={{ width: '3.25rem' }} />
                           </colgroup>
                           <thead>
                             <tr className="text-2xs text-ink-tertiary">
-                              <th className="px-3 py-1.5 text-left font-medium">{t('settings.llm.col.name')}</th>
-                              <th className="px-3 py-1.5 text-left font-medium">{t('settings.decision.protocol')}</th>
-                              <th className="px-1 py-1.5 text-center font-medium">
+                              <th
+                                scope="col"
+                                className="sticky top-0 z-10 border-b border-line bg-surface-muted px-3 py-1.5 text-left font-medium"
+                              >
+                                {t('settings.llm.col.name')}
+                              </th>
+                              <th
+                                scope="col"
+                                className="sticky top-0 z-10 border-b border-line bg-surface-muted px-2 py-1.5 text-left font-medium"
+                              >
+                                {t('settings.decision.protocol')}
+                              </th>
+                              <th
+                                scope="col"
+                                className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-right font-medium"
+                              >
+                                {t('settings.pricing.input')}
+                              </th>
+                              <th
+                                scope="col"
+                                className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-right font-medium"
+                              >
+                                {t('settings.pricing.output')}
+                              </th>
+                              {showAdvancedColumns ? (
+                                <>
+                                  <th
+                                    scope="col"
+                                    className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-right font-medium"
+                                  >
+                                    {t('settings.pricing.cacheRead')}
+                                  </th>
+                                  <th
+                                    scope="col"
+                                    className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-right font-medium"
+                                  >
+                                    {t('settings.pricing.cacheWrite')}
+                                  </th>
+                                </>
+                              ) : null}
+                              <th
+                                scope="col"
+                                className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-center font-medium"
+                              >
                                 <span className="sr-only">{t('settings.decision.enabled')}</span>
                               </th>
                             </tr>
                           </thead>
-                        </table>
-                      </div>
-
-                      <div
-                        data-testid="decision-model-table"
-                        className="max-h-[22rem] overflow-y-auto [scrollbar-gutter:stable]"
-                      >
-                        <table className="w-full table-fixed border-collapse text-sm">
-                          <colgroup>
-                            <col />
-                            <col style={{ width: '11rem' }} />
-                            <col style={{ width: '3.25rem' }} />
-                          </colgroup>
                           <tbody className="[&>tr:first-child]:border-t-0">
-                            {selected.models.map((model) => (
-                              <tr key={model.id} data-testid="decision-model-row" className="border-t border-line align-middle">
-                                <td className="px-3 py-1.5">
-                                  <div className="flex items-center gap-2">
-                                    <ProviderMark
-                                      providerId={modelVendorProviderId(model.id, selected.id)}
-                                      size="sm"
-                                    />
-                                    <span className="min-w-0">
-                                      <span className="block truncate text-sm-plus text-ink">{model.name}</span>
-                                      <span className="block truncate font-mono text-2xs text-ink-tertiary">
-                                        {model.id}
+                            {selected.models.map((model) => {
+                              const price = priceOf(model);
+                              const priceDirty = Boolean(priceDraft[model.id]);
+                              const firstStoredTier = model.tiers?.[0];
+                              const firstCatalogTier = model.catalog?.price?.tiers?.[0];
+                              const tierHint = firstStoredTier
+                                ? {
+                                    threshold: firstStoredTier.inputTokensAbove,
+                                    input: firstStoredTier.inputUsdPerM,
+                                    output: firstStoredTier.outputUsdPerM,
+                                  }
+                                : firstCatalogTier
+                                  ? {
+                                      threshold: firstCatalogTier.inputTokensAbove,
+                                      input: firstCatalogTier.input,
+                                      output: firstCatalogTier.output,
+                                    }
+                                  : null;
+                              return (
+                                <tr key={model.id} data-testid="decision-model-row" className="border-t border-line align-middle">
+                                  <td className="px-3 py-1.5">
+                                    <div className="flex items-center gap-2">
+                                      <ProviderMark
+                                        providerId={modelVendorProviderId(model.id, selected.id)}
+                                        size="sm"
+                                      />
+                                      <span className="min-w-0 flex-1">
+                                        <span className="flex items-center gap-1.5">
+                                          <span className="truncate text-sm-plus text-ink" title={model.name}>
+                                            {model.name}
+                                          </span>
+                                          {tierHint ? (
+                                            <span
+                                              title={t('settings.decision.tieredTitle', {
+                                                threshold: tierHint.threshold.toLocaleString(),
+                                                input: tierHint.input,
+                                                output: tierHint.output,
+                                              })}
+                                              className="shrink-0 rounded bg-surface-muted px-1 py-0.5 font-mono text-3xs text-ink-tertiary"
+                                            >
+                                              {t('settings.decision.tieredBadge', {
+                                                k: Math.round(tierHint.threshold / 1000),
+                                              })}
+                                            </span>
+                                          ) : null}
+                                        </span>
+                                        <span className="block truncate font-mono text-2xs text-ink-tertiary" title={model.id}>
+                                          {model.id}
+                                        </span>
                                       </span>
+                                    </div>
+                                  </td>
+                                  <td className="px-2 py-1.5">
+                                    <span className="block truncate font-mono text-2xs text-ink-tertiary" title={model.api ?? '—'}>
+                                      {model.api ?? '—'}
                                     </span>
-                                  </div>
-                                </td>
-                                <td className="px-3 py-1.5">
-                                  <span className="font-mono text-2xs text-ink-tertiary">{model.api ?? '—'}</span>
-                                </td>
-                                <td className="px-1 py-1.5">
-                                  <div className="flex items-center justify-center">
-                                    <Toggle
-                                      label={`${model.name} ${t('settings.decision.enabled')}`}
-                                      checked={
-                                        selected.hasKey &&
-                                        rowToggles.checkedOf(`${selected.id}:${model.id}`, model.enabled)
-                                      }
-                                      disabled={!selected.hasKey}
-                                      title={selected.hasKey ? undefined : t('settings.decision.enableNeedsKey')}
-                                      onChange={(next) => void setModelEnabled(selected, model, next)}
-                                    />
-                                  </div>
-                                </td>
-                              </tr>
-                            ))}
+                                  </td>
+                                  {priceFields.map((field) => (
+                                    <td key={field} className="px-1 py-1.5">
+                                      <input
+                                        type="number"
+                                        step="0.001"
+                                        min={0}
+                                        inputMode="decimal"
+                                        aria-label={`${model.id} ${t(`settings.pricing.${field}`)}`}
+                                        value={price[field]}
+                                        onChange={(event) => {
+                                          const raw = Number(event.target.value);
+                                          const nextValue = Number.isFinite(raw) && raw >= 0 ? raw : 0;
+                                          setSavedNotice(false);
+                                          setPriceDraft((previous) => ({
+                                            ...previous,
+                                            [model.id]: { ...price, [field]: nextValue },
+                                          }));
+                                        }}
+                                        className={cn(
+                                          'h-6 w-full rounded border bg-surface px-1 text-right font-mono text-2xs text-ink focus-visible:border-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/30',
+                                          priceDirty ? 'border-accent bg-accent/5' : 'border-line',
+                                        )}
+                                      />
+                                    </td>
+                                  ))}
+                                  <td className="px-1 py-1.5">
+                                    <div className="flex items-center justify-center">
+                                      <Toggle
+                                        label={`${model.name} ${t('settings.decision.enabled')}`}
+                                        checked={
+                                          selected.hasKey &&
+                                          rowToggles.checkedOf(`${selected.id}:${model.id}`, model.enabled)
+                                        }
+                                        disabled={!selected.hasKey}
+                                        title={selected.hasKey ? undefined : t('settings.decision.enableNeedsKey')}
+                                        onChange={(next) => void setModelEnabled(selected, model, next)}
+                                      />
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
 
                             {customOpen ? (
                               <tr
@@ -831,7 +1146,7 @@ export function DecisionPage() {
                                         }}
                                         aria-label={t('settings.llm.col.name')}
                                         placeholder={t('settings.llm.nameOptional')}
-                                        className="h-6 w-full rounded border border-line bg-surface px-1 text-sm-plus font-medium text-ink outline-none focus:border-accent"
+                                        className="h-6 w-full rounded border border-line bg-surface px-1 text-sm-plus font-medium text-ink focus-visible:border-accent focus-visible:outline-none"
                                       />
                                       <input
                                         data-testid="custom-decision-model-id"
@@ -846,7 +1161,7 @@ export function DecisionPage() {
                                         aria-label={t('settings.llm.modelId')}
                                         placeholder={t('settings.decision.addModelPlaceholder')}
                                         spellCheck={false}
-                                        className="h-6 w-full rounded border border-line bg-surface px-1 font-mono text-2xs text-ink outline-none focus:border-accent"
+                                        className="h-6 w-full rounded border border-line bg-surface px-1 font-mono text-2xs text-ink focus-visible:border-accent focus-visible:outline-none"
                                       />
                                     </div>
                                     <button
@@ -860,7 +1175,7 @@ export function DecisionPage() {
                                     </button>
                                   </div>
                                 </td>
-                                <td className="px-3 py-1.5">
+                                <td className="px-2 py-1.5">
                                   <Select
                                     ariaLabel={t('settings.decision.protocol')}
                                     value={customModel.api}
@@ -870,6 +1185,26 @@ export function DecisionPage() {
                                     options={DECISION_PROTOCOLS.map((protocol) => ({ value: protocol, label: protocol }))}
                                   />
                                 </td>
+                                {priceFields.map((field) => (
+                                  <td key={field} className="px-1 py-1.5">
+                                    <input
+                                      type="number"
+                                      step="0.001"
+                                      min={0}
+                                      inputMode="decimal"
+                                      value={customModel[field]}
+                                      onChange={(event) =>
+                                        setCustomModel((current) => ({
+                                          ...current,
+                                          [field]: event.target.value,
+                                        }))
+                                      }
+                                      aria-label={`${t('settings.llm.modelId')} ${t(`settings.pricing.${field}`)}`}
+                                      placeholder="0"
+                                      className="h-6 w-full rounded border border-line bg-surface px-1 text-right font-mono text-2xs text-ink focus-visible:border-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/30"
+                                    />
+                                  </td>
+                                ))}
                                 <td className="px-1 py-1.5" />
                               </tr>
                             ) : null}
@@ -950,7 +1285,7 @@ export function DecisionPage() {
                 <SelectField
                   ariaLabel={t('settings.decision.questionType')}
                   value={kind}
-                  onChange={(next) => setKind(next as QuestionKind)}
+                  onChange={(next) => onKindChange(next as QuestionKind)}
                 >
                   <option value="bool">{t('settings.decision.bool')}</option>
                   <option value="choice">{t('settings.decision.choice')}</option>
@@ -1002,7 +1337,7 @@ export function DecisionPage() {
               </label>
             ) : null}
 
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
                 data-testid="run-decision"
@@ -1017,6 +1352,17 @@ export function DecisionPage() {
                 )}
                 {trying ? t('settings.decision.running') : t('settings.decision.run')}
               </button>
+              {isSampleModified ? (
+                <button
+                  type="button"
+                  data-testid="reset-decision-sample"
+                  disabled={trying}
+                  onClick={resetTrySample}
+                  className="text-xs text-ink-tertiary transition-colors hover:text-accent-ink disabled:opacity-40"
+                >
+                  {t('settings.decision.resetSample')}
+                </button>
+              ) : null}
               {tryError ? <p className="text-xs text-danger">{tryError}</p> : null}
             </div>
 
@@ -1029,12 +1375,32 @@ export function DecisionPage() {
                       : (tryResult.model ?? '—')}
                   </span>
                   {tryResult.usage ? (
-                    <span>
-                      {t('settings.decision.usage', {
-                        input: tryResult.usage.inputTokens,
-                        output: tryResult.usage.outputTokens,
-                      })}
-                    </span>
+                    <>
+                      <span>
+                        {t('settings.decision.usage', {
+                          input: tryResult.usage.inputTokens,
+                          output: tryResult.usage.outputTokens,
+                        })}
+                      </span>
+                      {(tryResult.usage.cacheReadTokens ?? 0) > 0 ||
+                      (tryResult.usage.cacheWriteTokens ?? 0) > 0 ? (
+                        <span>
+                          {t('settings.decision.usageCache', {
+                            cacheRead: tryResult.usage.cacheReadTokens ?? 0,
+                            cacheWrite: tryResult.usage.cacheWriteTokens ?? 0,
+                          })}
+                        </span>
+                      ) : null}
+                      {tryResult.usage.costUsd !== undefined ? (
+                        <span data-testid="decision-result-cost" className="font-mono text-ink-secondary">
+                          {t('settings.decision.costValue', {
+                            cost: formatMoney(tryResult.usage.costUsd, billingSettings, {
+                              digits: tryResult.usage.costUsd < 0.001 ? 6 : 4,
+                            }),
+                          })}
+                        </span>
+                      ) : null}
+                    </>
                   ) : null}
                 </div>
                 {Object.entries(tryResult.answers).map(([name, answer]) => {

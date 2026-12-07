@@ -369,4 +369,105 @@ describe('ModelRuntime.createModels', () => {
     expect(claude?.compat?.cacheControlFormat).toBe('anthropic');
     expect(gpt?.compat?.cacheControlFormat).toBeUndefined();
   });
+
+  it('registers classifier cost fallback, explicit zero overrides, dual input/output rates, and tiers', async () => {
+    const configs: ProviderConfig[] = [
+      {
+        id: 'typesafe',
+        name: 'TypeSafe',
+        baseUrl: 'https://api.typesafe.ai/v1',
+        api: 'typesafe-system-one',
+        isCustom: false,
+        hasKey: true,
+        models: [
+          // Unconfigured prices -> inherits normalized TypeSafe Jev $0.042/M input rate.
+          {
+            id: 'jev-latest',
+            name: 'Jev Latest',
+            capability: 'classifier',
+            api: 'typesafe-system-one',
+            decisionEnabled: true,
+          },
+        ],
+        updatedAt: 0,
+      },
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        baseUrl: 'https://api.openai.com/v1',
+        api: 'openai-decisions',
+        isCustom: false,
+        hasKey: true,
+        models: [
+          {
+            id: 'gpt-6-luna',
+            name: 'GPT-6 Luna',
+            capability: 'classifier',
+            api: 'openai-decisions',
+            decisionEnabled: true,
+          },
+          {
+            id: 'custom-dual-decision',
+            name: 'Custom Dual',
+            capability: 'classifier',
+            api: 'openai-decisions',
+            inputUsdPerM: 0.25,
+            outputUsdPerM: 0.75,
+            cacheReadUsdPerM: 0.05,
+            cacheWriteUsdPerM: 0.1,
+            decisionEnabled: true,
+          },
+          {
+            id: 'free-local-mock',
+            name: 'Free Explicit Zero',
+            capability: 'classifier',
+            api: 'typesafe-system-one',
+            inputUsdPerM: 0,
+            outputUsdPerM: 0,
+            cacheReadUsdPerM: 0,
+            cacheWriteUsdPerM: 0,
+            decisionEnabled: true,
+          },
+        ],
+        updatedAt: 0,
+      },
+    ];
+    const repository = { listProviders: () => configs } as unknown as ModelConfigRepository;
+    const runtime = new ModelRuntime(repository, () => 'test-key');
+    const models = await runtime.createModels();
+
+    expect(models.getModelOfType('classifier', 'typesafe', 'jev-latest')?.cost).toEqual({
+      input: 0.042,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+    });
+    expect(models.getModelOfType('classifier', 'openai', 'gpt-6-luna')?.cost).toEqual({
+      input: 0.1,
+      output: 0,
+      cacheRead: 0.1,
+      cacheWrite: 0.1,
+      tiers: [
+        {
+          inputTokensAbove: 272_000,
+          input: 0.2,
+          output: 0,
+          cacheRead: 0.2,
+          cacheWrite: 0.2,
+        },
+      ],
+    });
+    expect(models.getModelOfType('classifier', 'openai', 'custom-dual-decision')?.cost).toEqual({
+      input: 0.25,
+      output: 0.75,
+      cacheRead: 0.05,
+      cacheWrite: 0.1,
+    });
+    expect(models.getModelOfType('classifier', 'openai', 'free-local-mock')?.cost).toEqual({
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+    });
+  });
 });

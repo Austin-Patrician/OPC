@@ -88,4 +88,43 @@ describe('usage accounting helpers', () => {
       costSource: 'unpriced',
     });
   });
+
+  it('applies context-window tiers and explicit zero cache rates for classifiers', () => {
+    // Jev bills input tokens only and must keep cacheRead/cacheWrite at explicit 0.
+    expect(
+      calculateTokenCost(
+        { input: 500_000, output: 0, cacheRead: 2_000_000, cacheWrite: 0 },
+        { inputUsdPerM: 0.042, outputUsdPerM: 0, cacheReadUsdPerM: 0, cacheWriteUsdPerM: 0 },
+      ),
+    ).toBeCloseTo(0.021, 10);
+
+    // GPT-6 Luna switches to the >272k tier when input + cacheRead + cacheWrite > 272000.
+    const lunaRates = {
+      inputUsdPerM: 0.1,
+      outputUsdPerM: 0,
+      cacheReadUsdPerM: 0.1,
+      cacheWriteUsdPerM: 0.1,
+      tiers: [
+        {
+          inputTokensAbove: 272_000,
+          inputUsdPerM: 0.2,
+          outputUsdPerM: 0,
+          cacheReadUsdPerM: 0.2,
+          cacheWriteUsdPerM: 0.2,
+        },
+      ],
+    };
+    expect(
+      calculateTokenCost(
+        { input: 200_000, output: 0, cacheRead: 72_000, cacheWrite: 0 },
+        lunaRates,
+      ),
+    ).toBeCloseTo((272_000 * 0.1) / 1_000_000, 10);
+    expect(
+      calculateTokenCost(
+        { input: 200_000, output: 50_000, cacheRead: 72_001, cacheWrite: 0 },
+        lunaRates,
+      ),
+    ).toBeCloseTo((272_001 * 0.2) / 1_000_000, 10);
+  });
 });

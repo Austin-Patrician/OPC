@@ -955,6 +955,102 @@ describe('ModelConfigService.applyBuiltinPricing', () => {
         ?.models.find((entry) => entry.id === 'qwen-image-3.0-pro')?.outputUsdPerM,
     ).toBe(9.6);
   });
+
+  it('populates classifier pricing for typesafe jev-latest (normalized $0.042/M) and openai gpt-6-luna with tiers', async () => {
+    service.saveProvider({
+      id: 'typesafe',
+      name: 'TypeSafe',
+      baseUrl: 'https://api.typesafe.ai/v1',
+      api: 'typesafe-system-one',
+      isCustom: false,
+    });
+    service.setModels('typesafe', [
+      {
+        id: 'jev-latest',
+        name: 'Jev',
+        capability: 'classifier',
+        api: 'typesafe-system-one',
+        decisionEnabled: true,
+      },
+    ]);
+    service.setModels('openai', [
+      {
+        id: 'gpt-6-luna',
+        name: 'GPT-6 Luna',
+        capability: 'classifier',
+        api: 'openai-decisions',
+        decisionEnabled: true,
+      },
+    ]);
+
+    const typesafeApplied = await service.applyBuiltinPricing('typesafe');
+    const openaiApplied = await service.applyBuiltinPricing('openai');
+
+    expect(typesafeApplied.matched).toBe(1);
+    expect(typesafeApplied.unmatched).toEqual([]);
+    const jev = typesafeApplied.providers
+      .find((entry) => entry.id === 'typesafe')
+      ?.models.find((entry) => entry.id === 'jev-latest');
+    expect(jev).toMatchObject({
+      inputUsdPerM: 0.042,
+      outputUsdPerM: 0,
+      cacheReadUsdPerM: 0,
+      cacheWriteUsdPerM: 0,
+    });
+
+    expect(openaiApplied.matched).toBe(1);
+    const luna = openaiApplied.providers
+      .find((entry) => entry.id === 'openai')
+      ?.models.find((entry) => entry.id === 'gpt-6-luna');
+    expect(luna).toMatchObject({
+      inputUsdPerM: 0.1,
+      outputUsdPerM: 0,
+      cacheReadUsdPerM: 0.1,
+      cacheWriteUsdPerM: 0.1,
+      tiers: [
+        {
+          inputTokensAbove: 272_000,
+          inputUsdPerM: 0.2,
+          outputUsdPerM: 0,
+          cacheReadUsdPerM: 0.2,
+          cacheWriteUsdPerM: 0.2,
+        },
+      ],
+    });
+
+    // Clear prices back to undefined and confirm createPricingResolver resolves classifier pricing + tiers.
+    service.setModels('openai', [
+      {
+        id: 'gpt-6-luna',
+        name: 'GPT-6 Luna',
+        capability: 'classifier',
+        api: 'openai-decisions',
+        decisionEnabled: true,
+      },
+    ]);
+    const resolver = await service.createPricingResolver();
+    expect(resolver('openai', 'gpt-6-luna', 'classifier')).toMatchObject({
+      inputUsdPerM: 0.1,
+      cacheReadUsdPerM: 0.1,
+      tiers: [{ inputTokensAbove: 272_000, inputUsdPerM: 0.2 }],
+    });
+    expect(resolver('typesafe', 'jev-latest', 'classifier')).toMatchObject({
+      inputUsdPerM: 0.042,
+      outputUsdPerM: 0,
+      cacheReadUsdPerM: 0,
+      cacheWriteUsdPerM: 0,
+    });
+
+    // Explicit $0 on a classifier must not be overwritten by catalog fallback.
+    service.setModelPricing('typesafe', 'jev-latest', {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+    });
+    const resolverAfterZero = await service.createPricingResolver();
+    expect(resolverAfterZero('typesafe', 'jev-latest', 'classifier')).toBeUndefined();
+  });
 });
 
 describe('ModelConfigService compaction & live Models', () => {
