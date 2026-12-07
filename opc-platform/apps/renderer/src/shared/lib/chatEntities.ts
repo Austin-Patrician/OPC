@@ -44,7 +44,12 @@ const POSIX_ROOT_PREFIX_RE =
 const POSIX_DEEP_PATH_RE =
   /^\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._@-]+)+(?::\d+(?::\d+)?)?$/;
 
+const LEADING_SLASH_WORKSPACE_RE =
+  /^\/(?:outputs?|inputs?|artifacts?)\/[^\s<>"'|?*]*$/i;
+
 const WINDOWS_ABS_RE = /^[A-Za-z]:[\\/][^\s<>"'|?*]/;
+const ENV_VAR_PATH_RE =
+  /^%(?:USERPROFILE|LOCALAPPDATA|APPDATA|TEMP|TMP|PUBLIC|ProgramData)%[\\/][^\s<>"'|?*]/i;
 const HOME_TILDE_RE = /^~[\\/][^\s<>"'|?*]/;
 const EXPLICIT_REL_RE = /^\.{1,2}[\\/][^\s<>"'|?*]/;
 
@@ -123,7 +128,10 @@ function splitPathAndLineCol(value: string): {
 function decodeFileUrl(raw: string): { fsPath: string; ok: boolean } {
   let parsed: URL;
   try {
-    parsed = new URL(raw);
+    const normalized = raw
+      .replace(/^file:\/\/([A-Za-z]:[\\/])/i, 'file:///$1')
+      .replace(/\\/g, '/');
+    parsed = new URL(normalized);
   } catch {
     return { fsPath: '', ok: false };
   }
@@ -187,10 +195,14 @@ export function parseFilePathEntity(rawInput: string): FilePathEntityMeta | null
     };
   }
 
-  // Reject UNC network paths, comments `//...`, MIME types, scoped npm names, numeric ratios.
+  // Reject UNC/device paths, comments `//...`, ellipsis snippets, drive `X://`, `/dev/*`, MIME types, scoped npm names, ratios.
   if (
     trimmed.startsWith('\\\\') ||
     trimmed.startsWith('//') ||
+    trimmed.startsWith('…') ||
+    trimmed.startsWith('...') ||
+    /^\/dev\//i.test(trimmed) ||
+    /^[A-Za-z]:\/\//.test(trimmed) ||
     MIME_OR_VENDOR_PREFIX_RE.test(trimmed) ||
     SCOPED_PACKAGE_ONLY_RE.test(trimmed) ||
     /^\d+(?:\/\d+)+$/.test(trimmed)
@@ -200,7 +212,9 @@ export function parseFilePathEntity(rawInput: string): FilePathEntityMeta | null
 
   const { basePath, line, col } = splitPathAndLineCol(trimmed);
   const isWindowsAbs = WINDOWS_ABS_RE.test(basePath);
+  const isEnvVarPath = ENV_VAR_PATH_RE.test(basePath);
   const isHomePath = HOME_TILDE_RE.test(basePath);
+  const isLeadingWorkspacePath = LEADING_SLASH_WORKSPACE_RE.test(basePath);
   const isPosixAbs =
     POSIX_ROOT_PREFIX_RE.test(basePath) || POSIX_DEEP_PATH_RE.test(basePath);
   const isExplicitRel = EXPLICIT_REL_RE.test(basePath);
@@ -212,13 +226,23 @@ export function parseFilePathEntity(rawInput: string): FilePathEntityMeta | null
     hasSeparator &&
     !/\s/.test(basePath) &&
     !basePath.startsWith('<') &&
-    (hasFileExt || (endsWithSlash && !basePath.startsWith('</')));
+    !basePath.startsWith('/') &&
+    !basePath.startsWith('\\') &&
+    (hasFileExt || endsWithSlash);
 
-  if (!isWindowsAbs && !isHomePath && !isPosixAbs && !isExplicitRel && !isWorkspaceSubpath) {
+  if (
+    !isWindowsAbs &&
+    !isEnvVarPath &&
+    !isHomePath &&
+    !isLeadingWorkspacePath &&
+    !isPosixAbs &&
+    !isExplicitRel &&
+    !isWorkspaceSubpath
+  ) {
     return null;
   }
 
-  const isAbsolute = isWindowsAbs || isHomePath || isPosixAbs;
+  const isAbsolute = isWindowsAbs || isEnvVarPath || isHomePath || isPosixAbs;
   const isDirectory = endsWithSlash;
   const { fileName, ext } = extractFileNameAndExt(basePath, isDirectory);
 
@@ -298,12 +322,12 @@ const PROSE_TOKEN_RE = new RegExp(
     String.raw`((?:https?:\/\/|file:\/\/\/|mailto:)[^\s<>"'` + '`' + String.raw`，。；：！？、（）【】「」『』《》“”‘’]+)`,
     // 2. Standalone emails (boundary ensures `foo@bar.com` is NOT mistaken for `@bar.com`)
     String.raw`(?<![A-Za-z0-9._%+-])([A-Za-z0-9.!#$%&'*+/=?^_` + '`' + String.raw`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})`,
-    // 3. Windows drive paths (`C:\foo\bar.ts` / `D:/dir/file`)
-    String.raw`([A-Za-z]:[\\/][^\s<>"'|?*，。；：！？、（）()【】「」『』]+)`,
+    // 3. Windows drive paths (`C:\foo\bar.ts`) or safe Windows env-var paths (`%LOCALAPPDATA%\dir\`)
+    String.raw`((?:[A-Za-z]:|%(?:USERPROFILE|LOCALAPPDATA|APPDATA|TEMP|TMP|PUBLIC|ProgramData)%)[\\/][^\s<>"'|?*，。；：！？、（）()【】「」『』]+)`,
     // 4. Home-relative `~/...` or well-known POSIX root paths
     String.raw`((?:~|\/(?:Users|home|tmp|var|opt|etc|Applications|Volumes|mnt|srv|root|private|System|Library|workspace))\/[^\s<>"'|?*，。；：！？、（）()【】「」『』]+)`,
-    // 5. Explicit `./...` or `../...` relative paths with file extension or trailing slash
-    String.raw`(\.{1,2}[\\/][^\s<>"'|?*，。；：！？、（）()【】「」『』]+(?:\.[A-Za-z0-9]{1,8}(?::\d+(?::\d+)?)?|\/))`,
+    // 5. Explicit `./...` or `../...` relative paths with file extension or trailing slash/backslash
+    String.raw`(\.{1,2}[\\/][^\s<>"'|?*，。；：！？、（）()【】「」『』]+(?:\.[A-Za-z0-9]{1,8}(?::\d+(?::\d+)?)?|[\\/]))`,
     // 6. Chat @mentions (cannot follow word/email identifier chars)
     String.raw`(?<![A-Za-z0-9._%+-])(@[^\s@]+)`,
   ].join('|'),

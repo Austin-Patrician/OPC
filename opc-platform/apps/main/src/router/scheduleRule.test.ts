@@ -26,4 +26,21 @@ describe('Router schedule calendar rules', () => {
     expect(nextScheduleAt({ kind: 'daily', time: '02:30' }, after, 'America/New_York'))
       .toBe(Date.parse('2026-03-09T06:30:00Z'));
   });
+
+  it('coalesces monthly schedules even after being offline for more than 40 days', () => {
+    const first = Date.parse('2026-01-31T09:00:00Z');
+    const now = Date.parse('2026-04-15T10:00:00Z'); // 74 days offline; latest due is Mar 31
+    expect(latestMissedScheduleAt({ kind: 'monthly', dayOfMonth: 31, time: '09:00' }, first, now, 'UTC'))
+      .toBe(Date.parse('2026-03-31T09:00:00Z'));
+  });
+
+  it('returns consistent results across different timezones when formatter cache is active', () => {
+    const after = Date.parse('2026-06-10T00:00:00Z');
+    const shanghai = nextScheduleAt({ kind: 'daily', time: '09:00' }, after, 'Asia/Shanghai');
+    const tokyo = nextScheduleAt({ kind: 'daily', time: '09:00' }, after, 'Asia/Tokyo');
+    const utc = nextScheduleAt({ kind: 'daily', time: '09:00' }, after, 'UTC');
+    expect(shanghai).toBe(Date.parse('2026-06-10T01:00:00Z'));
+    expect(tokyo).toBe(Date.parse('2026-06-10T00:00:00Z') + 24 * 60 * 60_000);
+    expect(utc).toBe(Date.parse('2026-06-10T09:00:00Z'));
+  });
 });

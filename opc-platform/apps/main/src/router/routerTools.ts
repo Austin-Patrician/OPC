@@ -162,9 +162,14 @@ export interface RouterToolDeps {
   };
 }
 
-const ok = (text: string, details?: Record<string, string | null>) => ({
+const ok = (
+  text: string,
+  details?: Record<string, string | null>,
+  control?: { terminate?: boolean },
+) => ({
   output: [{ type: 'text' as const, text }],
   ...(details ? { details } : {}),
+  ...(control ? { control } : {}),
 });
 
 /** 记忆里只存毫秒时间戳；给人看需要的是"哪一天"。 */
@@ -229,8 +234,8 @@ export function createRouterTools(deps: RouterToolDeps) {
           '',
           '## 打扰的纪律',
           '大部分事情不需要他知道。后台任务刚成功派发时保持安静；只有任务完成、需要用户拍板，或需要用户补充信息时才开口。' +
-            '任何面向用户的最终回复都必须调用 reply_to_user；' +
-            '普通文字放进 markdown block，媒体和文件按顺序放进对应 block。工具调用、思考和中间文字不会展示给用户。',
+            '纯文本回答桌面用户时直接输出 Markdown 最终正文即可（不要在调用工具前输出多余开场白或中间自言自语）；' +
+            '仅当需要附带图片、视频、音频、文件产物，或指定外部渠道 reply_target 时，调用 reply_to_user 按顺序提交 blocks。',
           '每一次打扰都要有理由；没有理由的汇报是噪音。',
         ].join('\n'),
       ),
@@ -389,6 +394,7 @@ export function createRouterTools(deps: RouterToolDeps) {
             // IDs remain in structured details for the Router to use with recall;
             // keeping them out of prose reduces the chance they leak into chat.
             { threadId: result.threadId, workerId: result.workerId, taskId: result.taskId },
+            { terminate: true },
           );
         },
       }),
@@ -396,8 +402,8 @@ export function createRouterTools(deps: RouterToolDeps) {
       defineTool({
         name: 'reply_to_user',
         description:
-          '提交本轮唯一的最终用户回复。必须用 blocks 按顺序混排 markdown、图片、视频、音频和文件；' +
-          '工具调用、思考和中间文本不会展示给用户。markdown 只写面向用户的结论、状态、产物或下一步，' +
+          '提交包含富媒体/文件或指定外部渠道 reply_target 的结构化最终用户回复（纯文本回答桌面用户时直接输出 Markdown 即可，无需调用此工具）。' +
+          '使用 blocks 按顺序混排 markdown、图片、视频、音频和文件；markdown 只写面向用户的结论、状态、产物或下一步，' +
           '通常一到三句；不要写派活过程、工作线/执行体/工具/模型/验收细节、自我介绍或失败预案。' +
           '可选 reply_target 只能使用当前输入里明确出现过的地址。',
         parameters: Type.Object({
@@ -437,7 +443,7 @@ export function createRouterTools(deps: RouterToolDeps) {
               args.reply_target,
               blocks,
             );
-            return ok('已提交最终回复。');
+            return ok('已提交最终回复。', undefined, { terminate: true });
         },
       }),
 
@@ -513,15 +519,18 @@ export function createRouterTools(deps: RouterToolDeps) {
           });
           if (!result.ok) return fail(`没带上：${result.reason ?? '未知原因'}`);
           if (result.continuedTaskId) {
-            return ok('已在该工作线的原有上下文和工作区上继续执行新要求；不要发送开始确认。', {
-              threadId: args.thread_id,
-              taskId: result.continuedTaskId,
-            });
+            return ok(
+              '已在该工作线的原有上下文和工作区上继续执行新要求；不要发送开始确认。',
+              { threadId: args.thread_id, taskId: result.continuedTaskId },
+              { terminate: true },
+            );
           }
           return ok(
             result.live > 0
               ? `已经插到正在跑的活上（${result.live} 条），它这一轮就能看到。`
               : `记在这条线上了（${result.queued} 条活还没开跑），它开跑时会看到。`,
+            undefined,
+            { terminate: true },
           );
         },
       }),
@@ -591,6 +600,7 @@ export function createRouterTools(deps: RouterToolDeps) {
                       ? '已中止原路线并从干净上下文转向继续执行；不要发送开始确认。'
                       : '已在原工作区与上下文中启动增量修改；不要发送开始确认。',
                   { threadId: result.threadId, taskId: result.taskId, workerId: result.workerId ?? null },
+                  { terminate: true },
                 );
               },
             }),

@@ -11,12 +11,22 @@ import {
   prependOlderMessages,
   type MessageStreamState,
 } from '../lib/messageList';
+import {
+  buildHistoryMatchEntries,
+  reconcileHistoryMatchCount,
+  serializeSearchFilters,
+  type HistoryMatchEntry,
+  type SearchJumpTarget,
+} from '../lib/searchHighlight';
 import { assistantName } from '@/entities/company/model/options';
 import { useCompanyProfile } from '@/entities/company/model/useCompany';
 import { BuddyMark } from '@/shared/ui/BuddyMark';
 import { subscribeShortcutCommand } from '@/shared/shortcuts/shortcutEvents';
 import type { ChatAttachmentRef } from '@opc/shared/domain';
-import type { AssistantActivityPhase, ChatMessagePage } from '@opc/shared/ipc';
+import type { AssistantActivityPhase, ChatMessagePage, ChatSearchResult } from '@opc/shared/ipc';
+
+const HISTORY_SEARCH_PAGE_SIZE = 200;
+const MAX_HISTORY_SEARCH_MESSAGES = 2_000;
 
 interface ChatPanelProps {
   conversation: Conversation;
@@ -25,7 +35,9 @@ interface ChatPanelProps {
   activityPhase?: AssistantActivityPhase;
   hasOlderMessages: boolean;
   loadOlderMessages: (beforeMessageId: string) => Promise<ChatMessagePage>;
-  targetMessageId?: string;
+  searchJump?: SearchJumpTarget | null;
+  onNavigateSearchJump?: (next: SearchJumpTarget) => void;
+  onClearSearchJump?: () => void;
   onWelcomeVisibilityChange?: (visible: boolean) => void;
   onSend: (text: string, mentionIds: string[], attachments?: ChatAttachmentRef[]) => void;
 }
@@ -46,7 +58,9 @@ export function ChatPanel({
   activityPhase,
   hasOlderMessages,
   loadOlderMessages,
-  targetMessageId,
+  searchJump,
+  onNavigateSearchJump,
+  onClearSearchJump,
   onWelcomeVisibilityChange,
   onSend,
 }: ChatPanelProps) {
@@ -132,31 +146,150 @@ export function ChatPanel({
     return page;
   }, [loadOlderMessages]);
 
+  const [locatingTarget, setLocatingTarget] = useState(false);
+  const [historyMatches, setHistoryMatches] = useState<readonly HistoryMatchEntry[]>([]);
+  const [historyTruncated, setHistoryTruncated] = useState(false);
+  const [historyIndexing, setHistoryIndexing] = useState(false);
+  const hasLoadedMessages = streamState.messages.length > 0;
+  const targetMessageId = searchJump?.messageId;
+  const targetJumpNonce = searchJump?.nonce;
+  const searchQuery = searchJump?.query.trim() ?? '';
+  const searchFilters = searchJump?.filters;
+  const searchFiltersKey = serializeSearchFilters(searchFilters);
+  const searchFiltersRef = useRef(searchFilters);
+  searchFiltersRef.current = searchFilters;
+  const reconciledCountsRef = useRef<Map<string, number>>(new Map());
+
+  // Fetch all matching messages across the entire conversation history (beyond the modal's page size)
+  // so the in-chat floating match bar can jump seamlessly across every historical match.
   useEffect(() => {
-    if (!targetMessageId || streamStateRef.current.messages.some((message) => message.id === targetMessageId)) return;
+    reconciledCountsRef.current.clear();
+    if (!searchQuery) {
+      setHistoryMatches([]);
+      setHistoryTruncated(false);
+      setHistoryIndexing(false);
+      return undefined;
+    }
+
+    const applyReconciled = (entries: readonly HistoryMatchEntry[]): readonly HistoryMatchEntry[] => {
+      if (reconciledCountsRef.current.size === 0) return entries;
+      return entries.map((entry) => {
+        const known = reconciledCountsRef.current.get(entry.messageId);
+        return known !== undefined && known !== entry.matchCount
+          ? { ...entry, matchCount: known }
+          : entry;
+      });
+    };
+
     let cancelled = false;
+    const bridgeSearch = window.opc?.chat?.searchMessages;
+    if (!bridgeSearch) {
+      const localMatches = streamStateRef.current.messages
+        .filter((message) => (message.text ?? '').toLowerCase().includes(searchQuery.toLowerCase()))
+        .reverse()
+        .map((message) => ({ message }));
+      setHistoryMatches(applyReconciled(buildHistoryMatchEntries(localMatches, searchQuery)));
+      setHistoryTruncated(false);
+      setHistoryIndexing(false);
+      return undefined;
+    }
+
+    setHistoryIndexing(true);
+    setHistoryTruncated(false);
     void (async () => {
-      let state = streamStateRef.current;
-      let cursor = state.messages[0]?.id;
-      while (cursor && !state.messages.some((message) => message.id === targetMessageId)) {
-        const page = await loadOlderMessages(cursor);
-        if (cancelled || page.messages.length === 0) break;
-        const nextState = prependOlderMessages(state, page.messages);
-        if (nextState === state) break;
-        state = nextState;
-        streamStateRef.current = nextState;
-        cursor = page.messages[0]?.id;
-        setStreamState(nextState);
-        if (!page.hasMore) break;
+      try {
+        const filters = searchFiltersRef.current;
+        const collected: ChatSearchResult[] = [];
+        let offset = 0;
+        let truncated = false;
+
+        while (!cancelled && collected.length < MAX_HISTORY_SEARCH_MESSAGES) {
+          const page = await bridgeSearch({
+            conversationId: conversation.id,
+            query: searchQuery,
+            ...(filters?.senderId ? { senderId: filters.senderId } : {}),
+            ...(filters?.kind ? { kind: filters.kind } : {}),
+            ...(filters?.from ? { from: filters.from } : {}),
+            ...(filters?.to ? { to: filters.to } : {}),
+            offset,
+            limit: HISTORY_SEARCH_PAGE_SIZE,
+          });
+          if (cancelled) return;
+          if (page.results.length === 0) break;
+          collected.push(...page.results);
+          setHistoryMatches(applyReconciled(buildHistoryMatchEntries(collected, searchQuery)));
+          if (!page.hasMore) break;
+          if (collected.length >= MAX_HISTORY_SEARCH_MESSAGES) {
+            truncated = true;
+            break;
+          }
+          offset += page.results.length;
+        }
+
+        if (!cancelled) {
+          setHistoryMatches(applyReconciled(buildHistoryMatchEntries(collected, searchQuery)));
+          setHistoryTruncated(truncated);
+        }
+      } catch {
+        // Keep current message navigation functional even if background history indexing fails.
+      } finally {
+        if (!cancelled) setHistoryIndexing(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [conversation.id, searchFiltersKey, searchQuery]);
+
+  const handleReconcileMatchCount = useCallback((messageId: string, liveMatchCount: number) => {
+    reconciledCountsRef.current.set(messageId, Math.max(1, liveMatchCount));
+    setHistoryMatches((current) => reconcileHistoryMatchCount(current, messageId, liveMatchCount));
+  }, []);
+
+  useEffect(() => {
+    if (!targetMessageId || !hasLoadedMessages) {
+      setLocatingTarget(false);
+      return undefined;
+    }
+    if (streamStateRef.current.messages.some((message) => message.id === targetMessageId)) {
+      setLocatingTarget(false);
+      return undefined;
+    }
+    let cancelled = false;
+    setLocatingTarget(true);
+    void (async () => {
+      try {
+        const seenCursors = new Set<string>();
+        let cursor = streamStateRef.current.messages[0]?.id;
+        while (
+          cursor &&
+          !seenCursors.has(cursor) &&
+          !streamStateRef.current.messages.some((message) => message.id === targetMessageId)
+        ) {
+          seenCursors.add(cursor);
+          const page = await loadOlderMessages(cursor);
+          if (cancelled || page.messages.length === 0) break;
+          const foundInPage = page.messages.some((message) => message.id === targetMessageId);
+          setStreamState((current) => {
+            const nextState = prependOlderMessages(current, page.messages);
+            streamStateRef.current = nextState;
+            return nextState;
+          });
+          if (foundInPage || !page.hasMore) break;
+          cursor = page.messages[0]?.id;
+        }
+      } finally {
+        if (!cancelled) setLocatingTarget(false);
       }
     })();
     return () => { cancelled = true; };
-  }, [targetMessageId, loadOlderMessages]);
+  }, [hasLoadedMessages, loadOlderMessages, targetJumpNonce, targetMessageId]);
 
   // Reclaim memory from deeply scrolled / search-jumped history once the user returns to the bottom.
   const handleAtBottomChange = useCallback(
     (atBottom: boolean) => {
-      if (!atBottom || targetMessageId) return;
+      if (!atBottom || locatingTarget || searchJump) return;
       const MAX_RETAINED_AT_BOTTOM = 200;
       const KEEP_RECENT_MESSAGES = 120;
       if (streamStateRef.current.messages.length <= MAX_RETAINED_AT_BOTTOM) return;
@@ -172,25 +305,40 @@ export function ChatPanel({
       });
       setTrimmedOlder(true);
     },
-    [targetMessageId],
+    [locatingTarget, searchJump],
+  );
+
+  const handleSendMessage = useCallback(
+    (text: string, mentionIds: string[], attachments?: ChatAttachmentRef[]) => {
+      onClearSearchJump?.();
+      onSend(text, mentionIds, attachments);
+    },
+    [onClearSearchJump, onSend],
   );
 
   // Newest first; the composer walks it backwards on ArrowUp / ArrowDown.
-  const sentHistory = useMemo(
-    () =>
-      streamState.messages
-        .flatMap((message) =>
-          message.senderId === 'user' && message.kind === 'text' && message.text?.trim() ? [message.text] : [],
-        )
-        .reverse(),
-    [streamState.messages],
-  );
+  // Keep a stable array reference across assistant streaming updates so memoized
+  // `Composer` never re-renders while the assistant streams tokens.
+  const sentHistoryRef = useRef<readonly string[]>([]);
+  const sentHistory = useMemo(() => {
+    const next = streamState.messages
+      .flatMap((message) =>
+        message.senderId === 'user' && message.kind === 'text' && message.text?.trim() ? [message.text] : [],
+      )
+      .reverse();
+    const prev = sentHistoryRef.current;
+    if (prev.length === next.length && prev.every((entry, idx) => entry === next[idx])) {
+      return prev;
+    }
+    sentHistoryRef.current = next;
+    return next;
+  }, [streamState.messages]);
 
   return (
     <main className="buddy-chat relative flex min-w-0 flex-1 overflow-hidden">
       <div className="flex min-w-0 flex-1 flex-col">
         {streamState.messages.length === 0 ? (
-          <WelcomeCanvas onSend={(text) => onSend(text, [])} />
+          <WelcomeCanvas onSend={(text) => handleSendMessage(text, [])} />
         ) : (
           <MessageStream
             conversationId={conversation.id}
@@ -201,13 +349,19 @@ export function ChatPanel({
             hasOlderMessages={hasOlderMessages || trimmedOlder}
             onLoadOlder={handleLoadOlder}
             onAtBottomChange={handleAtBottomChange}
-            targetMessageId={targetMessageId}
+            searchJump={searchJump}
+            historyMatches={historyMatches}
+            historyTruncated={historyTruncated}
+            historyLoading={locatingTarget || historyIndexing}
+            onNavigateSearchJump={onNavigateSearchJump}
+            onReconcileMatchCount={handleReconcileMatchCount}
+            onClearSearchJump={onClearSearchJump}
           />
         )}
 
         <Composer
           key={conversation.id}
-          onSend={onSend}
+          onSend={handleSendMessage}
           history={sentHistory}
           busy={isBusy}
           onStop={handleInterruptAll}

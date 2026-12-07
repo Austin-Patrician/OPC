@@ -40,6 +40,8 @@
   --danger: #dc4c4c;
   --success: #1a9a5c;
   --warning: #c9821e;
+  --search-mark-bg: #fde68a;
+  --search-mark-fg: #18181b;
 
   /* ── Primary editorial actions & code surfaces ───────────── */
   --primary-btn-bg: #18181b;
@@ -120,6 +122,8 @@
   --danger: #f06a6f;
   --success: #3ecf74;
   --warning: #e6a947;
+  --search-mark-bg: #78350f;
+  --search-mark-fg: #fef3c7;
 
   /* ── Primary editorial actions & code surfaces ───────────── */
   --primary-btn-bg: #eceef2;

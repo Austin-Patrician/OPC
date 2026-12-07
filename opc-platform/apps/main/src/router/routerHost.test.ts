@@ -50,8 +50,10 @@ function host(policy: TriagePolicy = DEFAULT_TRIAGE_POLICY) {
 }
 
 describe('静默派活回复契约', () => {
-  it('只对没有回复且没有成功派活的轮次执行协议修复', () => {
+  it('只对没有回复、没有直接正文且没有成功派活的轮次执行协议修复', () => {
     expect(shouldRepairMissingReply(false, false)).toBe(true);
+    expect(shouldRepairMissingReply(false, false, false)).toBe(true);
+    expect(shouldRepairMissingReply(false, false, true)).toBe(false);
     expect(shouldRepairMissingReply(false, true)).toBe(false);
     expect(shouldRepairMissingReply(true, true)).toBe(false);
   });

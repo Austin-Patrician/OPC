@@ -741,8 +741,23 @@ select:focus-visible {
 .buddy-mark-working,
 .buddy-mark-delegating,
 .buddy-mark-typing,
-.buddy-mark-listening {
+.buddy-mark-listening,
+.buddy-mark-action-searching,
+.buddy-mark-action-reading_docs,
+.buddy-mark-action-coding,
+.buddy-mark-action-listening {
   --buddy-aura-color: rgba(103, 184, 247, 0.28);
+}
+.buddy-mark-action-video_gen,
+.buddy-mark-action-image_gen,
+.buddy-mark-action-speaking {
+  --buddy-aura-color: rgba(246, 178, 107, 0.30);
+}
+.buddy-mark-action-waiting_user {
+  --buddy-aura-color: rgba(245, 166, 35, 0.32);
+}
+.buddy-mark-action-sleeping {
+  --buddy-aura-color: rgba(180, 172, 232, 0.22);
 }
 .buddy-mark-completed,
 .buddy-mark-delivered,
@@ -800,6 +815,14 @@ select:focus-visible {
   opacity: 0.7;
 }
 @media (prefers-reduced-motion: no-preference) {
+  .buddy-mark-media-enter {
+    will-change: opacity, transform;
+    animation: buddy-clip-enter 250ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .buddy-mark-media-exit {
+    will-change: opacity, transform;
+    animation: buddy-clip-exit 250ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
   .buddy-assistant-status-dots i {
     animation: buddy-status-dot 1.1s ease-in-out infinite;
   }
@@ -808,6 +831,24 @@ select:focus-visible {
   }
   .buddy-assistant-status-dots i:nth-child(3) {
     animation-delay: 280ms;
+  }
+}
+@keyframes buddy-clip-enter {
+  0% {
+    transform: scale(0.97);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+@keyframes buddy-clip-exit {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.97);
   }
 }
 @keyframes buddy-status-dot {
@@ -819,6 +860,29 @@ select:focus-visible {
     opacity: 1;
     transform: translateY(-2px);
   }
+}
+.buddy-live-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: #4ca3f0;
+  animation: buddy-live-pulse 1.5s ease-in-out infinite;
+}
+.buddy-live-dot-video_gen,
+.buddy-live-dot-image_gen,
+.buddy-live-dot-speaking {
+  background: #e98a3c;
+}
+.buddy-live-dot-waiting_user {
+  background: #f59e0b;
+}
+.buddy-live-dot-error {
+  background: #ef4444;
+}
+@keyframes buddy-live-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.8); }
 }
 
 /* ── Desktop Buddy Message & Composer Primitives ─────────────────────────── */

@@ -8,6 +8,7 @@ import {
   Play,
   RefreshCw,
   Share2,
+  Trash2,
   Volume2,
   VolumeX,
   X,
@@ -40,6 +41,7 @@ interface MobileMediaPreviewDialogProps {
   item: MobileMediaPreviewItem | null;
   pinned?: boolean;
   onTogglePin?: () => void;
+  onDelete?: (item: MobileMediaPreviewItem) => void;
   onClose: () => void;
 }
 
@@ -47,6 +49,7 @@ export function MobileMediaPreviewDialog({
   item,
   pinned = false,
   onTogglePin,
+  onDelete,
   onClose,
 }: MobileMediaPreviewDialogProps) {
   const { bridge, connection } = useRemote();
@@ -404,6 +407,25 @@ export function MobileMediaPreviewDialog({
               <RefreshCw size={18} strokeWidth={1.85} className="text-[var(--m-ink-secondary)]" />
               <span>{t('重新加载', 'Reload')}</span>
             </button>
+            {onDelete && item ? (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  void hapticTap('light');
+                  onDelete(item);
+                }}
+                className="flex h-11 w-full items-center gap-3 rounded-2xl px-3 text-left text-[15px] font-medium text-[var(--m-danger)] transition active:bg-red-500/10"
+              >
+                <Trash2 size={18} strokeWidth={1.85} />
+                <span>
+                  {item.taskId && item.relPath
+                    ? t('移到回收站', 'Move to Trash')
+                    : t('从产出库移除', 'Remove from Library')}
+                </span>
+              </button>
+            ) : null}
             {item?.subtitle || item?.title ? (
               <div className="mt-1 border-t border-[var(--m-border)] px-3 pt-2 pb-1">
                 <div className="truncate text-[11.5px] font-medium text-[var(--m-ink-tertiary)]">

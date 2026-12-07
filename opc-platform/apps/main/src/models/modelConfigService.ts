@@ -63,8 +63,9 @@ const DEFAULT_TTS_KEY = 'default.tts';
 const DEFAULT_DECISION_KEY = 'default.decision';
 const COMPACTION_KEY = 'compaction';
 const THINKING_KEY = 'default.thinking';
-/** Router 的思考档位单独一档；没配就跟随全局。 */
+/** Router 的思考档位单独一档；没配时默认 `'low'`（若全局更低则跟随全局）。 */
 const ROUTER_THINKING_KEY = 'default.router.thinking';
+const LOW_OR_BELOW_THINKING = new Set(['off', 'minimal']);
 const WORDLESS_STARTER_REVISION_KEY = 'wordless.starterRevision';
 const AUTH_DEVICE_ID_KEY = 'auth.deviceId';
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -105,6 +106,9 @@ export class ModelConfigService {
   private liveModelsActive = false;
   private providersCache: { credRevision: number; providers: ProviderConfig[] } | null = null;
   private compactionCache: CompactionSettings | null = null;
+  private defaultsCache: ModelDefaults | null = null;
+  private thinkingCache: string | null = null;
+  private routerThinkingExplicitCache: string | null | undefined = undefined;
   private _configVersion = 0;
 
   constructor(
@@ -807,32 +811,47 @@ export class ModelConfigService {
     return entries;
   };
 
-  getThinking = (): string => this.repository.getSetting(THINKING_KEY) || 'medium';
+  getThinking = (): string => {
+    if (this.thinkingCache !== null) return this.thinkingCache;
+    this.thinkingCache = this.repository.getSetting(THINKING_KEY) || 'medium';
+    return this.thinkingCache;
+  };
 
   /** `null` = 清掉显式选择，回到系统默认（`medium`）。 */
   setThinking = (level: string | null): string => {
     if (level === null) this.repository.setSetting(THINKING_KEY, '');
     else this.repository.setSetting(THINKING_KEY, THINKING_LEVELS.includes(level) ? level : 'medium');
+    this.thinkingCache = null;
     return this.getThinking();
   };
+
+  private defaultRouterThinking(): string {
+    const globalLevel = this.getThinking();
+    return LOW_OR_BELOW_THINKING.has(globalLevel) ? globalLevel : 'low';
+  }
 
   /**
    * Router 的思考档位。
    *
-   * 没单独配就跟随全局——和 `default.router` 跟随 `default.llm` 是同一条规则：
-   * 不配置不该改变已有行为，而"轻模型 + 低思考"只是可选搭配，不是默认假设。
+   * 没单独配时默认 `'low'`（如果全局已经是 `'off'` 或 `'minimal'` 则取更低值），
+   * 避免日常分诊和闲聊在推理阶段白耗数秒延迟；用户可在设置里显式提高或关闭。
    */
-  getRouterThinking = (): string =>
-    this.repository.getSetting(ROUTER_THINKING_KEY) || this.getThinking();
+  getRouterThinking = (): string => {
+    if (this.routerThinkingExplicitCache === undefined) {
+      this.routerThinkingExplicitCache = this.repository.getSetting(ROUTER_THINKING_KEY) || null;
+    }
+    return this.routerThinkingExplicitCache ?? this.defaultRouterThinking();
+  };
 
-  /** `null` = 清掉 Router 自己的档位，回到跟随全局。 */
+  /** `null` = 清掉 Router 自己的档位，回到低思考默认策略。 */
   setRouterThinking = (level: string | null): string => {
     if (level === null) this.repository.setSetting(ROUTER_THINKING_KEY, '');
     else
       this.repository.setSetting(
         ROUTER_THINKING_KEY,
-        THINKING_LEVELS.includes(level) ? level : this.getThinking(),
+        THINKING_LEVELS.includes(level) ? level : this.defaultRouterThinking(),
       );
+    this.routerThinkingExplicitCache = undefined;
     return this.getRouterThinking();
   };
 
@@ -946,15 +965,19 @@ export class ModelConfigService {
     return this.listProviders();
   };
 
-  getDefaults = (): ModelDefaults => ({
-    llm: this.readRef(DEFAULT_LLM_KEY),
-    router: this.readRef(DEFAULT_ROUTER_KEY),
-    image: this.readRef(DEFAULT_IMAGE_KEY),
-    video: this.readRef(DEFAULT_VIDEO_KEY),
-    asr: this.readRef(DEFAULT_ASR_KEY),
-    tts: this.readRef(DEFAULT_TTS_KEY),
-    decision: this.readRef(DEFAULT_DECISION_KEY),
-  });
+  getDefaults = (): ModelDefaults => {
+    if (this.defaultsCache) return this.defaultsCache;
+    this.defaultsCache = {
+      llm: this.readRef(DEFAULT_LLM_KEY),
+      router: this.readRef(DEFAULT_ROUTER_KEY),
+      image: this.readRef(DEFAULT_IMAGE_KEY),
+      video: this.readRef(DEFAULT_VIDEO_KEY),
+      asr: this.readRef(DEFAULT_ASR_KEY),
+      tts: this.readRef(DEFAULT_TTS_KEY),
+      decision: this.readRef(DEFAULT_DECISION_KEY),
+    };
+    return this.defaultsCache;
+  };
 
   setDefault = (role: ModelRole, ref: ModelRef | null): ModelDefaults => {
     const key = {
@@ -968,6 +991,7 @@ export class ModelConfigService {
     }[role];
     if (ref) this.repository.setSetting(key, `${ref.providerId}::${ref.modelId}`);
     else this.repository.setSetting(key, '');
+    this.defaultsCache = null;
     return this.getDefaults();
   };
 
@@ -1049,6 +1073,7 @@ export class ModelConfigService {
 
   invalidateLiveModels(): void {
     this.providersCache = null;
+    this.defaultsCache = null;
     this._configVersion += 1;
     this.liveModelsVersion += 1;
     if (this.liveModelsActive) {

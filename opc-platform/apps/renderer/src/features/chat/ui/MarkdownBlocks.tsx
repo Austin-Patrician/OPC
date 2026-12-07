@@ -239,7 +239,10 @@ export const CodeBlock = memo(function CodeBlock({ children }: { children: React
 
   return (
     <div className="my-3.5 overflow-hidden rounded-xl border border-line bg-[var(--code-bg)]">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-[var(--code-header-bg)] px-3 py-1.5">
+      <div
+        data-search-ignore="true"
+        className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-[var(--code-header-bg)] px-3 py-1.5"
+      >
         <div className="flex items-center gap-2">
           <span className="font-mono text-[11px] font-medium text-ink-tertiary">{language}</span>
           {lineCount > 0 ? (
@@ -375,7 +378,10 @@ export function MarkdownTable({ children }: { children: ReactNode }) {
 
   return (
     <div className="my-3.5 max-w-full overflow-hidden rounded-xl border border-line bg-surface">
-      <div className="flex items-center justify-between gap-2 border-b border-line bg-surface-muted/45 px-3 py-1.5 text-[11px] text-ink-tertiary">
+      <div
+        data-search-ignore="true"
+        className="flex items-center justify-between gap-2 border-b border-line bg-surface-muted/45 px-3 py-1.5 text-[11px] text-ink-tertiary"
+      >
         <span className="inline-flex items-center gap-1.5 font-medium">
           <Table2 className="size-3.5 text-ink-quaternary" aria-hidden="true" />
           <span>{t('chat.tableLabel')}</span>
@@ -577,7 +583,10 @@ export const MermaidBlock = memo(function MermaidBlock({ source }: { source: str
 
   return (
     <div className="my-3.5 overflow-hidden rounded-xl border border-line bg-surface">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface-muted/45 px-3 py-1.5 text-[11px] text-ink-tertiary">
+      <div
+        data-search-ignore="true"
+        className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface-muted/45 px-3 py-1.5 text-[11px] text-ink-tertiary"
+      >
         <span className="font-mono font-medium">mermaid</span>
         <div className="flex items-center gap-1">
           <button

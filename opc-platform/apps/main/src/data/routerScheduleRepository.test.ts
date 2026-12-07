@@ -53,4 +53,76 @@ describe('RouterScheduleRepository', () => {
     schedules.cancel(schedule.id);
     expect(() => schedules.update(schedule.id, { status: 'active' })).toThrow('已结束的计划');
   });
+
+  it('peekNextRunAt tracks the earliest active schedule across create, pause, resume, and cancel', () => {
+    expect(schedules.peekNextRunAt()).toBeNull();
+    const later = schedules.create({
+      title: '较晚',
+      instruction: '晚一点',
+      timezone: 'UTC',
+      rule: { kind: 'once', at: now + 120_000 },
+    });
+    expect(schedules.peekNextRunAt()).toBe(now + 120_000);
+
+    const earlier = schedules.create({
+      title: '较早',
+      instruction: '早一点',
+      timezone: 'UTC',
+      rule: { kind: 'once', at: now + 30_000 },
+    });
+    expect(schedules.peekNextRunAt()).toBe(now + 30_000);
+
+    schedules.update(earlier.id, { status: 'paused' });
+    expect(schedules.peekNextRunAt()).toBe(now + 120_000);
+
+    schedules.cancel(later.id);
+    expect(schedules.peekNextRunAt()).toBeNull();
+  });
+
+  it('isolates a corrupted schedule row so healthy due schedules still enqueue, and pauses the bad row', () => {
+    const healthy = schedules.create({
+      title: '健康计划',
+      instruction: '正常执行',
+      timezone: 'UTC',
+      rule: { kind: 'once', at: now + 60_000 },
+    });
+    db.prepare(
+      `INSERT INTO router_schedule
+        (id,title,instruction,rule_json,timezone,status,next_run_at,last_run_at,created_at,updated_at)
+       VALUES (?,?,?,?,?,'active',?,NULL,?,?)`,
+    ).run('corrupted-1', '坏计划', '内容', '{not-json', 'UTC', now + 30_000, now, now);
+
+    now += 65_000;
+    const result = schedules.enqueueDue();
+    expect(result.due).toHaveLength(1);
+    expect(result.due[0]?.scheduleId).toBe(healthy.id);
+    expect(result.failed).toBe(1);
+    expect(schedules.get(healthy.id)?.status).toBe('completed');
+    const badRow = db.prepare('SELECT status, next_run_at FROM router_schedule WHERE id = ?').get('corrupted-1') as {
+      status: string;
+      next_run_at: number | null;
+    };
+    expect(badRow.status).toBe('paused');
+    expect(badRow.next_run_at).toBeNull();
+    expect(schedules.peekNextRunAt()).toBeNull();
+  });
+
+  it('handles duplicate occurrence idempotently and still advances next_run_at', () => {
+    const daily = schedules.create({
+      title: '每日',
+      instruction: '汇报',
+      timezone: 'UTC',
+      rule: { kind: 'daily', time: '09:00' },
+    });
+    const firstDue = Date.parse('2026-01-01T09:00:00Z');
+    now = firstDue + 1_000;
+    expect(schedules.enqueueDue().due).toHaveLength(1);
+
+    // Simulate a rolled-back next_run_at pointing back at the already-recorded occurrence.
+    db.prepare('UPDATE router_schedule SET next_run_at = ? WHERE id = ?').run(firstDue, daily.id);
+    const replay = schedules.enqueueDue();
+    expect(replay.due).toHaveLength(0);
+    expect(replay.failed).toBe(0);
+    expect(schedules.get(daily.id)?.nextRunAt).toBe(Date.parse('2026-01-02T09:00:00Z'));
+  });
 });

@@ -175,7 +175,8 @@ describe('Router Worker capability directory', () => {
 
     expect(text).toContain('可调用 MCP 服务（通过 tool_search 按需发现）：mcdonalds');
     expect(text).toContain('已接入的外部服务（MCP');
-    expect(text).toContain('mcdonalds（麦当劳中国 · 就绪，8 个工具）');
+    // Ready MCP servers intentionally omit dynamic tool counts to keep Router's system-prompt KV cache stable.
+    expect(text).toContain('mcdonalds（麦当劳中国 · 就绪）');
     expect(text).toContain('notion（Notion · 待授权');
     expect(text).toContain('amap（高德地图 · 缺少密钥');
     expect(text).toContain('明确指明使用对应 MCP 服务');

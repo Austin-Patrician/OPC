@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 from collections import deque
 import os
 from pathlib import Path
@@ -14,15 +15,17 @@ from PIL import Image, ImageDraw, ImageFilter
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT / 'vedios'
-OUT_DIR = ROOT / 'apps' / 'renderer' / 'src' / 'assets' / 'buddy'
+OUT_DIR = ROOT / 'packages' / 'shared' / 'src' / 'assets' / 'buddy'
 PUBLIC_DIR = ROOT / 'apps' / 'renderer' / 'public'
 
 OUTPUT_SIZE = 288
 TARGET_STAND_H = 204
 TARGET_BOTTOM = 266
 TARGET_CX = OUTPUT_SIZE // 2
+CANVAS_MARGIN_X = 6
+CANVAS_MARGIN_TOP = 6
 
-CLIPS = {
+CLIPS: dict[str, dict[str, object]] = {
     'idle': {
         'ss': '2.0',
         'to': '5.0',
@@ -57,6 +60,76 @@ CLIPS = {
         'vf': 'crop=1072:720:104:0,setpts=PTS/1.15,fps=15',
         'fps': 15,
         'quality': 78,
+    },
+    'video_gen': {
+        'ss': '0.05',
+        'to': '3.95',
+        'vf': 'fps=14',
+        'fps': 14,
+        'quality': 76,
+    },
+    'image_gen': {
+        'ss': '0.05',
+        'to': '3.95',
+        'vf': 'fps=14',
+        'fps': 14,
+        'quality': 76,
+        'preserve_interior': True,
+    },
+    'searching': {
+        'ss': '0.60',
+        'to': '3.95',
+        'vf': 'fps=14',
+        'fps': 14,
+        'quality': 76,
+        'punch_holes': True,
+        'min_hole_px': 220,
+    },
+    'reading_docs': {
+        'ss': '0.05',
+        'to': '3.95',
+        'vf': 'fps=14',
+        'fps': 14,
+        'quality': 76,
+    },
+    'coding': {
+        'ss': '0.05',
+        'to': '3.95',
+        'vf': 'fps=14',
+        'fps': 14,
+        'quality': 76,
+    },
+    'speaking': {
+        'ss': '0.05',
+        'to': '3.95',
+        'vf': 'fps=14',
+        'fps': 14,
+        'quality': 76,
+        'preserve_interior': True,
+        'bottom_feather_px': 64,
+    },
+    'listening': {
+        'ss': '0.05',
+        'to': '3.95',
+        'vf': 'fps=14',
+        'fps': 14,
+        'quality': 76,
+        'punch_holes': True,
+        'min_hole_px': 120,
+    },
+    'waiting_user': {
+        'ss': '0.05',
+        'to': '3.95',
+        'vf': 'fps=14',
+        'fps': 14,
+        'quality': 76,
+    },
+    'sleeping': {
+        'ss': '0.75',
+        'to': '3.95',
+        'vf': 'fps=14',
+        'fps': 14,
+        'quality': 76,
     },
 }
 
@@ -120,7 +193,44 @@ def exterior_flood_mask(candidate_bg: np.ndarray) -> np.ndarray:
     return up
 
 
-def matte_frame(rgb: np.ndarray, bg_rgb: np.ndarray) -> np.ndarray:
+def large_enclosed_holes(bg_candidate: np.ndarray, exterior: np.ndarray, min_area: int) -> np.ndarray:
+    """Detect enclosed pure-blue holes (e.g. background seen inside a magnifying glass)."""
+    holes = bg_candidate & (~exterior)
+    ys, xs = np.where(holes)
+    if len(xs) < min_area:
+        return np.zeros_like(holes, dtype=bool)
+    coords = set(zip(ys.tolist(), xs.tolist()))
+    matched = np.zeros_like(holes, dtype=bool)
+    visited: set[tuple[int, int]] = set()
+    for start in coords:
+        if start in visited:
+            continue
+        comp: list[tuple[int, int]] = []
+        q: deque[tuple[int, int]] = deque([start])
+        visited.add(start)
+        while q:
+            y, x = q.popleft()
+            comp.append((y, x))
+            for ny, nx in ((y - 1, x), (y + 1, x), (y, x - 1), (y, x + 1)):
+                pt = (ny, nx)
+                if pt in coords and pt not in visited:
+                    visited.add(pt)
+                    q.append(pt)
+        if len(comp) >= min_area:
+            for cy, cx in comp:
+                matched[cy, cx] = True
+    return matched
+
+
+def matte_frame(
+    rgb: np.ndarray,
+    bg_rgb: np.ndarray,
+    *,
+    punch_holes: bool = False,
+    min_hole_px: int = 220,
+    preserve_interior: bool = False,
+    bottom_feather_px: int = 0,
+) -> np.ndarray:
     rgb_f = rgb.astype(np.float32)
     r = rgb_f[..., 0]
     g = rgb_f[..., 1]
@@ -132,6 +242,10 @@ def matte_frame(rgb: np.ndarray, bg_rgb: np.ndarray) -> np.ndarray:
     # while interior shaded fur retains high R (>= 138) so interior hip/belly never gets punched out.
     bg_candidate = (blue_ex > 22.0) & (r < 138.0)
     exterior = exterior_flood_mask(bg_candidate)
+    if punch_holes:
+        holes = large_enclosed_holes(bg_candidate, exterior, min_hole_px)
+        if holes.any():
+            exterior = exterior | holes
 
     # Soft feather band only along pixels reachable from exterior background (~3-4px border)
     # Using dilated interior boundary so inner body stays 100% solid (alpha = 1.0).
@@ -156,9 +270,14 @@ def matte_frame(rgb: np.ndarray, bg_rgb: np.ndarray) -> np.ndarray:
     solid_blend = np.clip((alpha - 0.88) / 0.12, 0.0, 1.0)[..., None]
     fg = unmixed * (1.0 - solid_blend) + rgb_f * solid_blend
 
-    # Despill blue bounce while lifting R/G gently on white edge fur
+    # Despill blue bounce while lifting R/G gently on white edge fur; keep deep interior prop pigment intact when enabled
+    deep_core = np.zeros_like(inner_solid, dtype=bool)
+    if preserve_interior:
+        deep_core = (
+            np.array(interior_im.filter(ImageFilter.MinFilter(15)), dtype=np.float32) / 255.0 > 0.5
+        )
     limit_b = np.maximum(fg[..., 0], fg[..., 1]) + 1.0
-    spill = np.maximum(0.0, fg[..., 2] - limit_b)
+    spill = np.where(deep_core, 0.0, np.maximum(0.0, fg[..., 2] - limit_b))
     fg[..., 2] = fg[..., 2] - spill
     lift = 0.28 * spill * (alpha > 0.08)
     fg[..., 0] = np.clip(fg[..., 0] + lift, 0.0, 255.0)
@@ -170,6 +289,13 @@ def matte_frame(rgb: np.ndarray, bg_rgb: np.ndarray) -> np.ndarray:
     needs_clean = outer_halo & (floor_luma < 195.0)
     for ch, target in ((0, 238.0), (1, 232.0), (2, 228.0)):
         fg[..., ch] = np.where(needs_clean, np.maximum(fg[..., ch], target * 0.85), fg[..., ch])
+
+    if bottom_feather_px > 0:
+        h = alpha.shape[0]
+        band = min(h, bottom_feather_px)
+        t = np.linspace(1.0, 0.0, band, dtype=np.float32)[:, None]
+        # Smoothstep fade along bottom edge for medium-close-up bust framing
+        alpha[-band:, :] *= t * t * (3.0 - 2.0 * t)
 
     fg = np.where((alpha > 0.0)[..., None], fg, 0.0)
     rgba = np.empty((rgb.shape[0], rgb.shape[1], 4), dtype=np.uint8)
@@ -187,6 +313,56 @@ def measure_standing_bbox(rgba: np.ndarray) -> tuple[float, int, int]:
     return (x0 + x1) / 2.0, y1, y1 - y0
 
 
+def measure_union_bbox(frames_rgba: list[np.ndarray]) -> tuple[int, int, int, int]:
+    min_x = min_y = 10**9
+    max_x = max_y = -1
+    for rgba in frames_rgba:
+        ys, xs = np.where(rgba[..., 3] > 64)
+        if len(ys) == 0:
+            continue
+        min_x = min(min_x, int(xs.min()))
+        max_x = max(max_x, int(xs.max()))
+        min_y = min(min_y, int(ys.min()))
+        max_y = max(max_y, int(ys.max()))
+    if max_x < 0:
+        raise RuntimeError('No opaque pixels across sequence')
+    return min_x, min_y, max_x, max_y
+
+
+def resolve_sequence_placement(
+    stand_cx: float,
+    stand_bottom: int,
+    stand_h: int,
+    union_bbox: tuple[int, int, int, int],
+    *,
+    canvas_size: int = OUTPUT_SIZE,
+    target_h: int = TARGET_STAND_H,
+    target_bottom: int = TARGET_BOTTOM,
+    target_cx: int = TARGET_CX,
+) -> tuple[float, int, int]:
+    ux0, uy0, ux1, _uy1 = union_bbox
+    union_w = max(1, ux1 - ux0 + 1)
+    scale = target_h / stand_h
+    max_w = canvas_size - 2 * CANVAS_MARGIN_X
+    if union_w * scale > max_w:
+        scale = max_w / union_w
+    head_span = max(1, stand_bottom - uy0)
+    if head_span * scale > target_bottom - CANVAS_MARGIN_TOP:
+        scale = min(scale, (target_bottom - CANVAS_MARGIN_TOP) / head_span)
+
+    paste_x = round(target_cx - stand_cx * scale)
+    paste_y = round(target_bottom - stand_bottom * scale)
+    # Keep wide extended arms/brushes/palettes cleanly inside horizontal safe margin
+    scaled_left = paste_x + round(ux0 * scale)
+    scaled_right = paste_x + round(ux1 * scale)
+    if scaled_left < CANVAS_MARGIN_X:
+        paste_x += CANVAS_MARGIN_X - scaled_left
+    elif scaled_right > canvas_size - CANVAS_MARGIN_X:
+        paste_x -= scaled_right - (canvas_size - CANVAS_MARGIN_X)
+
+    return scale, paste_x, paste_y
+
+
 def place_normalized(
     rgba: np.ndarray,
     stand_cx: float,
@@ -196,15 +372,19 @@ def place_normalized(
     target_h: int = TARGET_STAND_H,
     target_bottom: int = TARGET_BOTTOM,
     target_cx: int = TARGET_CX,
+    placement: tuple[float, int, int] | None = None,
 ) -> Image.Image:
-    scale = target_h / stand_h
+    if placement is None:
+        scale = target_h / stand_h
+        paste_x = round(target_cx - stand_cx * scale)
+        paste_y = round(target_bottom - stand_bottom * scale)
+    else:
+        scale, paste_x, paste_y = placement
     im = Image.fromarray(rgba, mode='RGBA')
     new_w = max(1, round(im.width * scale))
     new_h = max(1, round(im.height * scale))
     resized = im.resize((new_w, new_h), Image.Resampling.LANCZOS)
 
-    paste_x = round(target_cx - stand_cx * scale)
-    paste_y = round(target_bottom - stand_bottom * scale)
     canvas = Image.new('RGBA', (canvas_size, canvas_size), (0, 0, 0, 0))
     canvas.paste(resized, (paste_x, paste_y), resized)
     return canvas
@@ -262,13 +442,14 @@ def build_verification_grid(samples: list[tuple[str, list[Image.Image]]], out_pa
     cell = 180
     pad = 12
     cols = len(samples)
-    rows = 4
-    w = cols * cell + pad * 2
+    per_row = max((len(imgs) for _, imgs in samples), default=2)
+    rows = per_row * 2
+    w = max(240, cols * cell + pad * 2)
     h = rows * cell + 36
     canvas = Image.new('RGB', (w, h), (250, 249, 247))
     draw = ImageDraw.Draw(canvas)
 
-    dark_y0 = 36 + 2 * cell
+    dark_y0 = 36 + per_row * cell
     draw.rectangle([0, dark_y0, w, h], fill=(21, 23, 28))
 
     for col, (label, imgs) in enumerate(samples):
@@ -285,22 +466,55 @@ def build_verification_grid(samples: list[tuple[str, list[Image.Image]]], out_pa
     canvas.save(out_path, format='PNG')
 
 
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description='Build Buddy transparent animated WebP assets.')
+    parser.add_argument(
+        '--clip',
+        action='append',
+        choices=sorted(CLIPS.keys()),
+        help='Process only specified clip(s). Repeatable; omits rebuilding static/favicon unless --with-static.',
+    )
+    parser.add_argument(
+        '--with-static',
+        action='store_true',
+        help='Also rebuild static.webp and favicon.png when --clip is specified.',
+    )
+    parser.add_argument(
+        '--verify-grid',
+        type=Path,
+        default=None,
+        help='Custom path for preview-grid.png verification image.',
+    )
+    return parser.parse_args()
+
+
 def main() -> None:
+    args = parse_args()
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     PUBLIC_DIR.mkdir(parents=True, exist_ok=True)
 
+    selected_names = args.clip if args.clip else list(CLIPS.keys())
+    rebuild_static = (args.clip is None) or bool(args.with_static)
+
     tmp_root = Path(tempfile.mkdtemp(prefix='buddy-build-'))
-    verify_path = Path(os.environ['TEMP']) / 'buddy-verify' / 'preview-grid.png'
+    verify_path = args.verify_grid or (Path(os.environ['TEMP']) / 'buddy-verify' / 'preview-grid.png')
     samples: list[tuple[str, list[Image.Image]]] = []
 
     try:
-        static_img, fav_img = build_static_and_favicon()
-        samples.append(('static', [static_img, static_img]))
-        samples.append(('favicon', [fav_img, fav_img]))
+        if rebuild_static:
+            static_img, fav_img = build_static_and_favicon()
+            samples.append(('static', [static_img, static_img, static_img]))
+            samples.append(('favicon', [fav_img, fav_img, fav_img]))
+            print(f'{"static":12s} size={(OUT_DIR / "static.webp").stat().st_size / 1024:.1f} KB')
+            print(f'{"favicon":12s} size={(PUBLIC_DIR / "favicon.png").stat().st_size / 1024:.1f} KB')
 
-        for name, cfg in CLIPS.items():
+        for name in selected_names:
+            cfg = CLIPS[name]
+            src_video = SRC_DIR / f'{name}.mp4'
+            if not src_video.exists():
+                raise FileNotFoundError(f'Missing source clip: {src_video}')
             frame_paths = extract_frames(
-                SRC_DIR / f'{name}.mp4',
+                src_video,
                 str(cfg['ss']),
                 str(cfg['to']),
                 str(cfg['vf']),
@@ -309,16 +523,40 @@ def main() -> None:
             if not frame_paths:
                 raise RuntimeError(f'No frames extracted for {name}')
 
+            punch_holes = bool(cfg.get('punch_holes', False))
+            min_hole_px = int(cfg.get('min_hole_px', 220))
+            preserve_interior = bool(cfg.get('preserve_interior', False))
+            bottom_feather_px = int(cfg.get('bottom_feather_px', 0))
+
             first_rgb = np.array(Image.open(frame_paths[0]).convert('RGB'))
             bg_rgb = sample_bg_color(first_rgb)
-            first_rgba = matte_frame(first_rgb, bg_rgb)
-            stand_cx, stand_bottom, stand_h = measure_standing_bbox(first_rgba)
-
-            out_frames: list[Image.Image] = []
+            frames_rgba: list[np.ndarray] = []
             for idx, fp in enumerate(frame_paths):
                 rgb = first_rgb if idx == 0 else np.array(Image.open(fp).convert('RGB'))
-                rgba = first_rgba if idx == 0 else matte_frame(rgb, bg_rgb)
-                out_frames.append(place_normalized(rgba, stand_cx, stand_bottom, stand_h))
+                frames_rgba.append(
+                    matte_frame(
+                        rgb,
+                        bg_rgb,
+                        punch_holes=punch_holes,
+                        min_hole_px=min_hole_px,
+                        preserve_interior=preserve_interior,
+                        bottom_feather_px=bottom_feather_px,
+                    )
+                )
+
+            stand_cx, stand_bottom, stand_h = measure_standing_bbox(frames_rgba[0])
+            union_bbox = measure_union_bbox(frames_rgba)
+            placement = resolve_sequence_placement(stand_cx, stand_bottom, stand_h, union_bbox)
+            out_frames = [
+                place_normalized(
+                    rgba,
+                    stand_cx,
+                    stand_bottom,
+                    stand_h,
+                    placement=placement,
+                )
+                for rgba in frames_rgba
+            ]
 
             duration_ms = round(1000 / int(cfg['fps']))
             out_path = OUT_DIR / f'{name}.webp'
@@ -335,14 +573,13 @@ def main() -> None:
             )
 
             mid = min(len(out_frames) - 1, max(1, len(out_frames) // 2))
-            samples.append((name, [out_frames[0], out_frames[mid]]))
+            late = max(0, len(out_frames) - 2)
+            samples.append((name, [out_frames[0], out_frames[mid], out_frames[late]]))
             print(
-                f'{name:10s} frames={len(out_frames):2d} stand=({stand_cx:.1f}, bottom={stand_bottom}, h={stand_h}) '
-                f'size={out_path.stat().st_size / 1024:.1f} KB'
+                f'{name:12s} frames={len(out_frames):2d} stand=({stand_cx:.1f}, bottom={stand_bottom}, h={stand_h}) '
+                f'scale={placement[0]:.3f} size={out_path.stat().st_size / 1024:.1f} KB'
             )
 
-        print(f'{"static":10s} size={(OUT_DIR / "static.webp").stat().st_size / 1024:.1f} KB')
-        print(f'{"favicon":10s} size={(PUBLIC_DIR / "favicon.png").stat().st_size / 1024:.1f} KB')
         total_kb = sum(p.stat().st_size for p in OUT_DIR.glob('*.webp')) / 1024
         print(f'total_webp size={total_kb:.1f} KB')
 

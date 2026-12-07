@@ -260,6 +260,20 @@ export async function readChatMediaDataUrl(
 const REGISTRATION_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_REGISTRATIONS = 1000;
 const registrations = new Map<string, { kind: 'image'|'video'|'audio'; url?: string; file?: string; expiresAt: number }>();
+
+/** Revokes any in-memory `opc-media://` tokens bound to a deleted local file. */
+export function revokeMediaForFile(absPath: string): void {
+  const normalized = path.resolve(absPath);
+  const comparable = process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+  for (const [token, entry] of registrations) {
+    if (!entry.file) continue;
+    const entryPath = path.resolve(entry.file);
+    const entryComparable = process.platform === 'win32' ? entryPath.toLowerCase() : entryPath;
+    if (entryComparable === comparable) {
+      registrations.delete(token);
+    }
+  }
+}
 function rememberRegistration(token: string, value: { kind: 'image'|'video'|'audio'; url?: string; file?: string }): void {
   const now = Date.now();
   for (const [key, registration] of registrations) if (registration.expiresAt <= now) registrations.delete(key);

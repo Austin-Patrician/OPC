@@ -105,8 +105,13 @@ async function run(registry: ReturnType<typeof createRegistry>, name: string, ar
     .tools()
     .find((entry) => entry.tool.name === name);
   if (!found) throw new Error(`没有这个工具：${name}`);
-  return (found.tool as unknown as { execute: (a: unknown) => Promise<{ output: { text: string }[] }> })
-    .execute(args);
+  return (
+    found.tool as unknown as {
+      execute: (
+        a: unknown,
+      ) => Promise<{ output: { text: string }[]; control?: { terminate?: boolean } }>;
+    }
+  ).execute(args);
 }
 
 describe('Router 的工具带', () => {
@@ -215,12 +220,14 @@ describe('Router 的工具带', () => {
     expect(text).not.toContain('th-1');
     expect(text).not.toContain('w-1');
     expect(text).not.toContain('task-1');
+    expect(result.control?.terminate).toBe(true);
   });
 
   it('说话是唯一能让你看见它的动作', async () => {
     const { registry, replies } = host();
-    await run(registry, 'reply_to_user', { text: '三条线都在跑。' });
+    const result = await run(registry, 'reply_to_user', { text: '三条线都在跑。' });
     expect(replies).toEqual(['三条线都在跑。']);
+    expect(result.control?.terminate).toBe(true);
   });
 
   it('按顺序把富媒体内容块交给桌面回复出口，不拼进用户输入文本', async () => {

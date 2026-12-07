@@ -37,8 +37,23 @@ html.buddy-overlay-root #root {
 .buddy-mark-waiting_user,
 .buddy-mark-working,
 .buddy-mark-delegating,
-.buddy-mark-typing {
+.buddy-mark-typing,
+.buddy-mark-action-searching,
+.buddy-mark-action-reading_docs,
+.buddy-mark-action-coding,
+.buddy-mark-action-listening {
   --buddy-aura-color: rgba(103, 184, 247, 0.28);
+}
+.buddy-mark-action-video_gen,
+.buddy-mark-action-image_gen,
+.buddy-mark-action-speaking {
+  --buddy-aura-color: rgba(246, 178, 107, 0.30);
+}
+.buddy-mark-action-waiting_user {
+  --buddy-aura-color: rgba(245, 166, 35, 0.32);
+}
+.buddy-mark-action-sleeping {
+  --buddy-aura-color: rgba(180, 172, 232, 0.22);
 }
 .buddy-mark-completed,
 .buddy-mark-delivered,
@@ -124,7 +139,7 @@ html.buddy-overlay-root #root {
   position: absolute;
   bottom: calc(100% - 4px);
   z-index: 30;
-  max-width: 220px;
+  max-width: min(224px, calc(100vw - 16px));
   width: max-content;
   padding: 6px 11px;
   border-radius: 13px;
@@ -138,6 +153,34 @@ html.buddy-overlay-root #root {
   font-weight: 500;
   line-height: 1.4;
   text-align: center;
+}
+.buddy-companion-bubble-live {
+  border-color: rgba(40, 32, 24, 0.14);
+}
+.buddy-bubble-detail {
+  font-size: 10px;
+  line-height: 1.3;
+  color: inherit;
+  opacity: 0.72;
+}
+.buddy-live-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: #4ca3f0;
+  animation: buddy-live-pulse 1.5s ease-in-out infinite;
+}
+.buddy-live-dot-video_gen,
+.buddy-live-dot-image_gen,
+.buddy-live-dot-speaking {
+  background: #e98a3c;
+}
+.buddy-live-dot-waiting_user {
+  background: #f59e0b;
+}
+.buddy-live-dot-error {
+  background: #ef4444;
 }
 [data-theme='dark'] .buddy-companion-bubble {
   border-color: rgba(255, 255, 255, 0.12);
@@ -216,6 +259,14 @@ html.buddy-overlay-root #root {
   .buddy-mark-poked .buddy-mark-stage {
     animation: buddy-stage-pop 420ms var(--buddy-spring);
   }
+  .buddy-mark-media-enter {
+    will-change: opacity, transform;
+    animation: buddy-clip-enter 250ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .buddy-mark-media-exit {
+    will-change: opacity, transform;
+    animation: buddy-clip-exit 250ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
   .buddy-companion-bubble {
     animation: buddy-bubble-in 320ms var(--buddy-spring);
   }
@@ -256,4 +307,16 @@ html.buddy-overlay-root #root {
   0% { opacity: 0; scale: 0.4; translate: 0 6px; }
   35% { opacity: 1; scale: 1.15; translate: 0 -4px; }
   100% { opacity: 0; scale: 0.7; translate: 0 -14px; }
+}
+@keyframes buddy-live-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.8); }
+}
+@keyframes buddy-clip-enter {
+  0% { transform: scale(0.97); }
+  100% { transform: scale(1); }
+}
+@keyframes buddy-clip-exit {
+  0% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(0.97); }
 }

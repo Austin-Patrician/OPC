@@ -65,6 +65,7 @@
       "date": "Date",
       "dateRange": "Date range",
       "page": "Page {{page}}",
+      "pageWithTotal": "Page {{page}} / {{totalPages}} · {{total}} matches",
       "previousPage": "Previous page",
       "nextPage": "Next page",
       "sender": "Sender",
@@ -85,6 +86,12 @@
       "nextMonth": "Next month",
       "noResults": "No matching messages found",
       "loadMore": "Load more",
+      "matchBarLabel": "In-message search match navigation",
+      "matchCount": "{{current}} / {{total}}",
+      "matchNotVisible": "Jumped to message",
+      "prevMatch": "Previous match",
+      "nextMatch": "Next match",
+      "clearHighlight": "Clear highlight (Esc)",
       "kind": {
         "text": "Text message",
         "system": "System message"
@@ -3068,9 +3075,18 @@
     "bubble": {
       "thinking": "Let me think through this…",
       "organizing": "Putting the pieces together…",
-      "working": "Typing away on this…",
+      "working": "Working on this…",
       "workingCount": "Running {{count}} tasks for you…",
+      "videoGen": "Generating your video 🎬",
+      "imageGen": "Painting your image 🎨",
+      "searching": "Searching the web 🔍",
+      "readingDocs": "Reading documents 📄",
+      "coding": "Writing & running code 💻",
+      "speaking": "Speaking aloud 🎙️",
+      "listening": "Listening closely… 🎧",
       "waitingUser": "Waiting on your call~",
+      "sleeping": "Zzz… tap anytime to wake me 💤",
+      "wakeFromSleep": "Mmm~ I'm awake! Ready to help 🐾",
       "completed": "All done!",
       "completedAway": "Finished! Click to view →",
       "error": "Oops, hit a little snag…",
@@ -3336,7 +3352,34 @@
       "pin": "Pin",
       "unpin": "Unpin",
       "copyName": "Copy name",
-      "reload": "Reload"
+      "reload": "Reload",
+      "delete": "Delete",
+      "remove": "Remove",
+      "deleteFor": "Delete {{name}}",
+      "moveToTrash": "Move to Trash",
+      "moveToTrashCount": "Move to Trash ({{count}})",
+      "removeFromLibrary": "Remove from Library",
+      "removeFromLibraryCount": "Remove ({{count}})",
+      "confirmDeleteCount": "Delete / Remove ({{count}})",
+      "batchManage": "Select items",
+      "selectAll": "Select all",
+      "deselectAll": "Deselect all",
+      "selectedCount": "{{count}} selected",
+      "deleteSelected": "Delete selected",
+      "done": "Done"
+    },
+    "deleteConfirm": {
+      "singleFileTrashTitle": "Move this file to Trash?",
+      "singleMediaTrashTitle": "Move this media item to Trash?",
+      "singleTrashDesc": "\"{{name}}\" will be moved to your system Trash and can be restored from there. Chat text stays intact, though this file will no longer preview.",
+      "singleRemoveTitle": "Remove from Library?",
+      "singleRemoveDesc": "\"{{name}}\" will be hidden from Library only. Original files on your computer and chat history are not affected.",
+      "batchTrashTitle": "Move {{count}} selected items to Trash?",
+      "batchTrashDesc": "Selected task deliverables will be moved to your system Trash and can be restored from there. Chat text stays intact.",
+      "batchRemoveTitle": "Remove {{count}} selected items from Library?",
+      "batchRemoveDesc": "Selected items will only be hidden from Library. Original files on your computer and chat history are not affected.",
+      "batchMixedTitle": "Delete or remove {{count}} selected items?",
+      "batchMixedDesc": "{{artifacts}} task deliverable(s) will be moved to Trash, and {{references}} chat attachment(s) or external media link(s) will only be hidden from Library without touching original files."
     },
     "sources": {
       "taskDeliverable": "Task deliverable",
@@ -3378,7 +3421,12 @@
       "saveFailed": "Save failed",
       "openFailed": "Failed to open file",
       "revealFailed": "Could not reveal in folder",
-      "refreshed": "Library refreshed"
+      "refreshed": "Library refreshed",
+      "movedToTrash": "Moved to Trash",
+      "removedFromLibrary": "Removed from Library",
+      "batchDeleted": "Removed {{count}} items",
+      "batchDeletedPartial": "Removed {{deleted}} items ({{failed}} failed)",
+      "deleteFailed": "Delete failed"
     }
   }
 }

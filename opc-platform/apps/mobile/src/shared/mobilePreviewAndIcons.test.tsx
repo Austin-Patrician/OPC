@@ -22,6 +22,7 @@ import { DocPreviewDialog, isMarkdownPreviewFile } from './DocPreviewDialog';
 import { formatMediaDuration } from './mobileFileActions';
 import { getCachedMediaUrl, mediaUrlCache, setCachedMediaUrl } from './mediaUrlCache';
 import { MobileFileIcon } from './MobileFileIcon';
+import { MobileLibraryDeleteDialog } from './MobileLibraryDeleteDialog';
 import { MobileMediaPreviewDialog } from './MobileMediaPreviewDialog';
 import {
   SettingsLinkRow,
@@ -264,6 +265,7 @@ describe('mobile file icons, markdown preview, Meta Muse settings primitives, an
         title="summary.md"
         pinned
         onTogglePin={() => undefined}
+        onDelete={() => undefined}
         onClose={() => undefined}
       />,
     );
@@ -283,6 +285,7 @@ describe('mobile file icons, markdown preview, Meta Muse settings primitives, an
         }}
         pinned={false}
         onTogglePin={() => undefined}
+        onDelete={() => undefined}
         onClose={() => undefined}
       />,
     );
@@ -559,6 +562,9 @@ describe('mobile file icons, markdown preview, Meta Muse settings primitives, an
     expect(zhMenu.sortName).toBe('按名称排序');
     expect(zhMenu.searchShow).toBe('搜索文件与媒体');
     expect(zhMenu.refresh).toBe('刷新产出库');
+    expect(zhMenu.batchManage).toBe('批量管理');
+    expect(zhMenu.moveToTrash).toBe('移到回收站');
+    expect(zhMenu.removeFromLibrary).toBe('从产出库移除');
 
     const enMenu = getLibraryMenuCopy(true);
     expect(enMenu.sortRecent).toBe('Sort by newest');
@@ -570,6 +576,48 @@ describe('mobile file icons, markdown preview, Meta Muse settings primitives, an
     expect(enMenu.pin).toBe('Pin');
     expect(enMenu.unpin).toBe('Unpin');
     expect(enMenu.share).toBe('Share');
+    expect(enMenu.batchManage).toBe('Select items');
+    expect(enMenu.moveToTrash).toBe('Move to Trash');
+    expect(enMenu.removeFromLibrary).toBe('Remove from Library');
+
+    const mobileDeleteZh = renderToStaticMarkup(
+      <MobileLibraryDeleteDialog
+        payload={{
+          total: 2,
+          artifactCount: 1,
+          referenceCount: 1,
+        }}
+        deleting={false}
+        onConfirm={() => undefined}
+        onCancel={() => undefined}
+      />,
+    );
+    expect(mobileDeleteZh).toContain('data-testid="mobile-library-delete-confirm-dialog"');
+    expect(mobileDeleteZh).toContain('清理已选 2 项？');
+    expect(mobileDeleteZh).toContain('确认清理（2）');
+
+    remoteMockState.language = 'en-US';
+    try {
+      const mobileDeleteEn = renderToStaticMarkup(
+        <MobileLibraryDeleteDialog
+          payload={{
+            total: 1,
+            artifactCount: 1,
+            referenceCount: 0,
+            singleName: 'demo.mp4',
+            singleKind: 'media',
+          }}
+          deleting={false}
+          onConfirm={() => undefined}
+          onCancel={() => undefined}
+        />,
+      );
+      expect(mobileDeleteEn).toContain('Move this media item to Trash?');
+      expect(mobileDeleteEn).toContain('demo.mp4');
+      expect(mobileDeleteEn).toContain('Move to Trash');
+    } finally {
+      remoteMockState.language = 'system';
+    }
 
     remoteMockState.language = 'zh-CN';
     const zhHostHtml = renderToStaticMarkup(

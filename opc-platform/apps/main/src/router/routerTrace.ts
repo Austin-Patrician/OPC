@@ -241,12 +241,29 @@ export class RouterTraceCollector {
   }
 }
 
+export interface RouterTraceHookCallbacks {
+  onToolStart?: (input: { name: string; detail?: string }) => void;
+  onToolEnd?: (input: { name: string; detail?: string }) => void;
+}
+
+function extractToolBriefDetail(args: Record<string, unknown> | undefined): string | undefined {
+  if (!args) return undefined;
+  for (const key of ['query', 'url', 'path', 'prompt', 'topic', 'city']) {
+    const value = args[key];
+    if (typeof value === 'string' && value.trim()) {
+      return clip(oneLine(value), 48);
+    }
+  }
+  return undefined;
+}
+
 /**
  * Installs ToolTask hooks on the Router harness to capture every Router internal tool call.
  */
 export function createRouterTraceExtension(
   collector: RouterTraceCollector,
   isBusy?: () => boolean,
+  callbacks?: RouterTraceHookCallbacks,
 ): Extension {
   const started = new Map<string, number>();
 
@@ -257,6 +274,10 @@ export function createRouterTraceExtension(
         beforeTool: (call: ToolHookCall, api: HookApi) => {
           started.set(`${String(api.conversationId)}:${call.id}`, Date.now());
           collector.setPhase('tool', { activeTool: call.name });
+          callbacks?.onToolStart?.({
+            name: call.name,
+            detail: extractToolBriefDetail(call.arguments as Record<string, unknown> | undefined),
+          });
           return undefined;
         },
         afterTool: (
@@ -270,6 +291,7 @@ export function createRouterTraceExtension(
           const ms = startedAt === undefined ? undefined : Date.now() - startedAt;
           const nextPhase: RouterObservatoryPhase = isBusy?.() ? 'thinking' : 'idle';
           collector.setPhase(nextPhase);
+          const briefDetail = extractToolBriefDetail(call.arguments as Record<string, unknown> | undefined);
           const { summary, detail, threadId } = summarizeRouterTool(
             call.name,
             call.arguments as Record<string, unknown> | undefined,
@@ -284,6 +306,7 @@ export function createRouterTraceExtension(
             ...(typeof ms === 'number' ? { ms } : {}),
             ...(threadId ? { threadId } : {}),
           });
+          callbacks?.onToolEnd?.({ name: call.name, detail: briefDetail });
           return undefined;
         },
       }),

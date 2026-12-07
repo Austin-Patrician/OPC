@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  collectLocalBaseDirs,
   isBlockedExecutablePath,
   isSafeExternalUrl,
   resolveLocalPathForAction,
@@ -94,5 +95,91 @@ describe('localPathActions', () => {
       openPath: openSpy,
     });
     expect(missing).toEqual({ ok: false, error: '本机未找到该文件或目录' });
+  });
+
+  it('resolves Living Worker thread output folders, matching base-name prefixes, leading-slash subpaths, and Windows 2-slash file URLs', async () => {
+    const root = makeTempDir();
+    const userDataDir = path.join(root, 'AppData');
+    const workspaceRoot = path.join(userDataDir, 'workspace');
+    const threadDir = path.join(workspaceRoot, 'threads', 'thr_alpha');
+    const outputDir = path.join(threadDir, 'output');
+    const reportsDir = path.join(outputDir, 'reports');
+    const desktopDir = path.join(root, 'Desktop');
+    const namedDesktopFolder = path.join(desktopDir, 'My Reports');
+    fs.mkdirSync(reportsDir, { recursive: true });
+    fs.mkdirSync(namedDesktopFolder, { recursive: true });
+
+    const baseDirs = collectLocalBaseDirs({
+      workspaceRoot,
+      threadRelPaths: ['threads/thr_alpha'],
+      userDataDir,
+      desktopDir,
+      homeDir: root,
+    });
+
+    const openSpy = vi.fn(async () => '');
+
+    // Relative Living Worker folder (`output/` / `./output/reports/` / `/output/reports/`)
+    expect(await runSafeOpenLocalPath('output/', { baseDirs, openPath: openSpy })).toEqual({ ok: true });
+    expect(openSpy).toHaveBeenLastCalledWith(outputDir);
+
+    expect(await runSafeOpenLocalPath('/output/reports/', { baseDirs, openPath: openSpy })).toEqual({
+      ok: true,
+    });
+    expect(openSpy).toHaveBeenLastCalledWith(reportsDir);
+
+    // Matching base-dir prefix (`workspace/threads/...`, `Desktop/`, `Desktop/My Reports/`)
+    expect(
+      await runSafeOpenLocalPath('workspace/threads/thr_alpha/output/', {
+        baseDirs,
+        openPath: openSpy,
+      }),
+    ).toEqual({ ok: true });
+    expect(openSpy).toHaveBeenLastCalledWith(outputDir);
+
+    expect(
+      await runSafeOpenLocalPath('Desktop/', { baseDirs, openPath: openSpy }),
+    ).toEqual({ ok: true });
+    expect(openSpy).toHaveBeenLastCalledWith(desktopDir);
+
+    // Percent-encoded space in folder path + Windows 2-slash file:// drive normalization
+    const encodedDesktop = namedDesktopFolder.replace('My Reports', 'My%20Reports');
+    expect(
+      await runSafeOpenLocalPath(encodedDesktop, { baseDirs, openPath: openSpy }),
+    ).toEqual({ ok: true });
+    expect(openSpy).toHaveBeenLastCalledWith(namedDesktopFolder);
+
+    const driveLetterMatch = /^([A-Za-z]:[\\/].*)$/.exec(namedDesktopFolder);
+    if (driveLetterMatch?.[1]) {
+      const twoSlashUrl = `file://${driveLetterMatch[1].replace(/\\/g, '/')}/`;
+      expect(
+        await runSafeOpenLocalPath(twoSlashUrl, { baseDirs, openPath: openSpy }),
+      ).toEqual({ ok: true });
+      expect(openSpy).toHaveBeenLastCalledWith(namedDesktopFolder);
+    }
+
+    // Expand safe Windows env-var folders/files while rejecting arbitrary env vars
+    const localAppData = path.join(root, 'LocalAppData');
+    const unistoreData = path.join(localAppData, 'Comms', 'Unistore', 'data');
+    fs.mkdirSync(unistoreData, { recursive: true });
+    expect(
+      await runSafeOpenLocalPath('%LOCALAPPDATA%\\Comms\\Unistore\\data\\', {
+        env: { LOCALAPPDATA: localAppData, SECRET_TOKEN_DIR: unistoreData },
+        baseDirs,
+        openPath: openSpy,
+      }),
+    ).toEqual({ ok: true });
+    expect(openSpy).toHaveBeenLastCalledWith(unistoreData);
+    expect(
+      resolveLocalPathForAction('%SECRET_TOKEN_DIR%\\Comms\\', {
+        env: { LOCALAPPDATA: localAppData, SECRET_TOKEN_DIR: unistoreData },
+        baseDirs,
+      }),
+    ).toEqual({ ok: false, error: '本机未找到该文件或目录' });
+
+    // Security: never allow traversal outside contained baseDirs
+    expect(
+      resolveLocalPathForAction('../outside/', { baseDirs: [threadDir] }),
+    ).toEqual({ ok: false, error: '本机未找到该文件或目录' });
   });
 });

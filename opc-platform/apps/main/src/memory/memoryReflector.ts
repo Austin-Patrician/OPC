@@ -70,6 +70,7 @@ export class MemoryReflector {
   private readonly signalDebounceMs: number;
 
   private pendingUserMessageCount = 0;
+  private batchImmediate: ReturnType<typeof setImmediate> | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private signalTimer: ReturnType<typeof setTimeout> | null = null;
   private activeRun: Promise<MemoryReflectionRunView> | null = null;
@@ -93,7 +94,13 @@ export class MemoryReflector {
 
     if (this.pendingUserMessageCount >= this.messageBatchThreshold) {
       this.pendingUserMessageCount = 0;
-      void this.trigger('conversation');
+      // Defer reflection off the synchronous `chat.sendMessage` call stack so
+      // disk/DB reads never add latency before the user message reaches Router.
+      this.clearBatchImmediate();
+      this.batchImmediate = setImmediate(() => {
+        this.batchImmediate = null;
+        if (!this.disposed) void this.trigger('conversation');
+      });
       return;
     }
 
@@ -121,6 +128,7 @@ export class MemoryReflector {
 
   async flushBeforeCompact(): Promise<void> {
     this.pendingUserMessageCount = 0;
+    this.clearBatchImmediate();
     this.clearIdleTimer();
     try {
       await this.trigger('compact');
@@ -136,6 +144,7 @@ export class MemoryReflector {
    */
   async resetAfterConversationClear(options: { flush: boolean }): Promise<void> {
     this.pendingUserMessageCount = 0;
+    this.clearBatchImmediate();
     this.clearIdleTimer();
     this.clearSignalTimer();
     if (options.flush) {
@@ -151,6 +160,7 @@ export class MemoryReflector {
 
   reflectNow(): Promise<MemoryReflectionRunView> {
     this.pendingUserMessageCount = 0;
+    this.clearBatchImmediate();
     this.clearIdleTimer();
     this.clearSignalTimer();
     return this.trigger('manual');
@@ -158,8 +168,16 @@ export class MemoryReflector {
 
   dispose(): void {
     this.disposed = true;
+    this.clearBatchImmediate();
     this.clearIdleTimer();
     this.clearSignalTimer();
+  }
+
+  private clearBatchImmediate(): void {
+    if (this.batchImmediate !== null) {
+      clearImmediate(this.batchImmediate);
+      this.batchImmediate = null;
+    }
   }
 
   private armSignalTimer(): void {

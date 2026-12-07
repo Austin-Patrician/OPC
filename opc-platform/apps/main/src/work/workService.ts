@@ -23,6 +23,7 @@ import type {
 import type { PricingMode } from '@opc/shared/domain';
 import type {
   AgentCapability,
+  ArtifactBatchDeleteResult,
   CapabilityCatalog,
   WorkerStackInput,
   WorkerStackView,
@@ -35,6 +36,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createSandboxExtension } from '../sandbox/extension';
+import { revokeMediaForFile } from '../chat/mediaProtocol';
 import { OpcExecutionEnv } from '../sandbox/executionEnv';
 import type { ShellExecutionSettingsStore } from '../sandbox/settings';
 import type { CompanyDatabase } from '../data/companyDatabase';
@@ -548,6 +550,7 @@ export class WorkService {
             return provider?.models.find((entry) => entry.id === ref.modelId)?.contextWindow;
           },
           // 动作级审批（M3）：MCP 的 hook 按扩展装，桥按任务挂。
+          // 优先走 `requestApproval` 工具内异步挂起快速通道，用户点击允许后立即执行工具，省去 2 次冗余 LLM 往返。
           registerApproval: (conversationId, taskId, scopeKey) =>
             registerApprovalBridge(
               conversationId,
@@ -555,6 +558,7 @@ export class WorkService {
                 taskId: () => taskId,
                 hasPermit: (id, tool) => this.repository.hasMcpPermit(id, tool),
                 ask: (input) => this.askForApproval(input),
+                requestApproval: (input) => this.requestToolApproval(input),
               },
               scopeKey,
             ),
@@ -680,11 +684,15 @@ export class WorkService {
         }
 
         // Last thing, so the status the thread hears about is the settled one.
-        this.reportToThread(taskId);
+        // `reportToThread` writes a report into `threads` which already wakes Router via
+        // `threads.onReportCreated`; avoid firing a duplicate `wakeRouter()` right after it.
+        const reported = this.reportToThread(taskId);
         this.taskResultBlocks.delete(taskId);
         if (task?.parentTaskId) notifyChildSettled(task.parentTaskId);
-        if (task?.reviewOfTaskId) this.reportToThread(task.reviewOfTaskId);
-        this.deps.wakeRouter?.();
+        const reviewReported = task?.reviewOfTaskId ? this.reportToThread(task.reviewOfTaskId) : false;
+        if (!reported && !reviewReported && !task?.parentTaskId) {
+          this.deps.wakeRouter?.();
+        }
       },
     });
 
@@ -1443,15 +1451,19 @@ export class WorkService {
   }
 
   /**
-   * Suspends a gated browser tool call until the user approves/denies the card,
-   * supporting once/task/always permits and abort cancellation.
+   * Suspends a gated tool call (browser, desktop, douyin, Windows bash, or MCP)
+   * until the user approves/denies the card, supporting once/task/always permits
+   * and abort cancellation without wasting extra Worker LLM rounds.
    */
   requestToolApproval = async (input: {
     taskId: string;
     tool: string;
     title: string;
     browser?: NonNullable<WorkServiceDeps['onApprovalCard']> extends (arg: infer T) => void ? T extends { browser?: infer B } ? B : never : never;
+    desktop?: DesktopApprovalMetadata;
     douyin?: DouyinApprovalMetadata;
+    shell?: { command: string; cwd?: string };
+    mcp?: McpApprovalMetadata;
     alwaysAsk?: boolean;
     signal?: AbortSignal;
   }): Promise<boolean> => {
@@ -1466,7 +1478,10 @@ export class WorkService {
       tool: input.tool,
       title: input.title,
       ...(input.browser ? { browser: input.browser } : {}),
+      ...(input.desktop ? { desktop: input.desktop } : {}),
       ...(input.douyin ? { douyin: input.douyin } : {}),
+      ...(input.shell ? { shell: input.shell } : {}),
+      ...(input.mcp ? { mcp: input.mcp } : {}),
     });
 
     const report = this.threads.pendingApproval(task.id, input.tool);
@@ -2260,6 +2275,114 @@ export class WorkService {
     return () => this.listeners.delete(listener);
   };
 
+  /**
+   * Moves one or more task workspace artifacts to OS Trash (falling back to unlink
+   * when trash is unavailable), removes their SQLite `artifact` rows, revokes any
+   * active `opc-media://` proxy tokens, and emits at most one `WorkTask` update per
+   * affected task — never broadcasting `chat:changed` so the chat message list stays untouched.
+   */
+  deleteArtifacts = async (
+    items: ReadonlyArray<{ taskId: string; relPath: string }>,
+    options?: { trashFile?: (absPath: string) => Promise<void> },
+  ): Promise<ArtifactBatchDeleteResult> => {
+    const failed: ArtifactBatchDeleteResult['failed'] = [];
+    const affectedTaskIds = new Set<string>();
+    const workspaceRoot = path.resolve(this.deps.paths.workspaceDir);
+    let realWorkspaceRoot: string | null;
+    try {
+      realWorkspaceRoot = fs.realpathSync(workspaceRoot);
+    } catch {
+      realWorkspaceRoot = null;
+    }
+
+    let deleted = 0;
+    const seen = new Set<string>();
+    for (const rawItem of items) {
+      const taskId = rawItem.taskId.trim();
+      const normalizedRelPath = rawItem.relPath.trim().replace(/\\/g, '/').replace(/^\.\//, '').trim();
+      if (!taskId || !normalizedRelPath) {
+        failed.push({ taskId: rawItem.taskId, relPath: rawItem.relPath, error: '参数无效' });
+        continue;
+      }
+      const dedupeKey = `${taskId}:${normalizedRelPath}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+
+      const task = this.repository.getTaskSummary(taskId);
+      if (!task) {
+        failed.push({ taskId, relPath: normalizedRelPath, error: '未知任务' });
+        continue;
+      }
+
+      const taskDir = path.resolve(workspaceRoot, task.workspaceRelPath);
+      const targetPath = path.resolve(taskDir, normalizedRelPath);
+      if (
+        targetPath === taskDir ||
+        !targetPath.startsWith(`${taskDir}${path.sep}`) ||
+        !targetPath.startsWith(`${workspaceRoot}${path.sep}`)
+      ) {
+        failed.push({ taskId, relPath: normalizedRelPath, error: '路径越界' });
+        continue;
+      }
+
+      const stat = fs.lstatSync(targetPath, { throwIfNoEntry: false });
+      if (stat) {
+        try {
+          if (stat.isDirectory()) {
+            failed.push({ taskId, relPath: normalizedRelPath, error: '不支持直接删除目录' });
+            continue;
+          }
+          if (!stat.isSymbolicLink() && realWorkspaceRoot) {
+            const realTaskDir = fs.realpathSync(taskDir);
+            const realTarget = fs.realpathSync(targetPath);
+            if (
+              !realTarget.startsWith(`${realTaskDir}${path.sep}`) ||
+              !realTarget.startsWith(`${realWorkspaceRoot}${path.sep}`)
+            ) {
+              failed.push({ taskId, relPath: normalizedRelPath, error: '符号链接路径越界' });
+              continue;
+            }
+          }
+          if (options?.trashFile) {
+            try {
+              await options.trashFile(targetPath);
+            } catch {
+              await fs.promises.unlink(targetPath);
+            }
+          } else {
+            await fs.promises.unlink(targetPath);
+          }
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException | undefined)?.code;
+          if (code !== 'ENOENT') {
+            failed.push({
+              taskId,
+              relPath: normalizedRelPath,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            continue;
+          }
+        }
+      }
+
+      revokeMediaForFile(targetPath);
+      this.repository.deleteArtifact(taskId, normalizedRelPath);
+      affectedTaskIds.add(taskId);
+      deleted += 1;
+    }
+
+    for (const taskId of affectedTaskIds) {
+      const updated = this.repository.getTask(taskId);
+      if (updated) this.emit(updated);
+    }
+
+    return {
+      ok: failed.length === 0,
+      deleted,
+      failed,
+    };
+  };
+
   /** Subscribes to live sideband Worker progress events (UI-only; never enters Router). */
   subscribeProgress = (listener: (event: WorkerProgressEvent) => void): (() => void) => {
     this.progressListeners.add(listener);
@@ -2637,11 +2760,12 @@ export class WorkService {
         : { reason: 'assistant-tools-unavailable' }),
     });
 
+    const githubReady = Boolean(this.deps.channelStore?.getGitHubConfig().hasToken);
     slots.push({
       name: 'opc.github',
       essential: false,
-      available: Boolean(this.deps.channelStore),
-      ...(this.deps.channelStore
+      available: githubReady,
+      ...(githubReady && this.deps.channelStore
         ? { extension: createGitHubToolsExtension(this.deps.channelStore) }
         : { reason: 'github-unavailable' }),
     });
@@ -2979,12 +3103,16 @@ export class WorkService {
               workerId: subject.id,
               imageProcessor: this.imageProcessor,
               requestTakeover: (req) => this.requestDesktopTakeover(req),
-              authorize: (tool, title, metadata) => {
+              authorize: (tool, title, metadata, signal) => {
                 const taskId = currentTask();
                 if (!taskId) return false;
-                if (this.consumeToolPermit(taskId, tool)) return true;
-                this.askForApproval({ taskId, tool, title, ...(metadata ? { desktop: metadata } : {}) });
-                return false;
+                return this.requestToolApproval({
+                  taskId,
+                  tool,
+                  title,
+                  ...(metadata ? { desktop: metadata } : {}),
+                  ...(signal ? { signal } : {}),
+                });
               },
             }),
           }
@@ -3093,17 +3221,16 @@ export class WorkService {
         scopeKey: workerKey,
         readOnlyRoots: () => this.runtime.sandboxRoots(),
         windowsShellMode: () => this.deps.shellExecution?.get().windowsMode ?? 'ask',
-        authorizeShell: ({ tool, command, cwd }) => {
+        authorizeShell: ({ tool, command, cwd, signal }) => {
           const taskId = currentTaskIdFor(workerKey, personId);
           if (!taskId) return true;
-          if (this.consumeToolPermit(taskId, tool)) return true;
-          this.askForApproval({
+          return this.requestToolApproval({
             taskId,
             tool,
             title: '在工作区执行终端命令',
             shell: { command, cwd },
+            ...(signal ? { signal } : {}),
           });
-          return false;
         },
       }),
     );
@@ -3708,15 +3835,15 @@ export class WorkService {
    * manager's verdict, the your own decision — and de-duplicated by status, so
    * a task that goes accepted → review → accepted reports once, at the end.
    */
-  private reportToThread(taskId: string): void {
+  private reportToThread(taskId: string): boolean {
     const task = this.repository.getTask(taskId);
-    if (!task) return;
+    if (!task) return false;
     // 交回过的任务不再改线的状态：线已经回到 open 等别人接手，一条"跑完了"会把它按回去。
-    if (this.handedBack.has(task.id)) return;
+    if (this.handedBack.has(task.id)) return false;
     const thread = task.threadId ? this.threads.getThread(task.threadId) : null;
     const outcome = threadOutcomeFor(task, { speculative: thread?.speculative === true });
-    if (!outcome) return;
-    if (this.reportedThreads.get(task.id) === task.status) return;
+    if (!outcome) return false;
+    if (this.reportedThreads.get(task.id) === task.status) return false;
     this.reportedThreads.set(task.id, task.status);
     while (this.reportedThreads.size > WorkService.MAX_TRACKED_THREAD_ENTRIES) {
       const oldestKey = this.reportedThreads.keys().next().value;
@@ -3725,7 +3852,7 @@ export class WorkService {
     }
 
     const threadId = task.threadId;
-    if (!threadId) return;
+    if (!threadId) return false;
 
     /*
      * 一条线的状态由它的**根任务**决定，不由子任务决定。
@@ -3781,7 +3908,9 @@ export class WorkService {
           taskId: task.id,
         });
       }
+      return true;
     }
+    return false;
   }
 
   /**
@@ -3912,7 +4041,10 @@ export class WorkService {
           // safety margin overrides for >128K windows so large models reserve safe headroom.
           settings: () => {
             const compaction = this.getCachedWorkerCompaction();
-            return compaction ? { compaction } : undefined;
+            return {
+              stream: { cacheRetention: 'short' as const },
+              ...(compaction ? { compaction } : {}),
+            };
           },
           // Every tool call runs with the conversation's cwd as the workspace root
           // and the company base environment on its PATH.

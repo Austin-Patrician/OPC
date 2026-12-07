@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bot, CalendarDays, ChevronLeft, ChevronRight, LoaderCircle, MessageSquareText, Search, UserRound, X } from 'lucide-react';
+import { Bot, CalendarDays, ChevronLeft, ChevronRight, LoaderCircle, Search, UserRound, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import type { ChatSearchInput, ChatSearchResult } from '@opc/shared/ipc';
@@ -10,6 +10,11 @@ import { BuddyMark } from '@/shared/ui/BuddyMark';
 import { DateRangePicker } from '@/shared/ui/DateRangePicker';
 import { formatAppDate, formatAppTime } from '@/shared/lib/appTime';
 import { resolveSearchMessageAuthor } from '../lib/searchAuthor';
+import {
+  buildSearchSnippetSegments,
+  createSearchJumpNonce,
+  type SearchFilterCriteria,
+} from '../lib/searchHighlight';
 
 const PAGE_SIZE = 4;
 
@@ -22,13 +27,14 @@ export function ChatSearchModal({ onClose }: { onClose: () => void }) {
   const navigate = useNavigate();
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
-  const [category, setCategory] = useState<'all' | 'mine' | 'assistant' | 'system' | 'date'>('all');
+  const [category, setCategory] = useState<'all' | 'mine' | 'assistant' | 'date'>('all');
   const [dateFilterOpen, setDateFilterOpen] = useState(false);
   const [datePopoverOpen, setDatePopoverOpen] = useState(false);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [results, setResults] = useState<ChatSearchResult[]>([]);
   const [hasMore, setHasMore] = useState(false);
+  const [totalCount, setTotalCount] = useState<number | null>(null);
   const [pageIndex, setPageIndex] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -49,7 +55,6 @@ export function ChatSearchModal({ onClose }: { onClose: () => void }) {
         query,
         ...(category === 'mine' ? { senderId: 'user' } : {}),
         ...(category === 'assistant' ? { senderId: 'router' } : {}),
-        ...(category === 'system' ? { kind: 'system' } : {}),
         ...(from ? { from } : {}),
         ...(to ? { to } : {}),
         offset: pageIndex * PAGE_SIZE,
@@ -62,6 +67,7 @@ export function ChatSearchModal({ onClose }: { onClose: () => void }) {
           if (cancelled) return;
           setResults(page.results);
           setHasMore(page.hasMore);
+          setTotalCount(typeof page.total === 'number' ? page.total : null);
         })
         .catch((cause: unknown) => {
           if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause));
@@ -72,8 +78,23 @@ export function ChatSearchModal({ onClose }: { onClose: () => void }) {
   }, [query, category, from, to, pageIndex]);
 
   const openResult = (result: ChatSearchResult) => {
+    const trimmed = query.trim();
+    const filters: SearchFilterCriteria = {
+      ...(category === 'mine' ? { senderId: 'user' } : {}),
+      ...(category === 'assistant' ? { senderId: 'router' } : {}),
+      ...(from ? { from } : {}),
+      ...(to ? { to } : {}),
+    };
+    const hasFilters = Object.keys(filters).length > 0;
+    const params = new URLSearchParams({ message: result.message.id });
+    if (trimmed) params.set('q', trimmed);
     onClose();
-    navigate(`/chat/${result.conversationId}?message=${encodeURIComponent(result.message.id)}`);
+    navigate(`/chat/${result.conversationId}?${params.toString()}`, {
+      state: {
+        searchJumpNonce: createSearchJumpNonce(),
+        ...(hasFilters ? { searchFilters: filters } : {}),
+      },
+    });
   };
 
   const categories = [
@@ -90,7 +111,6 @@ export function ChatSearchModal({ onClose }: { onClose: () => void }) {
       title: t('chat.search.filterBySender', { name: currentAssistantName }),
       icon: Bot,
     },
-    { id: 'system', label: t('chat.search.system'), title: t('chat.search.system'), icon: MessageSquareText },
     { id: 'date', label: t('chat.search.date'), title: t('chat.search.dateRange'), icon: CalendarDays },
   ] as const;
 
@@ -230,8 +250,19 @@ export function ChatSearchModal({ onClose }: { onClose: () => void }) {
                     className="mt-1 block overflow-hidden break-words text-[13px] leading-[1.5] text-ink"
                     style={{ display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 2 }}
                   >
-                    {result.message.text ||
-                      t(`chat.search.kind.${result.message.kind}`, { defaultValue: result.message.kind })}
+                    {result.message.text ? (
+                      buildSearchSnippetSegments(result.message.text, query).map((segment, index) =>
+                        segment.matched ? (
+                          <mark key={index} className="buddy-search-mark">
+                            {segment.text}
+                          </mark>
+                        ) : (
+                          <span key={index}>{segment.text}</span>
+                        ),
+                      )
+                    ) : (
+                      t(`chat.search.kind.${result.message.kind}`, { defaultValue: result.message.kind })
+                    )}
                   </span>
                 </span>
               </button>
@@ -239,7 +270,15 @@ export function ChatSearchModal({ onClose }: { onClose: () => void }) {
           })}
         </div>
         <footer className="flex h-10 shrink-0 items-center justify-between border-t border-line bg-surface px-3 text-[11px] text-ink-tertiary">
-          <span>{t('chat.search.page', { page: pageIndex + 1 })}</span>
+          <span>
+            {totalCount !== null && totalCount > 0
+              ? t('chat.search.pageWithTotal', {
+                  page: pageIndex + 1,
+                  totalPages: Math.max(1, Math.ceil(totalCount / PAGE_SIZE)),
+                  total: totalCount,
+                })
+              : t('chat.search.page', { page: pageIndex + 1 })}
+          </span>
           <span className="flex items-center gap-1">
             <button
               type="button"

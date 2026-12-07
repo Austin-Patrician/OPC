@@ -19,6 +19,7 @@ import {
   Pin,
   PinOff,
   RefreshCw,
+  Trash2,
   Volume2,
   X,
   ZoomIn,
@@ -38,7 +39,10 @@ import {
   type ImageZoomController,
   type ImageZoomSnapshot,
 } from '@/shared/ui/ZoomableImageViewport';
-import type { LibraryMediaEntry } from '../model/libraryEntries';
+import {
+  isLibraryTaskArtifact,
+  type LibraryMediaEntry,
+} from '../model/libraryEntries';
 
 export interface DesktopMediaSourceOptions {
   enabled: boolean;
@@ -247,6 +251,7 @@ export interface DesktopMediaPreviewDialogProps {
   onSaveAs: (item: LibraryMediaEntry, resolvedSrc?: string | null) => void;
   onOpenExternal?: (item: LibraryMediaEntry) => void;
   onReveal: (item: LibraryMediaEntry) => void;
+  onDelete?: (item: LibraryMediaEntry) => void;
   onClose: () => void;
 }
 
@@ -259,6 +264,7 @@ export function DesktopMediaPreviewDialog({
   onSaveAs,
   onOpenExternal,
   onReveal,
+  onDelete,
   onClose,
 }: DesktopMediaPreviewDialogProps) {
   const { t } = useTranslation();
@@ -604,6 +610,31 @@ export function DesktopMediaPreviewDialog({
             >
               <FolderOpen size={13} />
               <span>{t('library.actions.revealInFolder')}</span>
+            </button>
+          ) : null}
+
+          {onDelete ? (
+            <button
+              type="button"
+              onClick={() => onDelete(item)}
+              aria-label={
+                isLibraryTaskArtifact(item)
+                  ? t('library.actions.moveToTrash')
+                  : t('library.actions.removeFromLibrary')
+              }
+              title={
+                isLibraryTaskArtifact(item)
+                  ? t('library.actions.moveToTrash')
+                  : t('library.actions.removeFromLibrary')
+              }
+              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-surface-muted/70 px-2.5 text-xs font-medium text-ink-secondary transition hover:border-danger/40 hover:bg-danger/10 hover:text-danger"
+            >
+              <Trash2 size={13} />
+              <span className="hidden sm:inline">
+                {isLibraryTaskArtifact(item)
+                  ? t('library.actions.delete')
+                  : t('library.actions.remove')}
+              </span>
             </button>
           ) : null}
 

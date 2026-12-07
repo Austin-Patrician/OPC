@@ -57,7 +57,7 @@ export interface CreateTaskDraft {
  * import, and this is the whole surface used here.
  */
 interface PreparedStatement {
-  run(...params: unknown[]): unknown;
+  run(...params: unknown[]): { changes: number; lastInsertRowid: number | bigint };
   get(...params: unknown[]): unknown;
   all(...params: unknown[]): unknown[];
 }
@@ -309,6 +309,28 @@ export class TaskRepository {
       'SELECT id FROM task WHERE thread_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1',
     ).get(threadId) as { id: string } | undefined;
     return row ? this.getTask(row.id) : undefined;
+  };
+
+  /**
+   * Lightweight board summary for the newest task on a thread (id, status, and
+   * up to 4 artifact relPaths) without hydrating steps, acceptances, links, or
+   * contract JSON. Used by Router's per-turn active-lines board.
+   */
+  latestBoardSummaryForThread = (
+    threadId: string,
+  ): { id: string; status: TaskStatus; artifactPaths: string[] } | undefined => {
+    const row = this.statement(
+      'SELECT id, status FROM task WHERE thread_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1',
+    ).get(threadId) as { id: string; status: TaskStatus } | undefined;
+    if (!row) return undefined;
+    const artifacts = this.statement(
+      'SELECT rel_path FROM artifact WHERE task_id = ? ORDER BY rel_path LIMIT 4',
+    ).all(row.id) as { rel_path: string }[];
+    return {
+      id: row.id,
+      status: row.status,
+      artifactPaths: artifacts.map((item) => item.rel_path),
+    };
   };
 
   /**
@@ -763,6 +785,25 @@ export class TaskRepository {
   /** The deliverable list is rebuilt from the workspace on every verify pass. */
   clearArtifacts = (taskId: string): void => {
     this.statement('DELETE FROM artifact WHERE task_id = ?').run(taskId);
+  };
+
+  /** Removes one artifact row (matching forward/backslash/`./` normalized paths). */
+  deleteArtifact = (taskId: string, relPath: string): boolean => {
+    const normalize = (value: string) => value.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+    const target = normalize(relPath);
+    const rows = this.statement('SELECT id, rel_path FROM artifact WHERE task_id = ?').all(taskId) as Array<{
+      id: string;
+      rel_path: string;
+    }>;
+    let removed = 0;
+    const delStmt = this.statement('DELETE FROM artifact WHERE id = ?');
+    for (const row of rows) {
+      if (row.rel_path === relPath || normalize(row.rel_path) === target) {
+        const info = delStmt.run(row.id);
+        removed += info.changes;
+      }
+    }
+    return removed > 0;
   };
 
   private readonly artifactHashCache = new Map<string, { size: number; mtimeMs: number; sha256: string }>();

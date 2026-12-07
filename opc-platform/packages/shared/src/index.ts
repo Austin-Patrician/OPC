@@ -1,8 +1,25 @@
+export type * from './buddyActions';
 export type * from './domain';
 export type * from './ipc';
+export type * from './libraryDeletion';
 export type * from './mcpCatalog';
 export type * from './ocr';
 export type * from './shortcuts';
+export {
+  buildLibraryDeleteConfirmPayload,
+  executeLibraryDeletion,
+  getArtifactLibraryKeys,
+  isLibraryTaskArtifact,
+  normalizeArtifactRelPath,
+} from './libraryDeletion';
+export {
+  applyWorkerProgressToThreads,
+  CLIP_FALLBACKS,
+  compactToolDetail,
+  resolveAvailableBuddyClip,
+  resolveBuddyVisualState,
+  resolveToolActionKind,
+} from './buddyActions';
 export { ASSISTANT_SEARCH_PROVIDERS, IPC, isAssistantSearchProvider } from './ipc';
 export {
   MCP_CONNECTOR_CATALOG,

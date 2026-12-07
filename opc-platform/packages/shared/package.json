@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./buddy/*": "./src/assets/buddy/*",
+    "./buddyActions": "./src/buddyActions.ts",
     "./domain": "./src/domain.ts",
     "./fileIconData": "./src/fileIconData.ts",
     "./fileIcons": "./src/fileIcons.ts",

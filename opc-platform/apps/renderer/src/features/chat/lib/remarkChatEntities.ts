@@ -1,4 +1,4 @@
-import { tokenizeProseEntities } from '@/shared/lib/chatEntities';
+import { parseFilePathEntity, tokenizeProseEntities } from '@/shared/lib/chatEntities';
 
 interface MdastNode {
   type: string;
@@ -41,14 +41,19 @@ export function decodeFileHref(href?: string): string | null {
   }
 }
 
-/** Transforms Markdown URLs while allowing safe `opc-file://`, `file://`, and `mailto:` hrefs. */
+/** Transforms Markdown URLs while allowing safe `opc-file://`, `file://`, `mailto:`, and clickable local path hrefs. */
 export function transformMarkdownUrl(url: string, key?: string): string {
   const trimmed = url.trim();
   if (/^(?:https?:|mailto:|file:|opc-file:)/i.test(trimmed)) {
     return key === 'href' || /^https?:/i.test(trimmed) ? trimmed : '';
   }
-  // Allow relative fragment/anchor links; block unsafe scriptable protocols.
-  if (trimmed.startsWith('#') || trimmed.startsWith('/')) return trimmed;
+  // Allow fragment links, resolve safe local href links, and preserve route-style leading `/` links.
+  if (trimmed.startsWith('#')) return trimmed;
+  if (key === 'href') {
+    const localEntity = parseFilePathEntity(trimmed);
+    if (localEntity) return encodeFileHref(localEntity.path);
+  }
+  if (trimmed.startsWith('/')) return trimmed;
   return '';
 }
 

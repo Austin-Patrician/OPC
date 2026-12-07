@@ -6,6 +6,7 @@ import { mediaUrlCache } from '@/features/chat/lib/renderCache';
 import i18n from '@/shared/i18n';
 import type { LibraryMediaEntry } from '../model/libraryEntries';
 import { DesktopMediaPreviewDialog } from './DesktopMediaPreviewDialog';
+import { LibraryDeleteConfirmDialog } from './LibraryDeleteConfirmDialog';
 import { LibraryView } from './LibraryView';
 
 const TEST_CACHE_KEYS = [
@@ -109,6 +110,7 @@ describe('Desktop LibraryView & NavRail integration', () => {
     expect(zhHtml).toContain('2 KB');
     expect(zhHtml).toContain('<svg');
     expect(zhHtml).toContain('aria-label="产出库选项"');
+    expect(zhHtml).toContain('aria-label="批量管理"');
     expect(zhHtml).toContain('aria-label="更多操作 report.pdf"');
 
     const en = i18n.cloneInstance({ lng: 'en-US' });
@@ -121,6 +123,7 @@ describe('Desktop LibraryView & NavRail integration', () => {
     expect(enHtml).toContain('>Files<');
     expect(enHtml).toContain('>Media<');
     expect(enHtml).toContain('aria-label="Library options"');
+    expect(enHtml).toContain('aria-label="Select items"');
     expect(enHtml).toContain('aria-label="More actions for report.pdf"');
   });
 
@@ -139,6 +142,7 @@ describe('Desktop LibraryView & NavRail integration', () => {
       </I18nextProvider>,
     );
     expect(html).toContain('aria-label="预览图片内容 cover.png"');
+    expect(html).toContain('aria-label="删除 cover.png"');
     expect(html).toContain('src="opc-media://asset/cover-token"');
     expect(html).toContain('aria-label="预览视频内容 demo.mp4"');
     expect(html).toContain('<video src="opc-media://asset/video-token"');
@@ -154,6 +158,7 @@ describe('Desktop LibraryView & NavRail integration', () => {
       </I18nextProvider>,
     );
     expect(enHtml).toContain('aria-label="Preview Image cover.png"');
+    expect(enHtml).toContain('aria-label="Delete cover.png"');
     expect(enHtml).toContain('aria-label="Preview Video demo.mp4"');
   });
 
@@ -267,5 +272,87 @@ describe('Desktop LibraryView & NavRail integration', () => {
     );
     expect(audioHtml).toContain('<audio');
     expect(audioHtml).toContain('src="opc-media://asset/audio-token"');
+  });
+
+  it('renders delete/remove triggers in DesktopMediaPreviewDialog and localized confirmation states in LibraryDeleteConfirmDialog', () => {
+    mediaUrlCache.set('image:artifact:task-1:output/cover.png', 'opc-media://asset/cover-token');
+    const zh = i18n.cloneInstance({ lng: 'zh-CN' });
+    const en = i18n.cloneInstance({ lng: 'en-US' });
+
+    const previewWithDelete = renderToStaticMarkup(
+      <I18nextProvider i18n={zh}>
+        <DesktopMediaPreviewDialog
+          item={sampleMediaItems[0]!}
+          pinned={false}
+          onTogglePin={() => undefined}
+          onSaveAs={() => undefined}
+          onReveal={() => undefined}
+          onDelete={() => undefined}
+          onClose={() => undefined}
+        />
+      </I18nextProvider>,
+    );
+    expect(previewWithDelete).toContain('aria-label="移到回收站"');
+    expect(previewWithDelete).toContain('>删除<');
+
+    const singleFileTrash = renderToStaticMarkup(
+      <I18nextProvider i18n={zh}>
+        <LibraryDeleteConfirmDialog
+          payload={{
+            total: 1,
+            artifactCount: 1,
+            referenceCount: 0,
+            singleName: 'report.pdf',
+            singleKind: 'file',
+          }}
+          deleting={false}
+          onConfirm={() => undefined}
+          onCancel={() => undefined}
+        />
+      </I18nextProvider>,
+    );
+    expect(singleFileTrash).toContain('data-testid="library-delete-confirm-dialog"');
+    expect(singleFileTrash).toContain('将此文件移到回收站？');
+    expect(singleFileTrash).toContain('report.pdf');
+    expect(singleFileTrash).toContain('>移到回收站<');
+
+    const singleRefRemove = renderToStaticMarkup(
+      <I18nextProvider i18n={en}>
+        <LibraryDeleteConfirmDialog
+          payload={{
+            total: 1,
+            artifactCount: 0,
+            referenceCount: 1,
+            singleName: 'receipt.jpg',
+            singleKind: 'media',
+          }}
+          deleting={false}
+          onConfirm={() => undefined}
+          onCancel={() => undefined}
+        />
+      </I18nextProvider>,
+    );
+    expect(singleRefRemove).toContain('Remove from Library?');
+    expect(singleRefRemove).toContain('receipt.jpg');
+    expect(singleRefRemove).toContain('>Remove from Library<');
+
+    const mixedBatch = renderToStaticMarkup(
+      <I18nextProvider i18n={zh}>
+        <LibraryDeleteConfirmDialog
+          payload={{
+            total: 3,
+            artifactCount: 2,
+            referenceCount: 1,
+          }}
+          deleting={false}
+          onConfirm={() => undefined}
+          onCancel={() => undefined}
+        />
+      </I18nextProvider>,
+    );
+    expect(mixedBatch).toContain('清理已选 3 项？');
+    expect(mixedBatch).toContain('2 项任务产物');
+    expect(mixedBatch).toContain('1 项对话附件');
+    expect(mixedBatch).toContain('>确认清理（3）<');
   });
 });

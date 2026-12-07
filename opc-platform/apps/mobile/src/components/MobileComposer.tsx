@@ -35,6 +35,7 @@ import {
   type LiveVoiceDraftState,
 } from '@opc/shared/voiceDraft';
 import { useDockVisible } from '../app/MobileShell';
+import { emitMobileBuddySignal } from '../app/buddySignals';
 import { useRemote } from '../app/RemoteContext';
 import {
   cancelNativeSpeech,
@@ -277,6 +278,14 @@ export function MobileComposer({
 
   const isListening = voicePhase === 'listening';
   const isBusyVoice = voicePhase === 'starting' || voicePhase === 'finishing';
+
+  useEffect(() => {
+    const recordingActive = isListening || voicePhase === 'starting';
+    emitMobileBuddySignal({ kind: 'recording', active: recordingActive });
+    return () => {
+      if (recordingActive) emitMobileBuddySignal({ kind: 'recording', active: false });
+    };
+  }, [isListening, voicePhase]);
 
   useEffect(() => {
     if (!isListening) {

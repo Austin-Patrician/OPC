@@ -168,9 +168,7 @@ export function renderRouterWorkerCapabilities(capabilities: readonly RouterWork
       const titlePart = server.title && server.title !== server.name ? `${server.title} · ` : '';
       const statusPart =
         server.status === 'ready'
-          ? server.tools !== undefined
-            ? `就绪，${server.tools} 个工具`
-            : '就绪'
+          ? '就绪'
           : server.status === 'needs-auth'
             ? '待授权（需用户到「设置 → 技能与工具 → MCP」完成 OAuth 授权）'
             : server.status === 'needs-secret'

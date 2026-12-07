@@ -1,24 +1,52 @@
-import { memo, useEffect, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
+import {
+  createBuddyClipCrossfadeController,
+  resolveAvailableBuddyClip,
+  type BuddyActionKind,
+  type BuddyClipCrossfadeController,
+  type BuddyClipKey,
+  type BuddyCrossfadeSnapshot,
+} from '@opc/shared/buddyActions';
 import type { AssistantActivityPhase } from '@opc/shared/ipc';
+import codingClip from '@opc/shared/buddy/coding.webp';
 import completedClip from '@opc/shared/buddy/completed.webp';
 import errorClip from '@opc/shared/buddy/error.webp';
 import idleClip from '@opc/shared/buddy/idle.webp';
+import imageGenClip from '@opc/shared/buddy/image_gen.webp';
+import listeningClip from '@opc/shared/buddy/listening.webp';
+import readingDocsClip from '@opc/shared/buddy/reading_docs.webp';
+import searchingClip from '@opc/shared/buddy/searching.webp';
+import sleepingClip from '@opc/shared/buddy/sleeping.webp';
+import speakingClip from '@opc/shared/buddy/speaking.webp';
 import staticBear from '@opc/shared/buddy/static.webp';
 import thinkingClip from '@opc/shared/buddy/thinking.webp';
+import videoGenClip from '@opc/shared/buddy/video_gen.webp';
+import waitingUserClip from '@opc/shared/buddy/waiting_user.webp';
 import workingClip from '@opc/shared/buddy/working.webp';
 import { hapticTap } from '../native/androidBridge';
 
-export type MobileBuddyClipKey = 'idle' | 'thinking' | 'working' | 'completed' | 'error';
+export type MobileBuddyClipKey = BuddyClipKey;
 
-const CLIP_SOURCES: Record<MobileBuddyClipKey, string> = {
+const CLIP_SOURCES: Record<BuddyClipKey, string> = {
   idle: idleClip,
   thinking: thinkingClip,
   working: workingClip,
   completed: completedClip,
   error: errorClip,
+  video_gen: videoGenClip,
+  image_gen: imageGenClip,
+  searching: searchingClip,
+  reading_docs: readingDocsClip,
+  coding: codingClip,
+  speaking: speakingClip,
+  listening: listeningClip,
+  waiting_user: waitingUserClip,
+  sleeping: sleepingClip,
 };
 
-function resolveClip(phase: AssistantActivityPhase, poked: boolean): MobileBuddyClipKey {
+const LOADED_CLIP_KEYS = new Set<BuddyClipKey>(Object.keys(CLIP_SOURCES) as BuddyClipKey[]);
+
+function resolveClip(phase: AssistantActivityPhase, poked: boolean): BuddyClipKey {
   if (poked) return 'completed';
   switch (phase) {
     case 'thinking':
@@ -58,6 +86,62 @@ function usePrefersReducedMotion(): boolean {
   return reduced;
 }
 
+function useCrossfadeClipMedia(targetSrc: string, isAnimated: boolean) {
+  const [snap, setSnap] = useState<BuddyCrossfadeSnapshot>(() => ({
+    displayedSrc: targetSrc,
+    exitingLayer: null,
+    transitionId: 0,
+    stage: 'steady',
+  }));
+  const initialSrcRef = useRef(targetSrc);
+  const ctrlRef = useRef<BuddyClipCrossfadeController | null>(null);
+  const fgImgRef = useRef<HTMLImageElement | null>(null);
+
+  useEffect(() => {
+    if (!isAnimated) {
+      ctrlRef.current?.cancel();
+      return undefined;
+    }
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (cancelled) return;
+      if (!ctrlRef.current) {
+        ctrlRef.current = createBuddyClipCrossfadeController(initialSrcRef.current, setSnap);
+      }
+      ctrlRef.current.requestSwap(targetSrc);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [targetSrc, isAnimated]);
+
+  useEffect(() => {
+    if (isAnimated && snap.stage === 'loading' && fgImgRef.current?.complete) {
+      const raf = window.requestAnimationFrame(() => {
+        ctrlRef.current?.markLoaded(snap.transitionId);
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+    return undefined;
+  }, [isAnimated, snap.stage, snap.transitionId]);
+
+  useEffect(() => {
+    return () => {
+      ctrlRef.current?.dispose();
+      ctrlRef.current = null;
+    };
+  }, []);
+
+  return {
+    displayedSrc: isAnimated ? snap.displayedSrc : targetSrc,
+    exitingLayer: isAnimated ? snap.exitingLayer : null,
+    transitionId: isAnimated ? snap.transitionId : 0,
+    stage: isAnimated ? snap.stage : ('steady' as const),
+    fgImgRef,
+    markLoaded: (transitionId: number) => ctrlRef.current?.markLoaded(transitionId),
+  };
+}
+
 const SIZE_CLASSES: Record<'xs' | 'sm' | 'md' | 'lg' | 'xl', string> = {
   xs: 'size-7',
   sm: 'size-9',
@@ -70,6 +154,8 @@ interface MobileBuddyMarkProps {
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   fill?: boolean;
   phase?: AssistantActivityPhase;
+  actionKind?: BuddyActionKind;
+  clipOverride?: BuddyClipKey;
   listening?: boolean;
   animated?: boolean;
   interactive?: boolean;
@@ -81,12 +167,14 @@ interface MobileBuddyMarkProps {
 
 /**
  * Mobile companion rendering desktop Buddy's 3D transparent polar-bear WebP clips
- * with touch-friendly poke bounce, listening tilt, and reduced-motion support.
+ * with touch-friendly poke bounce, listening tilt, semantic action clips, and reduced-motion support.
  */
 export const MobileBuddyMark = memo(function MobileBuddyMark({
   size = 'sm',
   fill = false,
   phase = 'idle',
+  actionKind,
+  clipOverride,
   listening = false,
   animated = true,
   interactive = false,
@@ -115,10 +203,14 @@ export const MobileBuddyMark = memo(function MobileBuddyMark({
     onPoke?.();
   };
 
-  const clip = resolveClip(phase, poked);
-  const activeSrc = isAnimated ? CLIP_SOURCES[clip] : staticBear;
+  const desiredClip = poked ? 'completed' : (clipOverride ?? resolveClip(phase, false));
+  const clip = resolveAvailableBuddyClip(desiredClip, LOADED_CLIP_KEYS);
+  const activeSrc = isAnimated ? (CLIP_SOURCES[clip] ?? staticBear) : staticBear;
+  const { displayedSrc, exitingLayer, transitionId, stage, fgImgRef, markLoaded } =
+    useCrossfadeClipMedia(activeSrc, isAnimated);
   const phaseClass = isAnimated ? `buddy-mark-${phase}` : 'buddy-mark-static';
-  const imgKey = isAnimated ? `${clip}-${poked ? pokeCount : 0}` : 'static';
+  const actionClass = isAnimated && actionKind ? `buddy-mark-action-${actionKind}` : '';
+  const imgKey = isAnimated ? `fg-${transitionId}-${poked ? pokeCount : 0}` : 'static';
 
   const body = (
     <>
@@ -130,13 +222,36 @@ export const MobileBuddyMark = memo(function MobileBuddyMark({
         }`}
       >
         <img
+          ref={fgImgRef}
           key={imgKey}
-          src={activeSrc}
+          src={displayedSrc}
           alt=""
           draggable={false}
-          decoding="async"
-          className="buddy-mark-media size-full object-contain"
+          decoding="sync"
+          onLoad={() => markLoaded(transitionId)}
+          onError={() => markLoaded(transitionId)}
+          className={[
+            'buddy-mark-media relative z-10 size-full object-contain',
+            stage === 'fading' ? 'buddy-mark-media-enter' : '',
+          ]
+            .filter(Boolean)
+            .join(' ')}
         />
+        {exitingLayer ? (
+          <img
+            key={`exit-${exitingLayer.id}`}
+            src={exitingLayer.src}
+            alt=""
+            aria-hidden="true"
+            draggable={false}
+            className={[
+              'buddy-mark-media pointer-events-none absolute inset-0 z-20 size-full object-contain',
+              stage === 'fading' ? 'buddy-mark-media-exit' : '',
+            ]
+              .filter(Boolean)
+              .join(' ')}
+          />
+        ) : null}
       </span>
     </>
   );
@@ -144,6 +259,7 @@ export const MobileBuddyMark = memo(function MobileBuddyMark({
   const classes = [
     'buddy-mark',
     phaseClass,
+    actionClass,
     listening ? 'buddy-mark-listening' : '',
     poked ? 'buddy-mark-poked' : '',
     'relative inline-flex shrink-0 items-center justify-center select-none',

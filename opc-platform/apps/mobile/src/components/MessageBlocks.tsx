@@ -15,6 +15,7 @@ import {
 import type { ChatAttachmentRef, ChatContentBlock } from '@opc/shared/domain';
 import { formatFileSize } from '@opc/shared/fileIcons';
 import type { DocPreviewSource } from '@opc/shared/ipc';
+import { emitMobileBuddySignal } from '../app/buddySignals';
 import { useRemote } from '../app/RemoteContext';
 import { hapticTap } from '../native/androidBridge';
 import { MarkdownProse } from '../shared/MarkdownProse';
@@ -630,6 +631,13 @@ export function AssistantMessageFooter({
   const [loadingAudio, setLoadingAudio] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const objectUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    emitMobileBuddySignal({ kind: 'tts', speaking });
+    return () => {
+      if (speaking) emitMobileBuddySignal({ kind: 'tts', speaking: false });
+    };
+  }, [speaking]);
 
   useEffect(() => {
     return () => {

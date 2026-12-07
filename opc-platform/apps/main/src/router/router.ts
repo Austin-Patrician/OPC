@@ -254,18 +254,32 @@ export class Router {
     }
 
     // 语义门：只判"值得占用 Router 上下文吗"，判完还是交给 Router 做决定。
+    // 桌面端用户直接发来的对话消息（`directUser: true`）与手动目标跳过语义门，
+    // 避免开着决策门控时给本地交互增加额外的分类器往返甚至误判丢消息。
     if (slow.length > 0 && this.deps.semantic) {
-      try {
-        const screened = await this.deps.semantic(slow);
-        for (const event of screened.dropped) {
-          this.deps.threads.triageEvent(event.id, 'dropped');
-          report.gated += 1;
+      const bypassed: TriggerEvent[] = [];
+      const screenable: TriggerEvent[] = [];
+      for (const event of slow) {
+        if (event.payload?.directUser === true) {
+          bypassed.push(event);
+        } else {
+          screenable.push(event);
         }
-        if (screened.error) console.warn('[router] 语义门没判成，这批全部放行', screened.error);
-        slow = screened.keep;
-      } catch (error) {
-        // 门自己炸了：当作没开，全部放行。
-        console.warn('[router] 语义门异常，这批全部放行', error);
+      }
+      if (screenable.length > 0) {
+        try {
+          const screened = await this.deps.semantic(screenable);
+          for (const event of screened.dropped) {
+            this.deps.threads.triageEvent(event.id, 'dropped');
+            report.gated += 1;
+          }
+          if (screened.error) console.warn('[router] 语义门没判成，这批全部放行', screened.error);
+          slow = [...bypassed, ...screened.keep];
+        } catch (error) {
+          // 门自己炸了：当作没开，全部放行。
+          console.warn('[router] 语义门异常，这批全部放行', error);
+          slow = [...bypassed, ...screenable];
+        }
       }
     }
     slow = [...scheduled, ...slow];
@@ -446,9 +460,9 @@ export function composeInput(
   lines.push('');
   lines.push(
     '判断：该新开线（open_line_of_work）、在已有工作线上追加/转向（continue_line / steer_line）、中止跑偏任务（abort_line），还是直接回复？' +
-      '任何用户可见的最终回复都必须调用 reply_to_user 并提交 blocks。' +
+      '纯文本回复桌面用户时直接输出最终 Markdown 正文；需附带媒体/文件或指定外部 reply_target 时调用 reply_to_user。' +
       '汇报非核验。桌面 recall task:<taskId>，只报轨迹事实。调用成功不等于生效；标题未变不证按键无效。无证据说“效果未确认”，勿猜。' +
-      '面向用户只写结果、状态和下一步；不要解释内部调度、工具或模型。成功派发/续跑且尚无结果时，不发送开始确认。',
+      '面向用户只写结果、状态和下一步；不要解释内部调度、工具或模型。成功派发/续跑且尚无结果时，直接调用工具且不要发送开始确认。',
   );
 
   return lines.join('\n');

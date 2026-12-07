@@ -275,7 +275,7 @@ export function MobileSettingsPage() {
           >
             <div className="relative flex flex-col items-center">
               <div
-                className={`relative z-20 flex items-center justify-center overflow-hidden rounded-full transition-all ${previewAvatarBox.box} ${previewAvatarBg}`}
+                className={`relative z-20 flex items-center justify-center overflow-hidden rounded-full transition-[width,height] duration-200 ${previewAvatarBox.box} ${previewAvatarBg}`}
               >
                 <MobileBuddyMark
                   size={previewAvatarBox.mark}

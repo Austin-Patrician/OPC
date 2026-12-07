@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowUp, LoaderCircle, Mic, Paperclip, Square, X } from 'lucide-react';
 import {
   MAX_CHAT_ATTACHMENT_BYTES,
@@ -38,7 +38,7 @@ interface ComposerProps {
 }
 
 /** Floating editorial two-row composer card aligned with the 760px message column. */
-export function Composer({ onSend, history, busy = false, onStop }: ComposerProps) {
+export const Composer = memo(function Composer({ onSend, history, busy = false, onStop }: ComposerProps) {
   const { t } = useTranslation();
   const profile = useCompanyProfile();
   const currentAssistantName = assistantName(profile, t('company.assistantFallback'));
@@ -550,7 +550,7 @@ export function Composer({ onSend, history, busy = false, onStop }: ComposerProp
       ) : null}
     </div>
   );
-}
+});
 
 function AttachmentTray({ attachments, onRemove }: { attachments: readonly ChatAttachmentRef[]; onRemove: (id: string) => void }) {
   return (

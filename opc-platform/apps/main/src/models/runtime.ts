@@ -63,6 +63,31 @@ interface BuiltinChatLike {
   reasoning?: boolean;
   maxTokens?: number;
   cost?: BuiltinCostLike;
+  compat?: Record<string, unknown>;
+}
+
+const CLAUDE_MODEL_ID_PATTERN = /(?:^|\/)claude-/i;
+
+/**
+ * Preserves pi's built-in `compat` metadata (dropped previously when projecting
+ * stored provider rows) and activates Anthropic ephemeral prompt-cache control
+ * for Claude models served over OpenAI-compatible gateways (e.g. Wordless or
+ * custom relays).
+ */
+function resolveModelCompat(
+  modelId: string,
+  modelApi: string,
+  builtinCompat?: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  const merged: Record<string, unknown> = builtinCompat ? { ...builtinCompat } : {};
+  if (
+    modelApi === 'openai-completions' &&
+    merged.cacheControlFormat === undefined &&
+    CLAUDE_MODEL_ID_PATTERN.test(modelId)
+  ) {
+    merged.cacheControlFormat = 'anthropic';
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined;
 }
 
 /**
@@ -339,6 +364,7 @@ export class ModelRuntime {
                     cacheRead: 0,
                     cacheWrite: 0,
                   };
+            const resolvedCompat = resolveModelCompat(model.id, modelApi, builtin?.compat);
             return {
               id: model.id,
               name: model.name,
@@ -356,6 +382,7 @@ export class ModelRuntime {
                 reasoning,
                 builtinMaxTokens: builtin?.maxTokens ?? known?.maxTokens,
               }),
+              ...(resolvedCompat ? { compat: resolvedCompat } : {}),
             };
           })
       : [];

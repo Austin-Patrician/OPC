@@ -207,6 +207,7 @@ export interface SecretCipher {
  */
 export class ChannelStore {
   private readonly cipher: SecretCipher;
+  private githubConfigCache: GitHubInternalConfig | null = null;
 
   constructor(
     private readonly db: Database.Database,
@@ -650,10 +651,22 @@ export class ChannelStore {
   }
 
   getGitHubConfig(): GitHubInternalConfig {
+    if (this.githubConfigCache) {
+      return {
+        ...this.githubConfigCache,
+        watchRepos: [...this.githubConfigCache.watchRepos],
+        events: { ...this.githubConfigCache.events },
+        access: {
+          ...this.githubConfigCache.access,
+          dmAllowlist: [...this.githubConfigCache.access.dmAllowlist],
+          groupAllowlist: [...this.githubConfigCache.access.groupAllowlist],
+        },
+      };
+    }
     const stored = this.readJson<StoredGitHubConfig>(GITHUB_CONFIG_KEY, {});
     const token = this.readEncryptedSecret(GITHUB_TOKEN_KEY);
     const notificationsToken = this.readEncryptedSecret(GITHUB_NOTIFICATIONS_TOKEN_KEY);
-    return {
+    const config: GitHubInternalConfig = {
       enabled: typeof stored.enabled === 'boolean' ? stored.enabled : false,
       hasToken: token.length > 0,
       hasNotificationsToken: notificationsToken.length > 0,
@@ -694,6 +707,17 @@ export class ChannelStore {
       mirrorToDesktop:
         typeof stored.mirrorToDesktop === 'boolean' ? stored.mirrorToDesktop : true,
       access: normalizeAccess(stored.access),
+    };
+    this.githubConfigCache = config;
+    return {
+      ...config,
+      watchRepos: [...config.watchRepos],
+      events: { ...config.events },
+      access: {
+        ...config.access,
+        dmAllowlist: [...config.access.dmAllowlist],
+        groupAllowlist: [...config.access.groupAllowlist],
+      },
     };
   }
 
@@ -797,6 +821,7 @@ export class ChannelStore {
       access: nextAccess,
     };
     this.writeSetting(GITHUB_CONFIG_KEY, JSON.stringify(storedPayload));
+    this.githubConfigCache = null;
 
     return {
       connectionChanged:

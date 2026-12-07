@@ -47,6 +47,17 @@ export interface ApprovalBridge {
   hasPermit(taskId: string, tool: string): boolean;
   /** 把"要你点头"投到线上。宿主负责写汇报、定等级。 */
   ask(input: { taskId: string; tool: string; title: string; mcp?: McpApprovalMetadata }): void;
+  /**
+   * Optional async in-tool approval fast-path: suspends the `beforeTool` hook
+   * until the user clicks allow/deny, eliminating extra Worker LLM rounds.
+   */
+  requestApproval?: (input: {
+    taskId: string;
+    tool: string;
+    title: string;
+    mcp?: McpApprovalMetadata;
+    signal?: AbortSignal;
+  }) => Promise<boolean>;
 }
 
 const SENSITIVE_ARG_KEY_RE = /(?:token|secret|password|passwd|auth|apikey|api_key|cookie|credential|privatekey|private_key)/i;
@@ -178,7 +189,7 @@ export function approvalHook(
   if (gated.size === 0) return null;
 
   return hook(ToolTask, {
-    beforeTool: (call: ToolHookCall, api: HookApi) => {
+    beforeTool: (call: ToolHookCall, api: HookApi, context) => {
       const entry = gated.get(call.name);
       if (!entry) return undefined;
 
@@ -201,6 +212,26 @@ export function approvalHook(
               ...summarizeMcpApprovalArgs(call.arguments),
             };
 
+      if (bridge.requestApproval) {
+        const signal = (context as { abortSignal?: AbortSignal } | undefined)?.abortSignal;
+        return bridge
+          .requestApproval({
+            taskId,
+            tool: call.name,
+            title,
+            ...(mcp ? { mcp } : {}),
+            ...(signal ? { signal } : {}),
+          })
+          .then((allowed) =>
+            allowed
+              ? undefined
+              : {
+                  block:
+                    `用户拒绝执行「${title}」，请尊重用户决定，不要绕路重复调用。`,
+                },
+          );
+      }
+
       bridge.ask({ taskId, tool: call.name, title, ...(mcp ? { mcp } : {}) });
       return {
         block:
@@ -219,6 +250,21 @@ export function driveApproval(
 ): { block?: string } | undefined {
   const handlers = registration.handlers as {
     beforeTool?: (call: ToolHookCall, api: HookApi) => { block?: string } | undefined;
+  };
+  return handlers.beforeTool?.(call, { conversationId } as unknown as HookApi);
+}
+
+/** 用例用：驱动异步工具内审批快速通道。 */
+export async function driveApprovalAsync(
+  registration: HookRegistration,
+  call: ToolHookCall,
+  conversationId: string,
+): Promise<{ block?: string } | undefined> {
+  const handlers = registration.handlers as {
+    beforeTool?: (
+      call: ToolHookCall,
+      api: HookApi,
+    ) => { block?: string } | undefined | Promise<{ block?: string } | undefined>;
   };
   return handlers.beforeTool?.(call, { conversationId } as unknown as HookApi);
 }

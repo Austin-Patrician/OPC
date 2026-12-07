@@ -106,6 +106,7 @@ import { DouyinBroker } from './douyin/broker';
 import { AssistantToolsService } from './assistant/assistantTools';
 import { UsageRepository } from './data/usageRepository';
 import { RouterScheduleRepository } from './data/routerScheduleRepository';
+import { ScheduleEngine } from './router/scheduleEngine';
 import { ObservatoryService } from './observatory/observatoryService';
 import { UpdatePrefsStore } from './update/updatePrefsStore';
 import { ReleaseClient } from './update/releaseClient';
@@ -910,6 +911,9 @@ async function bootstrap(): Promise<void> {
     attachmentsDir: channelAttachmentsDir,
     allowedFileRoots: [appPaths.workspaceDir, channelAttachmentsDir],
     onAcceptedEvent: () => wakeRouter(),
+    onGitHubAvailabilityChanged: () => {
+      void work?.invalidateAllHarnesses();
+    },
     resolveTaskArtifactPath: (taskId, relPath) => {
       if (!taskId || !work) return null;
       const task = work.getTask(taskId);
@@ -940,7 +944,7 @@ async function bootstrap(): Promise<void> {
    * （自己的 sqlite、自己的上下文、自己的工具），外面套一层确定性的调度循环：
    * 程序层过滤 → 直通判定 → 攒批交给会话。语义判断全在会话里，不在这个循环里。
    */
-  const activityTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  let activeRouterStream: { conversationId: string; messageId: string } | null = null;
   const routerHost = createRouterHost({
     db,
     threads,
@@ -963,15 +967,7 @@ async function bootstrap(): Promise<void> {
     memoryReflector,
     /** 工作台的规矩：执行体的提示词里有，Router 也得有。 */
     facts,
-    personalPreferences: () => {
-      const profile = companyService.get();
-      return {
-        tone: profile.replyTone,
-        detail: profile.replyDetail,
-        instructions: profile.replyInstructions,
-        assistantName: profile.assistantName.trim() || 'Buddy',
-      };
-    },
+    personalPreferences: () => companyService.getPersonalPreferences(),
     workerCapabilities: () => work?.routerCapabilities() ?? [],
     schedules,
     openLine: createLineOpener({
@@ -1002,6 +998,10 @@ async function bootstrap(): Promise<void> {
     // Router 对你说话：走聊天这条唯一的外观信道（§2.2）。
     reply: (response) => {
       const conversationId = chat!.ensureAssistant();
+      if (activeRouterStream) {
+        chat!.clearRouterStream(activeRouterStream.conversationId);
+        activeRouterStream = null;
+      }
       const markdownText = response.blocks
         .filter((block) => block.type === 'markdown')
         .map((block) => block.text)
@@ -1022,6 +1022,44 @@ async function bootstrap(): Promise<void> {
         text: markdownText.trim() || fallbackText,
       });
     },
+    streamReply: (event) => {
+      if (!chat) return;
+      if (event.type === 'clear') {
+        if (activeRouterStream) {
+          chat.clearRouterStream(activeRouterStream.conversationId);
+          activeRouterStream = null;
+        }
+        return;
+      }
+      if (event.type === 'delta') {
+        const text = event.text ?? '';
+        if (!text) return;
+        if (!activeRouterStream) {
+          const conversationId = chat.ensureAssistant();
+          const messageId = chat.beginRouterStream(conversationId);
+          if (!messageId) return;
+          activeRouterStream = { conversationId, messageId };
+        }
+        chat.updateRouterStream(activeRouterStream.conversationId, activeRouterStream.messageId, text);
+        return;
+      }
+      // event.type === 'finish'
+      const finalText = event.text?.trim() ?? '';
+      if (activeRouterStream) {
+        const { conversationId, messageId } = activeRouterStream;
+        activeRouterStream = null;
+        chat.finishRouterStream(conversationId, messageId, finalText || undefined);
+        if (finalText) {
+          notifications.notifyReply({ conversationId, text: finalText });
+        }
+        return;
+      }
+      if (finalText) {
+        const conversationId = chat.ensureAssistant();
+        chat.appendRouterMessage(conversationId, finalText);
+        notifications.notifyReply({ conversationId, text: finalText });
+      }
+    },
     externalReply: async (target, response, fallbackText) => {
       await channelManager?.sendExternalReply(target, response, fallbackText);
     },
@@ -1032,35 +1070,15 @@ async function bootstrap(): Promise<void> {
           ? channelManager.sendProactiveMessage(input)
           : Promise.resolve({ ok: false, error: '渠道服务未就绪' }),
     },
-    onActivity: (phase) => {
+    onActivity: (phase, meta) => {
       const conversationId = chat?.ensureAssistant();
       if (!conversationId) return;
-      // `openLine` reports delegating and working back-to-back. Keep the
-      // hand-off visible long enough for the renderer to paint it; otherwise
-      // the two snapshots are coalesced and the user only ever sees thinking.
-      const activityWindow = activityTimers.get(conversationId);
-      if (phase !== 'working' && activityWindow) {
-        clearTimeout(activityWindow);
-        activityTimers.delete(conversationId);
-      }
-      if (phase === 'working' && chat?.getActivity(conversationId)?.phase === 'delegating') {
-        if (!activityWindow) {
-          const timer = setTimeout(() => {
-            activityTimers.delete(conversationId);
-            if (chat?.getActivity(conversationId)?.phase === 'delegating') {
-              chat.setActivity(conversationId, 'working');
-            }
-          }, 420);
-          activityTimers.set(conversationId, timer);
-        }
-        return;
-      }
       if (phase === 'completed') {
         chat?.completeActivity(conversationId);
       } else if (phase === 'error') {
         chat?.showActivityError(conversationId);
       } else {
-        chat?.setActivity(conversationId, phase);
+        chat?.setActivity(conversationId, phase, undefined, meta);
       }
     },
     /**
@@ -1082,20 +1100,60 @@ async function bootstrap(): Promise<void> {
   });
   const goalRouter = routerHost;
 
+  const ROUTER_RETRY_BACKOFF_MS = [5_000, 15_000, 30_000, 60_000] as const;
+  let routerRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let routerRetryAttempt = 0;
+
+  const clearRouterRetry = (): void => {
+    if (routerRetryTimer !== null) {
+      clearTimeout(routerRetryTimer);
+      routerRetryTimer = null;
+    }
+    routerRetryAttempt = 0;
+  };
+
+  const scheduleRouterRetry = (): void => {
+    if (routerRetryTimer !== null || isHeadlessMode) return;
+    const delay =
+      ROUTER_RETRY_BACKOFF_MS[Math.min(routerRetryAttempt, ROUTER_RETRY_BACKOFF_MS.length - 1)] ??
+      60_000;
+    routerRetryAttempt += 1;
+    routerRetryTimer = setTimeout(() => {
+      routerRetryTimer = null;
+      pushTick();
+    }, delay);
+    routerRetryTimer.unref?.();
+  };
+
+  syncQuitCleanups.push(() => {
+    clearRouterRetry();
+  });
+
   /**
    * 推一轮调度，不等它跑完。
    *
    * `tick` 是 `async` 的（语义门和 Router 会话都可能等待），调用方不 await 它，所以
    * 你打完字仍会立刻看到自己的消息；同一时间的后续触发由 Router 单飞并在当前轮结束
-   * 后自动补跑。失败只记日志，事件会回到队列等待重试。
+   * 后自动补跑。失败只记日志，事件会回到队列并按指数退避重试（平时零轮询）。
    */
   const pushTick = (): void => {
     const activity = chat?.getActivity(routerConversation);
     if (activity?.phase === 'delivered') chat?.setActivity(routerConversation, 'thinking');
-    void goalRouter.tick().then(logTick, (error: unknown) => {
-      console.error('[router] 一轮调度失败', error);
-      chat?.showActivityError(routerConversation);
-    });
+    void goalRouter.tick().then(
+      (report) => {
+        logTick(report);
+        if (report.failed > 0) {
+          scheduleRouterRetry();
+        } else {
+          clearRouterRetry();
+        }
+      },
+      (error: unknown) => {
+        console.error('[router] 一轮调度失败', error);
+        chat?.showActivityError(routerConversation);
+        scheduleRouterRetry();
+      },
+    );
   };
   wakeRouter = pushTick;
 
@@ -1134,7 +1192,11 @@ async function bootstrap(): Promise<void> {
         return true;
       })
       .slice(0, MAX_CHAT_ATTACHMENTS_PER_MESSAGE);
-    threads.enqueueEvent({ source: 'im', kind: 'user_message', payload: { text, ...(files.length ? { attachments: files } : {}) } });
+    threads.enqueueEvent({
+      source: 'im',
+      kind: 'user_message',
+      payload: { text, directUser: true, ...(files.length ? { attachments: files } : {}) },
+    });
     // Option A: If Router is mid-generation, preemptively abort it and prune its dead turn,
     // then immediately run a fresh tick so Router can decide steer/continue/abort/open in 1-2s.
     if (goalRouter.router.busy || goalRouter.session.busy) {
@@ -1329,12 +1391,6 @@ async function bootstrap(): Promise<void> {
       browser: browserBroker ?? undefined,
       remoteBrowserStream,
       routerControls,
-      onSchedulesChanged: () => {
-        for (const win of BrowserWindow.getAllWindows()) {
-          if (!win.isDestroyed()) win.webContents.send(IPC.router.scheduleChangedEvent);
-        }
-        remoteEventHub.publish('router:scheduleChanged', undefined);
-      },
       signRemoteAssetPath: (pathname, deviceId) => {
         if (!remoteGatewayRef.current) throw new Error('RemoteGatewayServer not initialized');
         return remoteGatewayRef.current.signRemoteAssetPath(pathname, deviceId);
@@ -1350,6 +1406,7 @@ async function bootstrap(): Promise<void> {
       emitDeviceEvent: (deviceId, topic, payload) => {
         remoteGatewayRef.current?.sendDeviceEvent(deviceId, topic, payload);
       },
+      trashArtifactFile: (absPath) => shell.trashItem(absPath),
     },
     [remoteUploadDir, channelAttachmentsDir],
   );
@@ -1483,8 +1540,6 @@ async function bootstrap(): Promise<void> {
   // MCP 服务器、浏览器、桌面代理、执行体、Router、Watchdog、通道均纳入统一异步退出编排，
   // 避免 Electron 未等子进程清理完成就退出导致孤儿进程或 WAL 未收口。
   syncQuitCleanups.push(() => {
-    for (const timer of activityTimers.values()) clearTimeout(timer);
-    activityTimers.clear();
     unsubscribeTaskNotify();
     unsubscribeUpdateActions();
     if (!isQuittingForUpdate) updateService.dispose();
@@ -1763,6 +1818,7 @@ async function bootstrap(): Promise<void> {
   // lands, the router decides it is worth doing, a thread opens, a task runs, and the
   // result either closes quietly or asks for a decision. Headless probes drive the
   // router themselves instead of waiting for a timer.
+  let scheduleEngine: ScheduleEngine | null = null;
   if (!isHeadlessMode && work) {
     const inboxDir = path.join(appPaths.userData, 'inbox');
     try {
@@ -1784,33 +1840,32 @@ async function bootstrap(): Promise<void> {
             goal: `处理新到的文件 ${file.relPath}，把结果留在工作区并附一个可运行的验收脚本`,
           },
         });
+        pushTick();
       },
     });
     watcher.start();
 
-    const runSchedules = (): void => {
-      try {
-        const result = schedules.enqueueDue();
-        if (result.due.length > 0) {
-          for (const window of BrowserWindow.getAllWindows()) {
-            if (!window.isDestroyed()) window.webContents.send(IPC.router.scheduleChangedEvent);
-          }
-          console.warn(`[router] 已触发 ${result.due.length} 个定时计划，合并 ${result.skipped} 次过期执行`);
-          pushTick();
-        }
-      } catch (error) {
-        console.error('[router] 定时计划检查失败', error);
-      }
-    };
-    runSchedules();
-    const tick = setInterval(() => {
-      runSchedules();
+    scheduleEngine = new ScheduleEngine({
+      schedules,
+      onDue: (result, reason) => {
+        console.warn(
+          `[router] 已触发 ${result.due.length} 个定时计划（来源：${reason}），合并 ${result.skipped} 次过期执行`,
+        );
+        pushTick();
+      },
+      onError: (error, reason) => {
+        console.error(`[router] 定时计划检查失败（来源：${reason}）`, error);
+      },
+    });
+    scheduleEngine.start();
+
+    // Drain any pending events left over from a prior crash without requiring periodic polling.
+    if (threads.listPendingEvents(1).length > 0) {
       pushTick();
-    }, 20_000);
-    tick.unref?.();
+    }
 
     syncQuitCleanups.push(() => {
-      clearInterval(tick);
+      scheduleEngine?.stop();
       watcher.stop();
     });
 
@@ -1877,11 +1932,19 @@ async function bootstrap(): Promise<void> {
   const onSystemSuspend = () => publishWallpaperPowerState({ systemSuspended: true });
   const onSystemResume = () => {
     publishWallpaperPowerState({ systemSuspended: false });
+    scheduleEngine?.reconcile('system-resume');
+    if (routerRetryTimer !== null || threads.listPendingEvents(1).length > 0) {
+      clearRouterRetry();
+      pushTick();
+    }
     void channelManager?.onSystemResume();
     remoteGateway.onSystemResume();
   };
   const onLockScreen = () => publishWallpaperPowerState({ systemSuspended: true, windowFocused: false });
-  const onUnlockScreen = () => publishWallpaperPowerState({ systemSuspended: false });
+  const onUnlockScreen = () => {
+    publishWallpaperPowerState({ systemSuspended: false });
+    scheduleEngine?.reconcile('unlock-screen');
+  };
   const onBattery = () => publishWallpaperPowerState({ onBattery: true });
   const onAc = () => publishWallpaperPowerState({ onBattery: false });
 

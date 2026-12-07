@@ -14,6 +14,7 @@ import {
   PinOff,
   RefreshCw,
   Share2,
+  Trash2,
 } from 'lucide-react';
 import type { DocPreviewOpenResult, DocPreviewSource, SpreadsheetPageResult } from '@opc/shared/ipc';
 import { useRemote } from '../app/RemoteContext';
@@ -31,6 +32,7 @@ interface DocPreviewDialogProps {
   title?: string;
   pinned?: boolean;
   onTogglePin?: () => void;
+  onDelete?: () => void;
   onClose: () => void;
 }
 
@@ -52,6 +54,7 @@ export function DocPreviewDialog({
   title,
   pinned = false,
   onTogglePin,
+  onDelete,
   onClose,
 }: DocPreviewDialogProps) {
   const { bridge } = useRemote();
@@ -771,6 +774,26 @@ export function DocPreviewDialog({
               <RefreshCw size={18} strokeWidth={1.85} className="text-[var(--m-ink-secondary)]" />
               <span>{t('重新加载', 'Reload')}</span>
             </button>
+
+            {onDelete ? (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  void hapticTap('light');
+                  onDelete();
+                }}
+                className="flex h-11 w-full items-center gap-3 rounded-2xl px-3 text-left text-[15px] font-medium text-[var(--m-danger)] transition active:bg-red-500/10"
+              >
+                <Trash2 size={18} strokeWidth={1.85} />
+                <span>
+                  {source?.kind === 'artifact'
+                    ? t('移到回收站', 'Move to Trash')
+                    : t('从产出库移除', 'Remove from Library')}
+                </span>
+              </button>
+            ) : null}
           </div>
         </>
       ) : null}

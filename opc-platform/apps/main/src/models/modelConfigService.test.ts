@@ -424,33 +424,39 @@ describe('ModelConfigService.setDefault', () => {
 });
 
 describe('ModelConfigService router thinking', () => {
-  it('没单独配时跟随全局思考档位', () => {
+  it('没单独配时默认使用 low（全局更低时跟随全局）', () => {
     service.setThinking('high');
-    expect(service.getRouterThinking()).toBe('high');
+    expect(service.getRouterThinking()).toBe('low');
+
+    service.setThinking('minimal');
+    expect(service.getRouterThinking()).toBe('minimal');
+
+    service.setThinking('off');
+    expect(service.getRouterThinking()).toBe('off');
   });
 
   it('单独配了之后只影响 Router，不改全局', () => {
     service.setThinking('high');
-    service.setRouterThinking('low');
+    service.setRouterThinking('medium');
 
-    expect(service.getRouterThinking()).toBe('low');
+    expect(service.getRouterThinking()).toBe('medium');
     expect(service.getThinking()).toBe('high');
   });
 
-  it('非法值不会写进库：退回当前全局档位', () => {
+  it('非法值不会写进库：退回默认 Router 档位', () => {
     service.setThinking('medium');
-    expect(service.setRouterThinking('turbo')).toBe('medium');
-    expect(service.getRouterThinking()).toBe('medium');
+    expect(service.setRouterThinking('turbo')).toBe('low');
+    expect(service.getRouterThinking()).toBe('low');
   });
 
-  it('null = 清掉覆盖：Router 回到跟随全局，全局回到系统默认', () => {
+  it('null = 清掉覆盖：Router 回到低思考默认，全局回到系统默认', () => {
     service.setThinking('high');
-    service.setRouterThinking('low');
-    expect(service.setRouterThinking(null)).toBe('high');
+    service.setRouterThinking('high');
+    expect(service.setRouterThinking(null)).toBe('low');
 
     service.setThinking(null);
     expect(service.getThinking()).toBe('medium');
-    expect(service.getRouterThinking()).toBe('medium');
+    expect(service.getRouterThinking()).toBe('low');
   });
 });
 

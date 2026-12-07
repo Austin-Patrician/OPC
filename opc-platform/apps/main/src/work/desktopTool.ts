@@ -49,7 +49,8 @@ export interface DesktopToolDeps {
     tool: string,
     title: string,
     metadata?: DesktopApprovalMetadata,
-  ) => boolean;
+    signal?: AbortSignal,
+  ) => boolean | Promise<boolean>;
 }
 
 function fail(text: string): ToolExecutionResult {
@@ -123,22 +124,26 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
     return deps.broker.execute(current, 'press', [pasteKey], { ...execOpts, headed: true });
   };
 
-  const authorizeAction = (
+  const authorizeAction = async (
     tool: string,
     input: Parameters<typeof classifyDesktopActionRisk>[0],
     explicitWindowId?: string,
-  ): ToolExecutionResult | null => {
+    signal?: AbortSignal,
+  ): Promise<ToolExecutionResult | null> => {
     const risk = classifyDesktopActionRisk(input, deps.broker.settings().requireApprovalFor);
     if (!risk.risky || !risk.title) return null;
     const targetApp = input.app ?? input.refMeta?.app;
     const windowId = explicitWindowId ?? input.refMeta?.windowId;
+    const meta: DesktopApprovalMetadata = {
+      action: risk.category ?? input.action,
+      ...(targetApp ? { appId: targetApp } : {}),
+      ...(windowId ? { windowId } : {}),
+      ...(risk.preview ? { preview: risk.preview } : {}),
+    };
     const allowed =
-      deps.authorize?.(tool, risk.title, {
-        action: risk.category ?? input.action,
-        ...(targetApp ? { appId: targetApp } : {}),
-        ...(windowId ? { windowId } : {}),
-        ...(risk.preview ? { preview: risk.preview } : {}),
-      }) ?? true;
+      (await (signal
+        ? deps.authorize?.(tool, risk.title, meta, signal)
+        : deps.authorize?.(tool, risk.title, meta))) ?? true;
     if (!allowed) {
       return fail(`桌面高风险操作需要用户确认：${risk.title}${risk.preview ? `（${risk.preview}）` : ''}`);
     }
@@ -389,7 +394,7 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
           physical: Type.Optional(Type.Boolean({ description: '仅 hybrid 模式：强制使用物理鼠标点击（用于语义点击无效的控件）' })),
           consequential: Type.Optional(Type.Boolean({ description: '是否属于会产生外部影响的高风险交互' })),
         }),
-        execute: async (args): Promise<ToolExecutionResult> => {
+        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
           const current = session();
           const ref = args.ref.trim();
           try {
@@ -405,7 +410,7 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
                     ? 'scroll-to'
                     : args.action;
 
-            const blockedResult = authorizeAction(
+            const blockedResult = await authorizeAction(
               'desktop_act',
               {
                 action: cliCommand,
@@ -414,6 +419,7 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
                 ...(args.consequential !== undefined ? { consequential: args.consequential } : {}),
               },
               refMeta?.windowId,
+              context?.abortSignal,
             );
             if (blockedResult) return blockedResult;
 
@@ -460,7 +466,7 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
           pressEnter: Type.Optional(Type.Boolean({ description: '输入完成后是否自动按下回车' })),
           sensitive: Type.Optional(Type.Boolean({ description: '若为密码/密钥/验证码等敏感字段须传 true（将被拦截并指引人工接管）' })),
         }),
-        execute: async (args): Promise<ToolExecutionResult> => {
+        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
           if (args.sensitive) {
             return fail('密码、密钥、验证码及支付等敏感字段严禁由模型代填，请立即调用 desktop_request_takeover 由用户亲自输入。');
           }
@@ -471,7 +477,7 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
             const refMeta = ref ? deps.broker.lookupRefMeta(current.taskId, ref) : undefined;
             if (refMeta?.app) deps.broker.assertAppAllowed(refMeta.app);
 
-            const blockedResult = authorizeAction(
+            const blockedResult = await authorizeAction(
               'desktop_type',
               {
                 action: 'type',
@@ -480,6 +486,7 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
                 ...(refMeta ? { refMeta } : {}),
               },
               args.windowId ?? refMeta?.windowId,
+              context?.abortSignal,
             );
             if (blockedResult) return blockedResult;
 
@@ -536,7 +543,7 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
           windowId: Type.Optional(Type.String({ description: '可选：目标窗口 ID' })),
           consequential: Type.Optional(Type.Boolean()),
         }),
-        execute: async (args): Promise<ToolExecutionResult> => {
+        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
           const current = session();
           const combo = args.combo.trim();
           if (!combo) return fail('combo 不能为空');
@@ -553,13 +560,16 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
               deps.broker.settings().requireApprovalFor,
             );
             if (risk.risky && risk.title) {
+              const hotkeyMeta: DesktopApprovalMetadata = {
+                action: risk.category ?? 'press',
+                ...(args.app ? { appId: args.app } : {}),
+                ...(args.windowId ? { windowId: args.windowId } : {}),
+                ...(risk.preview ? { preview: risk.preview } : {}),
+              };
               const allowed =
-                deps.authorize?.('desktop_hotkey', risk.title, {
-                  action: risk.category ?? 'press',
-                  ...(args.app ? { appId: args.app } : {}),
-                  ...(args.windowId ? { windowId: args.windowId } : {}),
-                  ...(risk.preview ? { preview: risk.preview } : {}),
-                }) ?? true;
+                (await (context?.abortSignal
+                  ? deps.authorize?.('desktop_hotkey', risk.title, hotkeyMeta, context.abortSignal)
+                  : deps.authorize?.('desktop_hotkey', risk.title, hotkeyMeta))) ?? true;
               if (!allowed) {
                 return fail(`快捷键「${combo}」需要用户确认后才能发送。`);
               }
@@ -604,7 +614,7 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
           app: Type.Optional(Type.String({ description: '可选：提示当前操作目标应用（用于黑名单与审计记录）' })),
           consequential: Type.Optional(Type.Boolean({ description: '是否会触发发送/删除/付款等不可逆后果' })),
         }),
-        execute: async (args): Promise<ToolExecutionResult> => {
+        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
           const current = session();
           const settings = deps.broker.settings();
           if (settings.controlMode !== 'hybrid') {
@@ -624,7 +634,7 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
             });
             if ('error' in origin) return fail(origin.error);
 
-            const blockedResult = authorizeAction(
+            const blockedResult = await authorizeAction(
               'desktop_visual_act',
               {
                 action: args.action,
@@ -632,6 +642,7 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
                 ...(args.consequential !== undefined ? { consequential: args.consequential } : {}),
               },
               frame?.windowId,
+              context?.abortSignal,
             );
             if (blockedResult) return blockedResult;
 
@@ -732,7 +743,7 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
           windowId: Type.Optional(Type.String({ description: '可选：默认作用的窗口 ID' })),
           snapshotAfter: Type.Optional(Type.Boolean({ description: '是否在结束时自动返回最新交互快照（默认 true）' })),
         }),
-        execute: async (args): Promise<ToolExecutionResult> => {
+        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
           const current = session();
           try {
             if (args.app) deps.broker.assertAppAllowed(args.app);
@@ -747,7 +758,7 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
               const refMeta = step.ref ? deps.broker.lookupRefMeta(current.taskId, step.ref) : undefined;
               if (refMeta?.app) deps.broker.assertAppAllowed(refMeta.app);
 
-              const blockedResult = authorizeAction(
+              const blockedResult = await authorizeAction(
                 'desktop_batch',
                 {
                   action: step.action === 'paste' ? 'type' : step.action,
@@ -758,6 +769,7 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
                   ...(step.consequential !== undefined ? { consequential: step.consequential } : {}),
                 },
                 step.windowId ?? args.windowId ?? refMeta?.windowId,
+                context?.abortSignal,
               );
               if (blockedResult) return blockedResult;
             }
@@ -885,17 +897,22 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
           y: Type.Optional(Type.Integer({ description: 'action 为 move 时的 Y 坐标' })),
           force: Type.Optional(Type.Boolean({ description: 'action 为 close 时是否强制结束进程' })),
         }),
-        execute: async (args): Promise<ToolExecutionResult> => {
+        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
           const current = session();
           try {
             if (args.app) deps.broker.assertAppAllowed(args.app);
 
             if (args.action === 'close') {
               if (!args.app?.trim()) return fail('close 操作必须指定 app');
-              const blockedResult = authorizeAction('desktop_app', {
-                action: 'close-app',
-                app: args.app.trim(),
-              });
+              const blockedResult = await authorizeAction(
+                'desktop_app',
+                {
+                  action: 'close-app',
+                  app: args.app.trim(),
+                },
+                undefined,
+                context?.abortSignal,
+              );
               if (blockedResult) return blockedResult;
               const closeArgs = [args.app.trim(), ...(args.force ? ['--force'] : [])];
               const res = await deps.broker.execute(current, 'close-app', closeArgs);

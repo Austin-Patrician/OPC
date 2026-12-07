@@ -23,6 +23,7 @@ interface OccurrenceRow {
 export interface DueScheduleResult {
   due: RouterScheduleOccurrence[];
   skipped: number;
+  failed: number;
 }
 
 export class RouterScheduleRepository {
@@ -114,43 +115,120 @@ export class RouterScheduleRepository {
       .map(toOccurrence);
   }
 
-  /** Each overdue schedule produces one event, even after a long offline period. */
+  /** O(log N) covering-index lookup for the earliest upcoming active schedule. */
+  peekNextRunAt(): number | null {
+    const row = this.db
+      .prepare(
+        `SELECT MIN(next_run_at) AS next_run_at
+           FROM router_schedule
+          WHERE status = 'active' AND next_run_at IS NOT NULL`,
+      )
+      .get() as { next_run_at: number | null } | undefined;
+    return typeof row?.next_run_at === 'number' ? row.next_run_at : null;
+  }
+
+  /** Each overdue schedule produces at most one event, isolated per schedule so one bad row cannot block others. */
   enqueueDue(): DueScheduleResult {
     const now = this.now();
     const due = this.db.prepare(`SELECT * FROM router_schedule
       WHERE status='active' AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at`)
       .all(now) as ScheduleRow[];
-    const write = this.db.transaction(() => {
-      const occurrences: RouterScheduleOccurrence[] = [];
-      let skipped = 0;
-    for (const row of due) {
+    if (due.length === 0) {
+      return { due: [], skipped: 0, failed: 0 };
+    }
+
+    const processRow = this.db.transaction(
+      (row: ScheduleRow): { occurrence: RouterScheduleOccurrence | null; missedCount: number; mutated: boolean } => {
         const rule = parseRule(row.rule_json);
-        const latest = latestMissedScheduleAt(rule, row.next_run_at!, now, row.timezone);
-        if (latest === null) continue;
+        validateTimezone(row.timezone);
+        const firstDueAt = row.next_run_at!;
+        const latest = latestMissedScheduleAt(rule, firstDueAt, now, row.timezone) ?? firstDueAt;
+        const nextRunAt =
+          rule.kind === 'once' ? null : nextScheduleAt(rule, Math.max(now, latest), row.timezone);
+        const status: RouterSchedule['status'] =
+          rule.kind === 'once' || nextRunAt === null ? 'completed' : 'active';
+
+        const existing = this.db
+          .prepare('SELECT 1 FROM router_schedule_occurrence WHERE schedule_id = ? AND scheduled_for = ? LIMIT 1')
+          .get(row.id, latest);
+        if (existing) {
+          this.db
+            .prepare('UPDATE router_schedule SET status=?, last_run_at=?, next_run_at=?, updated_at=? WHERE id=?')
+            .run(status, latest, nextRunAt, now, row.id);
+          return { occurrence: null, missedCount: 0, mutated: true };
+        }
+
         const eventId = this.id();
         const occurrenceId = this.id();
-        const missedCount = countMissed(rule, row.next_run_at!, latest, row.timezone);
+        const missedCount = countMissed(rule, firstDueAt, latest, row.timezone);
         this.db.prepare(`INSERT INTO event
           (id,source,kind,payload,thread_id,dedupe_key,triage,created_at,triaged_at)
           VALUES (?,'manual','schedule.due',?,NULL,?,'pending',?,NULL)`)
           .run(eventId, JSON.stringify({ scheduleId: row.id, title: row.title, instruction: row.instruction,
-          scheduledFor: latest, timezone: row.timezone, missedCount }), `schedule:${row.id}:${latest}`, now);
+            scheduledFor: latest, timezone: row.timezone, missedCount }), `schedule:${row.id}:${latest}`, now);
         this.db.prepare(`INSERT INTO router_schedule_occurrence
           (id,schedule_id,scheduled_for,enqueued_at,event_id,missed_count) VALUES (?,?,?,?,?,?)`)
           .run(occurrenceId, row.id, latest, now, eventId, missedCount);
-        const nextRunAt = rule.kind === 'once' ? null : nextScheduleAt(rule, now, row.timezone);
-        const status = rule.kind === 'once' ? 'completed' : 'active';
         this.db.prepare(`UPDATE router_schedule SET status=?, last_run_at=?, next_run_at=?, updated_at=? WHERE id=?`)
           .run(status, latest, nextRunAt, now, row.id);
-        occurrences.push({ id: occurrenceId, scheduleId: row.id, scheduledFor: latest,
-          enqueuedAt: now, eventId, missedCount, triage: 'pending' });
-        skipped += missedCount;
+
+        return {
+          occurrence: {
+            id: occurrenceId,
+            scheduleId: row.id,
+            scheduledFor: latest,
+            enqueuedAt: now,
+            eventId,
+            missedCount,
+            triage: 'pending',
+          },
+          missedCount,
+          mutated: true,
+        };
+      },
+    );
+
+    const occurrences: RouterScheduleOccurrence[] = [];
+    let skipped = 0;
+    let failed = 0;
+    let mutated = false;
+
+    for (const row of due) {
+      try {
+        const outcome = processRow(row);
+        if (outcome.mutated) mutated = true;
+        if (outcome.occurrence) {
+          occurrences.push(outcome.occurrence);
+          skipped += outcome.missedCount;
+        }
+      } catch (error) {
+        failed += 1;
+        console.error(`[router] 定时计划 ${row.id}（${row.title}）触发失败，已隔离跳过`, error);
+        if (hasPermanentConfigError(row)) {
+          try {
+            this.db
+              .prepare("UPDATE router_schedule SET status='paused', next_run_at=NULL, updated_at=? WHERE id=?")
+              .run(now, row.id);
+            mutated = true;
+          } catch (pauseError) {
+            console.error(`[router] 无法自动暂停异常定时计划 ${row.id}`, pauseError);
+          }
+        }
       }
-      return { due: occurrences, skipped };
-    });
-    const result = write();
-    if (result.due.length > 0) this.changed();
-    return result;
+    }
+
+    if (mutated) this.changed();
+    return { due: occurrences, skipped, failed };
+  }
+}
+
+function hasPermanentConfigError(row: ScheduleRow): boolean {
+  try {
+    parseRule(row.rule_json);
+    validateTimezone(row.timezone);
+    return false;
+  } catch {
+    return true;
   }
 }
 

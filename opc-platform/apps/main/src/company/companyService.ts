@@ -50,16 +50,29 @@ interface CompanyRow {
   domain: string | null;
 }
 
+export interface PersonalReplyPreferences {
+  tone: CompanyProfile['replyTone'];
+  detail: CompanyProfile['replyDetail'];
+  instructions: string;
+  assistantName: string;
+}
+
 export class CompanyService {
+  private profileCache: CompanyProfile | null = null;
+  private personalPreferencesCache: PersonalReplyPreferences | null = null;
+
   constructor(private readonly db: CompanyDatabase) {}
 
   get = (): CompanyProfile => {
+    if (this.profileCache) return this.profileCache;
     const row = this.db
       .prepare('SELECT id, name, domain FROM company WHERE id = ?')
       .get(COMPANY_ID) as CompanyRow | undefined;
     const user = this.user();
+    const rawTone = this.setting(KEY_REPLY_TONE) ?? '';
+    const rawDetail = this.setting(KEY_REPLY_DETAIL) ?? '';
 
-    return {
+    const profile: CompanyProfile = {
       id: row?.id ?? COMPANY_ID,
       name: row?.name ?? DEFAULT_COMPANY_NAME,
       domain: row?.domain ?? '',
@@ -69,12 +82,36 @@ export class CompanyService {
       assistantName: this.setting(KEY_ASSISTANT_NAME) ?? '',
       logo: this.setting(KEY_LOGO) || undefined,
       userAvatar: user.avatar || undefined,
-      replyTone: (['friendly', 'balanced', 'professional'].includes(this.setting(KEY_REPLY_TONE) ?? '')
-        ? this.setting(KEY_REPLY_TONE) : 'balanced') as CompanyProfile['replyTone'],
-      replyDetail: (['concise', 'balanced', 'detailed'].includes(this.setting(KEY_REPLY_DETAIL) ?? '')
-        ? this.setting(KEY_REPLY_DETAIL) : 'balanced') as CompanyProfile['replyDetail'],
+      replyTone: (['friendly', 'balanced', 'professional'].includes(rawTone)
+        ? rawTone : 'balanced') as CompanyProfile['replyTone'],
+      replyDetail: (['concise', 'balanced', 'detailed'].includes(rawDetail)
+        ? rawDetail : 'balanced') as CompanyProfile['replyDetail'],
       replyInstructions: this.setting(KEY_REPLY_INSTRUCTIONS) ?? '',
     };
+    this.profileCache = profile;
+    return profile;
+  };
+
+  /**
+   * Lightweight, cached read of Router prompt preferences. Avoids fetching
+   * base64 logo/avatar blobs (up to 700 KB each) on every LLM round.
+   */
+  getPersonalPreferences = (): PersonalReplyPreferences => {
+    if (this.personalPreferencesCache) return this.personalPreferencesCache;
+    const rawTone = this.setting(KEY_REPLY_TONE) ?? '';
+    const rawDetail = this.setting(KEY_REPLY_DETAIL) ?? '';
+    const prefs: PersonalReplyPreferences = {
+      tone: (['friendly', 'balanced', 'professional'].includes(rawTone)
+        ? rawTone
+        : 'balanced') as CompanyProfile['replyTone'],
+      detail: (['concise', 'balanced', 'detailed'].includes(rawDetail)
+        ? rawDetail
+        : 'balanced') as CompanyProfile['replyDetail'],
+      instructions: this.setting(KEY_REPLY_INSTRUCTIONS) ?? '',
+      assistantName: (this.setting(KEY_ASSISTANT_NAME) ?? '').trim() || DEFAULT_ASSISTANT_NAME,
+    };
+    this.personalPreferencesCache = prefs;
+    return prefs;
   };
 
   /**
@@ -137,6 +174,8 @@ export class CompanyService {
     });
 
     write();
+    this.profileCache = null;
+    this.personalPreferencesCache = null;
     return this.get();
   };
 

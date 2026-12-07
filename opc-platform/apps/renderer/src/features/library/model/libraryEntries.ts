@@ -1,6 +1,13 @@
 import type { Conversation, WorkTask } from '@opc/shared/domain';
 import { formatFileSize } from '@opc/shared/fileIcons';
 import type { DocPreviewSource } from '@opc/shared/ipc';
+import {
+  getArtifactLibraryKeys,
+  isLibraryTaskArtifact,
+  normalizeArtifactRelPath,
+} from '@opc/shared';
+
+export { getArtifactLibraryKeys, isLibraryTaskArtifact };
 
 export type LibraryTab = 'files' | 'media';
 export type LibrarySortMode = 'recent' | 'name';
@@ -50,6 +57,8 @@ const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|svg|avif)$/i;
 const VIDEO_EXT_RE = /\.(mp4|webm|ogv|mov|m4v)$/i;
 const AUDIO_EXT_RE = /\.(mp3|wav|ogg|m4a|aac|flac)$/i;
 const PIN_STORAGE_KEY = 'buddy.desktop.library_pins.v1';
+const HIDDEN_STORAGE_KEY = 'buddy.desktop.library_hidden.v1';
+const MAX_HIDDEN_KEYS = 2000;
 
 /** Classifies a file or attachment MIME type / extension into a gallery media kind. */
 export function classifyLibraryMedia(
@@ -69,10 +78,6 @@ export function classifyLibraryMedia(
 
 function basenameFromPath(rawPath: string): string {
   return rawPath.split(/[\\/]/).pop() || rawPath;
-}
-
-function normalizeArtifactRelPath(raw: string): string {
-  return raw.replace(/\\/g, '/').replace(/^\.\//, '');
 }
 
 const FENCED_CODE_BLOCK_RE = /(?:^|\n)[ \t]{0,3}(`{3,}|~{3,})[^\n]*[\s\S]*?(?:\n[ \t]{0,3}\1[ \t]*(?=\n|$)|$)/g;
@@ -110,18 +115,23 @@ export function collectLibraryEntries(input: {
   tasks: readonly WorkTask[];
   conversations: readonly Conversation[];
   labels: LibrarySourceLabels;
+  hiddenKeys?: ReadonlySet<string>;
 }): { fileEntries: LibraryFileEntry[]; mediaEntries: LibraryMediaEntry[] } {
-  const { tasks, conversations, labels } = input;
+  const { tasks, conversations, labels, hiddenKeys } = input;
   const files: LibraryFileEntry[] = [];
   const media: LibraryMediaEntry[] = [];
-  const seen = new Set<string>();
+  const seen = new Set<string>(hiddenKeys ?? []);
+  const taskArtifactsById = new Map<string, Set<string>>();
   let order = 0;
 
   // 1. Task artifacts (newest updated tasks first)
   const sortedTasks = [...tasks].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
   for (const task of sortedTasks) {
+    const artifactPaths = new Set<string>();
+    taskArtifactsById.set(task.id, artifactPaths);
     for (const art of task.artifacts ?? []) {
       const relPath = normalizeArtifactRelPath(art.relPath);
+      artifactPaths.add(relPath);
       const name = basenameFromPath(relPath);
       const mediaKind = classifyLibraryMedia(name);
       if (mediaKind) {
@@ -162,6 +172,12 @@ export function collectLibraryEntries(input: {
     }
   }
 
+  const isDeletedKnownTaskArtifact = (taskId?: string, relPath?: string): boolean => {
+    if (!taskId || !relPath) return false;
+    const knownPaths = taskArtifactsById.get(taskId);
+    return Boolean(knownPaths && !knownPaths.has(relPath));
+  };
+
   // 2. Chat conversation file blocks, media blocks, Markdown inline images, and attachments
   for (const conv of conversations) {
     const messages = [...(conv.messages ?? [])].reverse();
@@ -169,6 +185,7 @@ export function collectLibraryEntries(input: {
       for (const block of msg.content ?? []) {
         if (block.type === 'file') {
           const relPath = normalizeArtifactRelPath(block.source.relPath);
+          if (isDeletedKnownTaskArtifact(block.source.taskId, relPath)) continue;
           const rawName = block.name || relPath;
           const name = basenameFromPath(rawName);
           const mediaKind = classifyLibraryMedia(name);
@@ -221,6 +238,7 @@ export function collectLibraryEntries(input: {
             ? (block.source as { type: 'artifact'; taskId: string; relPath: string }).relPath
             : undefined;
           const relPath = rawRelPath ? normalizeArtifactRelPath(rawRelPath) : undefined;
+          if (!isUrl && isDeletedKnownTaskArtifact(taskId, relPath)) continue;
           const mediaKey = isUrl ? `media:url:${url}` : `media:artifact:${taskId}:${relPath}`;
           if (seen.has(mediaKey)) continue;
           seen.add(mediaKey);
@@ -383,6 +401,30 @@ export function readLibraryPins(): string[] {
 export function writeLibraryPins(keys: readonly string[]): void {
   try {
     globalThis.localStorage?.setItem(PIN_STORAGE_KEY, JSON.stringify(keys));
+  } catch {
+    // Ignore storage quota / SSR errors.
+  }
+}
+
+export function readLibraryHiddenKeys(): string[] {
+  try {
+    const raw = globalThis.localStorage?.getItem(HIDDEN_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed)
+      ? parsed.filter((v): v is string => typeof v === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function writeLibraryHiddenKeys(keys: readonly string[]): void {
+  try {
+    const deduped = Array.from(
+      new Set(keys.filter((v): v is string => typeof v === 'string' && v.length > 0)),
+    ).slice(-MAX_HIDDEN_KEYS);
+    globalThis.localStorage?.setItem(HIDDEN_STORAGE_KEY, JSON.stringify(deduped));
   } catch {
     // Ignore storage quota / SSR errors.
   }

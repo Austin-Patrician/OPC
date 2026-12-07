@@ -1,21 +1,32 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { AppWindow, ChevronLeft, ChevronRight, Maximize2, Minimize2, RotateCcw } from 'lucide-react';
+import {
+  applyWorkerProgressToThreads,
+  resolveBuddyVisualState,
+  type ActiveThreadProgress,
+} from '@opc/shared/buddyActions';
 import type { AssistantActivityPhase, BuddyOverlayState } from '@opc/shared/ipc';
 import { BuddyMark } from '@/shared/ui/BuddyMark';
+import { BuddyStatusBubble } from './BuddyStatusBubble';
 import { translateBuddy } from './buddyI18n';
 import {
   AMBIENT_BUBBLE_KEYS,
+  buildLiveStatusBubble,
   BUSY_PHASES,
+  isCelebrationOverridden,
   NEXT_SIZE,
   POKE_BUBBLE_KEYS,
-  resolveBuddyClip,
+  resolveDisplayedBuddyBubble,
+  shouldCelebratePhaseTransition,
   SIZE_PIXELS,
+  useSmoothedBuddyVisualState,
   type BuddyBubble,
 } from './buddyLogic';
 
@@ -27,8 +38,11 @@ export function DesktopBuddyOverlay() {
   const bridge = window.opc?.buddy;
 
   const [state, setState] = useState<BuddyOverlayState | null>(null);
-  const [runningWorkers, setRunningWorkers] = useState<Record<string, true>>({});
+  const [activeThreads, setActiveThreads] = useState<Record<string, ActiveThreadProgress>>({});
   const [listening, setListening] = useState(false);
+  const [voiceRecording, setVoiceRecording] = useState(false);
+  const [ttsSpeaking, setTtsSpeaking] = useState(false);
+  const [sleeping, setSleeping] = useState(false);
   const [fileDragging, setFileDragging] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -65,7 +79,7 @@ export function DesktopBuddyOverlay() {
   const theme = state?.theme;
   const bubblesEnabled = state?.bubbles ?? true;
   const isOnChatPage = state?.isOnChatPage ?? true;
-  const runningWorkerCount = Object.keys(runningWorkers).length;
+  const runningWorkerCount = Object.keys(activeThreads).length;
   const isPeek = state?.dock === 'peek';
   const peekSide = state?.peekSide ?? 'right';
   const isPeekLeft = isPeek && peekSide === 'left';
@@ -73,6 +87,12 @@ export function DesktopBuddyOverlay() {
   const controlsVisible = controlsOpen && !isPeek && !dragging;
   const busyNowRef = useRef(false);
   busyNowRef.current = flustered || runningWorkerCount > 0 || BUSY_PHASES.has(phase);
+  const phaseRef = useRef<AssistantActivityPhase>(phase);
+  phaseRef.current = phase;
+  const voiceRecordingRef = useRef(voiceRecording);
+  voiceRecordingRef.current = voiceRecording;
+  const ttsSpeakingRef = useRef(ttsSpeaking);
+  ttsSpeakingRef.current = ttsSpeaking;
 
   const t = useCallback(
     (key: string, params?: Record<string, string | number>) => translateBuddy(locale, key, params),
@@ -184,28 +204,46 @@ export function DesktopBuddyOverlay() {
     document.documentElement.lang = locale;
   }, [theme, locale]);
 
-  // Track live background worker tasks directly via Electron preload bridge.
+  const clearCelebration = useCallback(() => {
+    if (celebrateTimerRef.current !== null) {
+      window.clearTimeout(celebrateTimerRef.current);
+      celebrateTimerRef.current = null;
+    }
+    setCelebrating(false);
+    if (bubbleTimerRef.current !== null) {
+      window.clearTimeout(bubbleTimerRef.current);
+      bubbleTimerRef.current = null;
+    }
+    setBubble(null);
+  }, []);
+
+  // Track live background worker tasks + active tool semantics via Electron preload bridge.
   useEffect(() => {
     const onProgress = window.opc?.work?.onProgress;
     if (!onProgress) return undefined;
     return onProgress((event) => {
-      setRunningWorkers((current) => {
-        const isRunning = event.state === 'running';
-        const alreadyRunning = Boolean(current[event.threadId]);
-        if (isRunning === alreadyRunning) return current;
-        if (isRunning) return { ...current, [event.threadId]: true };
-        const next = { ...current };
-        delete next[event.threadId];
-        return next;
-      });
+      if (event.state === 'running' && event.phase === 'tool_start') {
+        clearCelebration();
+      }
+      setActiveThreads((current) => applyWorkerProgressToThreads(current, event));
     });
-  }, []);
+  }, [clearCelebration]);
 
-  // Celebrate when background workers finish a batch.
+  // Celebrate when background workers finish a batch unless Buddy already entered a higher-priority live state.
   useEffect(() => {
     const prev = prevWorkerCountRef.current;
     prevWorkerCountRef.current = runningWorkerCount;
-    if (prev > 0 && runningWorkerCount === 0 && locale) {
+    if (
+      prev > 0 &&
+      runningWorkerCount === 0 &&
+      locale &&
+      !isCelebrationOverridden({
+        phase: phaseRef.current,
+        runningWorkerCount: 0,
+        voiceRecording: voiceRecordingRef.current,
+        ttsSpeaking: ttsSpeakingRef.current,
+      })
+    ) {
       triggerCelebration({
         text: t(isOnChatPage ? 'buddy.bubble.completed' : 'buddy.bubble.completedAway'),
         actionRoute: '/chat',
@@ -246,7 +284,19 @@ export function DesktopBuddyOverlay() {
         setFileDragging(false);
         return;
       }
+      if (signal.kind === 'voice') {
+        const rec = signal.state === 'recording';
+        setVoiceRecording(rec);
+        if (rec) clearCelebration();
+        return;
+      }
+      if (signal.kind === 'tts') {
+        setTtsSpeaking(signal.speaking);
+        if (signal.speaking) clearCelebration();
+        return;
+      }
       if (signal.kind === 'brand-summon') {
+        setSleeping(false);
         const wasPeek = state?.dock === 'peek';
         if (wasPeek) {
           hideControls();
@@ -264,47 +314,133 @@ export function DesktopBuddyOverlay() {
         }
       }
     });
-  }, [bridge, hideControls, showBubble, state?.dock, t]);
+  }, [bridge, clearCelebration, hideControls, showBubble, state?.dock, t]);
 
-  // React to assistant phase transitions with micro-bubbles and completion animations.
+  // Immediately clear any lingering completion celebration when a higher-priority live state begins.
+  useEffect(() => {
+    if (
+      celebrating &&
+      isCelebrationOverridden({
+        phase,
+        runningWorkerCount,
+        voiceRecording,
+        ttsSpeaking,
+      })
+    ) {
+      clearCelebration();
+    }
+  }, [celebrating, phase, runningWorkerCount, voiceRecording, ttsSpeaking, clearCelebration]);
+
+  // React to assistant completion / error phase transitions; live working states stay persistent via `visualState`.
   useEffect(() => {
     const prev = prevPhaseRef.current;
     prevPhaseRef.current = phase;
     if (prev === phase || !locale) return;
 
-    if (phase === 'thinking') {
-      showBubble({ text: t('buddy.bubble.thinking') }, 3400);
-    } else if (phase === 'organizing') {
-      showBubble({ text: t('buddy.bubble.organizing') }, 3200);
-    } else if (phase === 'waiting_user') {
-      showBubble({ text: t('buddy.bubble.waitingUser'), actionRoute: '/chat' }, 4200);
-    } else if (phase === 'working' || phase === 'delegating' || phase === 'typing') {
-      const text =
-        runningWorkerCount > 0
-          ? t('buddy.bubble.workingCount', { count: runningWorkerCount })
-          : t('buddy.bubble.working');
-      showBubble({ text }, 3600);
+    if (phase === 'waiting_user') {
+      clearCelebration();
     } else if (
-      (phase === 'completed' || phase === 'delivered' || phase === 'idle') &&
-      BUSY_PHASES.has(prev)
+      shouldCelebratePhaseTransition({
+        prev,
+        next: phase,
+        voiceRecording: voiceRecordingRef.current,
+        ttsSpeaking: ttsSpeakingRef.current,
+      })
     ) {
       triggerCelebration({
         text: t(isOnChatPage ? 'buddy.bubble.completed' : 'buddy.bubble.completedAway'),
         actionRoute: '/chat',
       });
     } else if (phase === 'error') {
+      clearCelebration();
       setReplayNonce((n) => n + 1);
       showBubble({ text: t('buddy.bubble.error'), actionRoute: '/chat' }, 4200);
     }
-  }, [phase, runningWorkerCount, isOnChatPage, locale, showBubble, triggerCelebration, t]);
+  }, [phase, isOnChatPage, locale, clearCelebration, showBubble, triggerCelebration, t]);
 
-  const resolvedClip = resolveBuddyClip({
-    flustered,
+  const rawVisualState = useMemo(
+    () =>
+      resolveBuddyVisualState({
+        phase,
+        activityToolName: state?.activity?.toolName,
+        activityDetail: state?.activity?.detail,
+        activeThreads,
+        flustered,
+        poked,
+        celebrating,
+        listening: listening || fileDragging || voiceRecording,
+        speaking: ttsSpeaking,
+        sleeping,
+      }),
+    [
+      phase,
+      state?.activity?.toolName,
+      state?.activity?.detail,
+      activeThreads,
+      flustered,
+      poked,
+      celebrating,
+      listening,
+      fileDragging,
+      voiceRecording,
+      ttsSpeaking,
+      sleeping,
+    ],
+  );
+  const visualState = useSmoothedBuddyVisualState(rawVisualState, flustered || poked);
+  const resolvedClip = visualState.clip;
+
+  // Transition into calm standing sleep after extended unbroken idle (~3 min).
+  useEffect(() => {
+    const canSleep =
+      Boolean(state?.enabled) &&
+      !isPeek &&
+      !dragging &&
+      !hovered &&
+      !listening &&
+      !fileDragging &&
+      !voiceRecording &&
+      !ttsSpeaking &&
+      !poked &&
+      !flustered &&
+      !celebrating &&
+      phase === 'idle' &&
+      runningWorkerCount === 0;
+
+    if (!canSleep) {
+      setSleeping(false);
+      return undefined;
+    }
+    if (sleeping) return undefined;
+
+    const timer = window.setTimeout(() => {
+      if (document.hidden) return;
+      setSleeping(true);
+      if (bubblesEnabled) {
+        showBubble({ text: t('buddy.bubble.sleeping') }, 3600);
+      }
+    }, 180_000);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    state?.enabled,
+    bubblesEnabled,
+    isPeek,
+    dragging,
+    hovered,
+    listening,
+    fileDragging,
+    voiceRecording,
+    ttsSpeaking,
     poked,
+    flustered,
     celebrating,
     phase,
     runningWorkerCount,
-  });
+    sleeping,
+    showBubble,
+    t,
+  ]);
 
   // Low-frequency ambient greeting when idle on the desktop.
   useEffect(() => {
@@ -403,6 +539,10 @@ export function DesktopBuddyOverlay() {
 
   const handleTap = useCallback(() => {
     if (!bridge || !state) return;
+    const wasSleeping = sleeping;
+    if (wasSleeping) {
+      setSleeping(false);
+    }
     if (isPeek) {
       hideControls();
       void bridge.updatePrefs({ dock: 'floating' });
@@ -446,13 +586,15 @@ export function DesktopBuddyOverlay() {
     if (pokeTimerRef.current !== null) window.clearTimeout(pokeTimerRef.current);
     setPoked(true);
     setReplayNonce((n) => n + 1);
-    const key = POKE_BUBBLE_KEYS[Math.floor(Math.random() * POKE_BUBBLE_KEYS.length)]!;
+    const key = wasSleeping
+      ? 'buddy.bubble.wakeFromSleep'
+      : POKE_BUBBLE_KEYS[Math.floor(Math.random() * POKE_BUBBLE_KEYS.length)]!;
     showBubble({ text: t(key) }, 3200);
     pokeTimerRef.current = window.setTimeout(() => {
       pokeTimerRef.current = null;
       setPoked(false);
     }, 3500);
-  }, [bridge, hideControls, isPeek, revealControls, showBubble, state, t]);
+  }, [bridge, hideControls, isPeek, revealControls, showBubble, sleeping, state, t]);
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || isPeek) return;
@@ -510,19 +652,37 @@ export function DesktopBuddyOverlay() {
 
   const sizePx = SIZE_PIXELS[state.size];
 
+  const rawLiveBubble: BuddyBubble | null = bubblesEnabled
+    ? buildLiveStatusBubble(visualState, t, '/chat')
+    : null;
+  const liveBubble: BuddyBubble | null = !bubble ? rawLiveBubble : null;
+
   const hoverStatusBubble: BuddyBubble | null =
-    !bubble && hovered && !isPeek && (runningWorkerCount > 0 || BUSY_PHASES.has(phase))
-      ? {
+    !bubble &&
+    !liveBubble &&
+    hovered &&
+    !isPeek &&
+    (runningWorkerCount > 0 || BUSY_PHASES.has(phase) || visualState.actionKind === 'sleeping')
+      ? buildLiveStatusBubble(visualState, t, '/chat') ?? {
           text:
-            runningWorkerCount > 0
-              ? t('buddy.bubble.workingCount', { count: runningWorkerCount })
-              : t(`chat.activity.${phase}`),
+            visualState.actionKind === 'sleeping'
+              ? t('buddy.bubble.sleeping')
+              : runningWorkerCount > 0
+                ? t('buddy.bubble.workingCount', { count: runningWorkerCount })
+                : t(`chat.activity.${phase}`),
           actionRoute: '/chat',
         }
       : null;
 
-  const displayedBubble = !dragging && !isPeek ? (bubble ?? hoverStatusBubble) : null;
-  const showSparkles = !isPeek && (poked || celebrating);
+  const displayedBubble = resolveDisplayedBuddyBubble({
+    dragging,
+    isPeek,
+    celebrating,
+    transientBubble: bubble,
+    liveBubble: rawLiveBubble,
+    hoverBubble: hoverStatusBubble,
+  });
+  const showSparkles = !isPeek && (poked || (celebrating && !rawLiveBubble));
 
   return (
     <div
@@ -546,28 +706,15 @@ export function DesktopBuddyOverlay() {
         style={{ width: `${sizePx}px`, height: `${sizePx}px` }}
       >
         {displayedBubble ? (
-          displayedBubble.actionRoute ? (
-            <button
-              type="button"
-              data-buddy-hit="true"
-              data-buddy-control="true"
-              onClick={() => {
-                const target = displayedBubble.actionRoute;
-                setBubble(null);
-                void bridge?.focusMain(target);
-              }}
-              className="buddy-companion-bubble buddy-companion-bubble-action pointer-events-auto left-1/2 -translate-x-1/2"
-            >
-              <span>{displayedBubble.text}</span>
-            </button>
-          ) : (
-            <div
-              role="status"
-              className="buddy-companion-bubble pointer-events-none left-1/2 -translate-x-1/2"
-            >
-              <span>{displayedBubble.text}</span>
-            </div>
-          )
+          <BuddyStatusBubble
+            bubble={displayedBubble}
+            actionKind={visualState.actionKind}
+            withOverlayHitTest
+            onActionClick={(target) => {
+              setBubble(null);
+              void bridge?.focusMain(target);
+            }}
+          />
         ) : null}
 
         {showSparkles ? (
@@ -630,6 +777,7 @@ export function DesktopBuddyOverlay() {
           <BuddyMark
             size="fill"
             phase={phase}
+            actionKind={visualState.actionKind}
             animated
             lookAt={!isPeek && !dragging}
             clipOverride={resolvedClip}

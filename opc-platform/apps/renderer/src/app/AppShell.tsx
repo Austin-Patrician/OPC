@@ -91,15 +91,22 @@ export function AppShell() {
     if (!useDesktopBuddyOverlay) return undefined;
     const bridge = window.opc?.buddy;
     if (!bridge) return undefined;
+    let lastVoiceState: 'idle' | 'recording' | 'transcribing' | null = null;
     return subscribeBuddySignal((signal) => {
       if (
         signal.kind === 'typing' ||
         signal.kind === 'file-drag' ||
         signal.kind === 'file-drop' ||
         signal.kind === 'sent' ||
-        signal.kind === 'brand-summon'
+        signal.kind === 'brand-summon' ||
+        signal.kind === 'tts'
       ) {
         void bridge.emitSignal(signal);
+        return;
+      }
+      if (signal.kind === 'voice' && signal.state !== lastVoiceState) {
+        lastVoiceState = signal.state;
+        void bridge.emitSignal({ kind: 'voice', state: signal.state });
       }
     });
   }, [useDesktopBuddyOverlay]);

@@ -441,6 +441,23 @@ describe('语义门（§3.1 Slow Path 的前半）', () => {
     expect(report.routed).toBe(1);
     expect(delivered).toHaveLength(1);
   });
+
+  it('桌面端用户直发消息（directUser: true）跳过语义门，不额外等待分类器也不被误丢', async () => {
+    threads.enqueueEvent({
+      source: 'im',
+      kind: 'user_message',
+      payload: { text: '在吗', directUser: true },
+    });
+    const { router, delivered } = make({
+      semantic: async () => {
+        throw new Error('桌面端直发消息不应经过语义预筛');
+      },
+    });
+    const report = await router.tick();
+    expect(report.gated).toBe(0);
+    expect(report.routed).toBe(1);
+    expect(delivered[0]).toContain('在吗');
+  });
 });
 
 /**

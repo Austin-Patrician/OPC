@@ -16,15 +16,17 @@ export interface SandboxExtensionOptions {
   windowsShellMode?: () => WindowsShellMode;
   /**
    * Authorizes a shell command when `windowsShellMode()` is `'ask'`.
-   * Return `true` to allow (permit present or consumed); return `false` when
-   * an approval card has been queued and the call should be blocked.
+   * Return `true` (or resolve `true`) to allow; return `false` (or resolve `false`)
+   * to block the tool call. Returning a Promise suspends the tool in-place until
+   * the user responds to the approval card (avoiding extra Worker LLM rounds).
    */
   authorizeShell?: (input: {
     conversationId: unknown;
     tool: 'bash';
     command: string;
     cwd: string;
-  }) => boolean;
+    signal?: AbortSignal;
+  }) => boolean | Promise<boolean>;
   /** Optional backend override for deterministic unit testing across platforms. */
   backend?: SandboxStatus;
 }
@@ -73,7 +75,7 @@ export function createSandboxExtension(options: SandboxExtensionOptions = {}) {
     name: 'opc.sandbox',
     hooks: [
       hook(ToolTask, {
-        beforeTool: (call, api) => {
+        beforeTool: (call, api, context) => {
           if (!enforce) return undefined;
 
           const workspace = workspaceOf(api.conversationId, options.scopeKey);
@@ -116,20 +118,32 @@ export function createSandboxExtension(options: SandboxExtensionOptions = {}) {
               if (mode === 'disabled') {
                 return { block: '终端命令执行已在「设置 → 运行时」中禁用。' };
               }
-              if (
-                mode === 'ask' &&
-                options.authorizeShell &&
-                !options.authorizeShell({
+              if (mode === 'ask' && options.authorizeShell) {
+                const signal = (context as { abortSignal?: AbortSignal } | undefined)?.abortSignal;
+                const verdict = options.authorizeShell({
                   conversationId: api.conversationId,
                   tool: 'bash',
                   command,
                   cwd: workspace,
-                })
-              ) {
-                return {
-                  block:
-                    '当前模式为「按任务审批」，已向用户弹出执行确认卡片：请暂停等待用户批准，不要换路绕过或重复请求同一命令。',
-                };
+                  ...(signal ? { signal } : {}),
+                });
+                if (typeof verdict === 'boolean') {
+                  if (!verdict) {
+                    return {
+                      block:
+                        '当前模式为「按任务审批」，已向用户弹出执行确认卡片：请暂停等待用户批准，不要换路绕过或重复请求同一命令。',
+                    };
+                  }
+                  return undefined;
+                }
+                return verdict.then((allowed) =>
+                  allowed
+                    ? undefined
+                    : {
+                        block:
+                          '用户拒绝执行该终端命令，请尊重用户决定，不要换路绕过或重复请求同一命令。',
+                      },
+                );
               }
               return undefined;
             }

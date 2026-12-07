@@ -14,6 +14,11 @@ describe('remarkChatEntities', () => {
     expect(transformMarkdownUrl('opc-file://local?path=a', 'href')).toBe('opc-file://local?path=a');
     expect(transformMarkdownUrl('opc-file://local?path=a', 'src')).toBe('');
     expect(transformMarkdownUrl('javascript:alert(1)', 'href')).toBe('');
+    expect(decodeFileHref(transformMarkdownUrl('output/', 'href'))).toBe('output/');
+    expect(decodeFileHref(transformMarkdownUrl('/output/', 'href'))).toBe('/output/');
+    expect(decodeFileHref(transformMarkdownUrl('E:\\workspace\\out\\', 'href'))).toBe('E:\\workspace\\out\\');
+    expect(transformMarkdownUrl('output/', 'src')).toBe('');
+    expect(transformMarkdownUrl('/settings', 'href')).toBe('/settings');
   });
 
   it('rewrites plain MDAST text links/emails/paths and marks [!WARNING] blockquotes as callouts', () => {

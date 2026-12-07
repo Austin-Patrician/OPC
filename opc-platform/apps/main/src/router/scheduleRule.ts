@@ -2,7 +2,31 @@ import type { RouterScheduleRule } from '@opc/shared/domain';
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
+const LOOKAHEAD_DAYS = 400;
+const MAX_FORMATTER_CACHE_SIZE = 64;
 const TIME_PATTERN = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+
+const zonedFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+function getZonedFormatter(timezone: string): Intl.DateTimeFormat {
+  const cached = zonedFormatterCache.get(timezone);
+  if (cached) return cached;
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: timezone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
+  if (zonedFormatterCache.size >= MAX_FORMATTER_CACHE_SIZE) {
+    const oldest = zonedFormatterCache.keys().next().value;
+    if (oldest !== undefined) zonedFormatterCache.delete(oldest);
+  }
+  zonedFormatterCache.set(timezone, formatter);
+  return formatter;
+}
 
 export function validateScheduleRule(rule: RouterScheduleRule): void {
   if (!rule || typeof rule !== 'object') throw new Error('计划规则无效');
@@ -25,7 +49,7 @@ export function validateScheduleRule(rule: RouterScheduleRule): void {
 
 export function validateTimezone(timezone: string): void {
   try {
-    new Intl.DateTimeFormat('en', { timeZone: timezone }).format(0);
+    getZonedFormatter(timezone);
   } catch {
     throw new Error(`无效的时区：${timezone}`);
   }
@@ -43,7 +67,7 @@ export function nextScheduleAt(
   const current = zonedParts(after, timezone);
   const startDay = Date.UTC(current.year, current.month - 1, current.day);
   const [hour = 0, minute = 0] = rule.time.split(':').map(Number);
-  for (let offset = 0; offset <= 400; offset += 1) {
+  for (let offset = 0; offset <= LOOKAHEAD_DAYS; offset += 1) {
     const date = new Date(startDay + offset * DAY_MS);
     const year = date.getUTCFullYear();
     const month = date.getUTCMonth() + 1;
@@ -74,8 +98,10 @@ export function latestMissedScheduleAt(
   const current = zonedParts(now, timezone);
   const endDay = Date.UTC(current.year, current.month - 1, current.day);
   const [hour = 0, minute = 0] = rule.time.split(':').map(Number);
-  for (let offset = 0; offset <= 40; offset += 1) {
-    const date = new Date(endDay - offset * DAY_MS);
+  for (let offset = 0; offset <= LOOKAHEAD_DAYS; offset += 1) {
+    const dayEpoch = endDay - offset * DAY_MS;
+    if (dayEpoch + 2 * DAY_MS < firstDueAt) break;
+    const date = new Date(dayEpoch);
     const year = date.getUTCFullYear();
     const month = date.getUTCMonth() + 1;
     const day = date.getUTCDate();
@@ -96,11 +122,7 @@ function daysInMonth(year: number, month: number): number {
 interface ZonedParts { year: number; month: number; day: number; hour: number; minute: number }
 
 function zonedParts(at: number, timezone: string): ZonedParts {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: timezone,
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  }).formatToParts(at);
+  const parts = getZonedFormatter(timezone).formatToParts(at);
   const value = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
   return {
     year: Number(value.year), month: Number(value.month), day: Number(value.day),

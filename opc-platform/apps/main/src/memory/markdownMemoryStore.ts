@@ -101,6 +101,10 @@ export class MarkdownMemoryStore {
   private readonly topicsDir: string;
   private readonly dailyDir: string;
   private readonly statePath: string;
+  private readonly docCache = new Map<
+    string,
+    { mtimeMs: number; size: number; detail: MemoryDocDetail }
+  >();
   private initialized = false;
 
   constructor(private readonly rootDir: string) {
@@ -233,16 +237,66 @@ export class MarkdownMemoryStore {
     return candidates.map((relPath) => this.summarizeDoc(relPath));
   }
 
+  /**
+   * Lists only `topics/*.md` summaries using mtime+size caching, avoiding full
+   * scans of `daily/*.md` history on every Router turn.
+   */
+  listTopicSummaries(): MemoryDocSummary[] {
+    this.ensureInitialized();
+    if (!fs.existsSync(this.topicsDir)) return [];
+    const names = fs
+      .readdirSync(this.topicsDir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.md'))
+      .map((entry) => entry.name)
+      .sort((a, b) => a.localeCompare(b));
+
+    const results: MemoryDocSummary[] = [];
+    const liveKeys = new Set<string>();
+    for (const name of names) {
+      const relPath = `topics/${name}`;
+      liveKeys.add(relPath);
+      try {
+        const detail = this.readDoc(relPath);
+        results.push({
+          relPath: detail.relPath,
+          category: detail.category,
+          title: detail.title,
+          size: detail.size,
+          updatedAt: detail.updatedAt,
+          ...(detail.itemCount !== undefined ? { itemCount: detail.itemCount } : {}),
+        });
+      } catch {
+        // Ignore files removed concurrently between readdir and read.
+      }
+    }
+    for (const cachedKey of this.docCache.keys()) {
+      if (cachedKey.startsWith('topics/') && !liveKeys.has(cachedKey)) {
+        this.docCache.delete(cachedKey);
+      }
+    }
+    return results;
+  }
+
   readDoc(rawRelPath: string): MemoryDocDetail {
     this.ensureInitialized();
     const relPath = this.normalizeRelPath(rawRelPath);
     const fullPath = this.resolveWithinRoot(relPath);
-    if (!fs.existsSync(fullPath)) {
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(fullPath);
+    } catch {
+      this.docCache.delete(relPath);
       throw new Error(`记忆文档不存在：${relPath}`);
     }
+    const cached = this.docCache.get(relPath);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      return cached.detail;
+    }
     const content = fs.readFileSync(fullPath, 'utf8');
-    const summary = this.summarizeDoc(relPath, content);
-    return { ...summary, content };
+    const summary = this.summarizeDoc(relPath, content, stat);
+    const detail: MemoryDocDetail = { ...summary, content };
+    this.docCache.set(relPath, { mtimeMs: stat.mtimeMs, size: stat.size, detail });
+    return detail;
   }
 
   writeDoc(
@@ -273,7 +327,12 @@ export class MarkdownMemoryStore {
 
     fs.mkdirSync(path.dirname(fullPath), { recursive: true });
     this.atomicWriteAbsolute(fullPath, normalizedContent);
-    return { ...this.summarizeDoc(relPath, normalizedContent), content: normalizedContent };
+    this.docCache.delete(relPath);
+    const stat = fs.statSync(fullPath);
+    const summary = this.summarizeDoc(relPath, normalizedContent, stat);
+    const detail: MemoryDocDetail = { ...summary, content: normalizedContent };
+    this.docCache.set(relPath, { mtimeMs: stat.mtimeMs, size: stat.size, detail });
+    return detail;
   }
 
   deleteDoc(rawRelPath: string, reason = 'manual-delete'): boolean {
@@ -283,10 +342,14 @@ export class MarkdownMemoryStore {
       throw new Error(`核心记忆文档不可删除：${relPath}`);
     }
     const fullPath = this.resolveWithinRoot(relPath);
-    if (!fs.existsSync(fullPath)) return false;
+    if (!fs.existsSync(fullPath)) {
+      this.docCache.delete(relPath);
+      return false;
+    }
     const previous = fs.readFileSync(fullPath, 'utf8');
     this.createSnapshot(relPath, previous, reason);
     fs.unlinkSync(fullPath);
+    this.docCache.delete(relPath);
     return true;
   }
 
@@ -686,7 +749,7 @@ export class MarkdownMemoryStore {
       );
     }
 
-    const topics = this.listDocs().filter((doc) => doc.category === 'topic');
+    const topics = this.listTopicSummaries();
     if (topics.length > 0) {
       const compactIndex = topics
         .slice(0, 12)
@@ -867,9 +930,9 @@ export class MarkdownMemoryStore {
     }
   }
 
-  private summarizeDoc(relPath: string, preloaded?: string): MemoryDocSummary {
+  private summarizeDoc(relPath: string, preloaded?: string, preloadedStat?: fs.Stats): MemoryDocSummary {
     const fullPath = this.resolveWithinRoot(relPath);
-    const stat = fs.statSync(fullPath);
+    const stat = preloadedStat ?? fs.statSync(fullPath);
     const text = preloaded ?? fs.readFileSync(fullPath, 'utf8');
     const title = extractH1Title(text) ?? path.basename(relPath, '.md');
     const category = this.categoryOf(relPath);

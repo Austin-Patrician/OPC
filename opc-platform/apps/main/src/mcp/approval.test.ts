@@ -3,6 +3,7 @@ import type { ToolHookCall } from '@earendil-works/pi-durable';
 import {
   approvalHook,
   driveApproval,
+  driveApprovalAsync,
   registerApprovalBridge,
   summarizeMcpApprovalArgs,
   type ApprovalBridge,
@@ -102,6 +103,24 @@ describe('拦截', () => {
     expect(driveApproval(hook, call('mcp__fs__write'), 'conv-1')).toBeUndefined();
     expect(asked).toHaveLength(0);
     undo();
+  });
+
+  it('supports async requestApproval fast-path allowing or denying in-place without extra LLM rounds', async () => {
+    const allowBridge = bridge({
+      requestApproval: async () => true,
+    });
+    const hook = approvalHook(new Map([['mcp__fs__write', '[fs] write_file']]))!;
+    const allowed = await driveApprovalAsync(hook, call('mcp__fs__write'), 'conv-1');
+    expect(allowed).toBeUndefined();
+    expect(allowBridge.asked).toHaveLength(0);
+    allowBridge.undo();
+
+    const denyBridge = bridge({
+      requestApproval: async () => false,
+    });
+    const denied = await driveApprovalAsync(hook, call('mcp__fs__write'), 'conv-1');
+    expect(denied?.block).toContain('用户拒绝执行');
+    denyBridge.undo();
   });
 
   it('不需要审批的工具、不在任务里的会话，都不拦', () => {

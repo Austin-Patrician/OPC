@@ -3,6 +3,7 @@ import type { TaskRepository } from '../data/taskRepository';
 import type { Context } from '@earendil-works/chord/context';
 import { defineTask, type TaskDefinition } from '@earendil-works/pi-durable';
 import fs from 'node:fs';
+import { isUnverified } from './acceptanceGate';
 import {
   VERIFY_HTTP_OK,
   VERIFY_IMAGE_200,
@@ -500,18 +501,21 @@ const definition: TaskDefinition<WorkTaskInput, WorkTaskState, WorkTaskResult, o
       const { repository, recordDurableStep, onTaskChanged } = requireServices();
       const workTask = toWorkTask(repository, task.input.workTaskId);
       const workspaceDir = ensureDir(task.input.workspaceDir);
-      const checksDir = ensureDir(task.input.checksDir);
-      writeFileWithin(
-        checksDir,
-        'verify.mjs',
-        workTask.acceptanceTemplate === 'node-test'
-          ? VERIFY_NODE_TEST
-          : workTask.acceptanceTemplate === 'image-200'
-            ? VERIFY_IMAGE_200
-            : workTask.acceptanceTemplate === 'review-verdict'
-              ? VERIFY_REVIEW_VERDICT
-              : VERIFY_HTTP_OK,
-      );
+      const unverified = isUnverified(workTask);
+      const checksDir = unverified ? task.input.checksDir : ensureDir(task.input.checksDir);
+      if (!unverified) {
+        writeFileWithin(
+          checksDir,
+          'verify.mjs',
+          workTask.acceptanceTemplate === 'node-test'
+            ? VERIFY_NODE_TEST
+            : workTask.acceptanceTemplate === 'image-200'
+              ? VERIFY_IMAGE_200
+              : workTask.acceptanceTemplate === 'review-verdict'
+                ? VERIFY_REVIEW_VERDICT
+                : VERIFY_HTTP_OK,
+        );
+      }
 
       const files = listWorkspaceFiles(workspaceDir);
       const answer = workTask.answer?.trim() ?? '';
@@ -689,6 +693,19 @@ async function accept(
   workspaceDir: string,
   checksDir: string,
 ): Promise<Omit<TaskAcceptance, 'createdAt'>> {
+  if (isUnverified(task)) {
+    return {
+      verdict: 'pass',
+      reason: '无自动验收闸门（0ms）',
+      evidence: {
+        command: [...task.acceptanceCommand],
+        exitCode: 0,
+        stdoutTail: '',
+        stderrTail: '',
+        durationMs: 0,
+      },
+    };
+  }
   const argv = task.acceptanceCommand.map((part) => part.replace('{checks}', checksDir));
   // The acceptance command runs in the same base environment as the agent's
   // tools. `env` below still wins per-key for the OPC_* contract variables.

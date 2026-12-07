@@ -1,7 +1,8 @@
 import path from "node:path";
 import type { Context } from "@earendil-works/chord/context";
-import type { Harness, Registry } from "@earendil-works/pi-durable";
+import type { Harness, Registry, ToolRegistration } from "@earendil-works/pi-durable";
 import { createRegistry } from "@earendil-works/pi-durable";
+import { resolveToolActionKind } from "@opc/shared/buddyActions";
 import {
   DEFAULT_COMPACTION_SETTINGS,
   effectiveContextWindow,
@@ -98,7 +99,7 @@ export interface RouterHostDeps {
     type: "delta" | "clear" | "finish";
     text?: string;
   }) => void;
-  /** User-facing assistant lifecycle phase; internal tool details stay hidden. */
+  /** User-facing assistant lifecycle phase and optional direct tool activity hint. */
   onActivity?: (
     phase:
       | "thinking"
@@ -108,6 +109,7 @@ export interface RouterHostDeps {
       | "typing"
       | "completed"
       | "error",
+    meta?: { toolName?: string; detail?: string },
   ) => void;
   /** Optional platform sender. If absent, a targeted reply falls back to desktop and logs. */
   externalReply?: (
@@ -207,8 +209,9 @@ export interface RouterHost {
 export function shouldRepairMissingReply(
   hasResponse: boolean,
   openedLine: boolean,
+  hasDirectText = false,
 ): boolean {
-  return !hasResponse && !openedLine;
+  return !hasResponse && !openedLine && !hasDirectText;
 }
 
 export function createRouterHost(deps: RouterHostDeps): RouterHost {
@@ -248,6 +251,7 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
   /** Attachments belonging to the current Router input. They are copied into
    * every newly opened line unless the model already supplied the same refs. */
   let activeInputAttachments: readonly ChatAttachmentRef[] = [];
+  let routerGithubTools: readonly ToolRegistration[] = [];
 
   const routerContextWindow = (): number => {
     const selected = model();
@@ -264,9 +268,14 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
     model,
     thinking: () => deps.modelConfig?.getRouterThinking() ?? "low",
     cwd: () => deps.workspaceDir,
+    hiddenTools: () =>
+      deps.channelStore && !deps.channelStore.getGitHubConfig().hasToken
+        ? routerGithubTools
+        : [],
     contextWindow: routerContextWindow,
     compaction: () => deps.modelConfig?.getCompaction() ?? DEFAULT_COMPACTION_SETTINGS,
     onText: (text) => {
+      if (activeReplyTargets.length > 0) return;
       deps.onActivity?.("typing");
       deps.streamReply?.({ type: "delta", text });
     },
@@ -680,9 +689,24 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
   function registry(): Registry {
     const built = createRegistry();
     built.install(createToolCallStopReasonCompatExtension());
-    built.install(createRouterTraceExtension(traceCollector, () => session.busy));
     built.install(
-      createRouterTools({
+      createRouterTraceExtension(traceCollector, () => session.busy, {
+        onToolStart: ({ name, detail }) => {
+          const actionKind = resolveToolActionKind(name, detail);
+          if (!actionKind) return;
+          const phase =
+            actionKind === "coding" || actionKind === "working"
+              ? "working"
+              : "thinking";
+          deps.onActivity?.(phase, { toolName: name, detail });
+        },
+        onToolEnd: ({ name, detail }) => {
+          if (!resolveToolActionKind(name, detail)) return;
+          deps.onActivity?.(session.busy ? "thinking" : "organizing");
+        },
+      }),
+    );
+    const routerToolsExtension = createRouterTools({
         openLine: (input) => {
           const target = input.replyTarget
             ? (activeReplyTargets.find(
@@ -780,8 +804,11 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
         channels: deps.channels,
         assistantTools: deps.assistantTools,
         channelStore: deps.channelStore,
-      }),
+      });
+    routerGithubTools = (routerToolsExtension.tools ?? []).filter((tool) =>
+      tool.name.startsWith("github_"),
     );
+    built.install(routerToolsExtension);
     return built;
   }
 
@@ -854,9 +881,9 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
     const recent = threads.listThreads({ limit: 8 }).filter((t) => t.state !== "archived");
     if (recent.length === 0) return undefined;
     const rows = recent.map((thread) => {
-      const latest = tasks.latestForThread(thread.id);
+      const latest = tasks.latestBoardSummaryForThread(thread.id);
       const lastStep = latest?.status === "running" ? tasks.listTrace(latest.id, 1)[0] : undefined;
-      const artifacts = latest?.artifacts.slice(0, 4).map((a) => a.relPath).join(", ");
+      const artifacts = latest?.artifactPaths.join(", ");
       const goal = (thread.livingGoal || thread.goal || "").replace(/\s+/g, " ").slice(0, 90);
       return (
         `- ${thread.id} · 「${thread.title}」 · 状态=${thread.state}` +
@@ -928,19 +955,22 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
       });
       try {
         const board = buildActiveLinesBoard();
-        await session.deliver(board ? `${board}\n\n${text}` : text);
+        let directText = (await session.deliver(board ? `${board}\n\n${text}` : text)).trim();
         if (
           shouldRepairMissingReply(
             Boolean(pendingResponse),
             openedLineThisTurn || handledAsyncActionThisTurn,
+            directText.length > 0,
           )
         ) {
-          await session.deliver(
-            "协议修复：请立即调用 reply_to_user 提交至少一个 markdown block。不要输出普通文本。",
-          );
+          directText = (
+            await session.deliver(
+              "协议修复：请直接输出面向用户的最终回复正文，或调用 reply_to_user 提交结构化 blocks。",
+            )
+          ).trim();
         }
         if (!pendingResponse && (openedLineThisTurn || handledAsyncActionThisTurn)) {
-          deps.streamReply?.({ type: "finish" });
+          deps.streamReply?.({ type: "clear" });
           traceCollector.setPhase("idle", { error: null });
           traceCollector.record({
             kind: "turn",
@@ -951,7 +981,18 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
           });
           return;
         }
-        const response = pendingResponse as RouterResponse | null;
+        const rawResponse = pendingResponse as RouterResponse | null;
+        const usedDirectTextStream = !rawResponse && directText.length > 0;
+        const response: RouterResponse | null =
+          rawResponse ??
+          (directText.length > 0
+            ? {
+                blocks: [{ type: "markdown", text: directText }],
+                ...(activeReplyTargets.length === 1
+                  ? { replyTarget: activeReplyTargets[0]!.address }
+                  : {}),
+              }
+            : null);
         if (!response) {
           deps.faults?.recordSafely({
             kind: "router.protocol_error",
@@ -960,6 +1001,7 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
             summary: "Router 两轮都没有提交结构化最终回复。",
             detail: {},
           });
+          deps.streamReply?.({ type: "clear" });
           await deps.reply({
             blocks: [
               {
@@ -968,7 +1010,6 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
               },
             ],
           });
-          deps.streamReply?.({ type: "finish" });
           deps.onActivity?.("error");
           traceCollector.setPhase("error", { error: "Router 未提交结构化回复" });
           traceCollector.record({
@@ -996,11 +1037,16 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
             )
           : undefined;
         if (target && deps.externalReply) {
+          deps.streamReply?.({ type: "clear" });
           await deps.externalReply(
             target,
             finalResponse,
             formatExternalReplyFromBlocks(finalResponse.blocks),
           );
+          deps.onActivity?.("completed");
+        } else if (usedDirectTextStream && inheritedBlocks.length === 0 && deps.streamReply) {
+          // Commit the already-streamed plain-text bubble in-place (zero duplicate message / zero flicker).
+          deps.streamReply({ type: "finish", text: directText });
           deps.onActivity?.("completed");
         } else {
           if (target)
@@ -1008,8 +1054,8 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
               "[router] 没有外部回复器，目标信道回退到桌面会话",
               target.address,
             );
+          deps.streamReply?.({ type: "clear" });
           await deps.reply(finalResponse);
-          deps.streamReply?.({ type: "finish" });
           deps.onActivity?.("completed");
         }
         traceCollector.setPhase("idle", { error: null });
@@ -1371,6 +1417,7 @@ async function openRouterHarness(
     return value;
   };
 
+  const envCache = new Map<string, InstanceType<typeof NodeExecutionEnv>>();
   return Harness.open(
     await openRouterStorage(path.join(deps.agentsDir, "router.sqlite")),
     {
@@ -1380,14 +1427,24 @@ async function openRouterHarness(
         ? {
             settings: () => ({
               compaction: getCachedRouterCompaction(),
+              stream: { cacheRetention: "short" as const },
             }),
           }
-        : {}),
-      env: ({ cwd }: { cwd?: string }) =>
-        new NodeExecutionEnv({
-          cwd: cwd ?? deps.workspaceDir,
-          shellEnv: deps.envFor(),
-        }),
+        : {
+            settings: { stream: { cacheRetention: "short" as const } },
+          }),
+      env: ({ cwd }: { cwd?: string }) => {
+        const resolvedCwd = cwd ?? deps.workspaceDir;
+        let cached = envCache.get(resolvedCwd);
+        if (!cached) {
+          cached = new NodeExecutionEnv({
+            cwd: resolvedCwd,
+            shellEnv: deps.envFor(),
+          });
+          envCache.set(resolvedCwd, cached);
+        }
+        return cached;
+      },
     },
     context,
   );

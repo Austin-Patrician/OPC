@@ -55,6 +55,14 @@ export interface LocalPathActionResult {
   error?: string;
 }
 
+export interface LocalPathResolverOptions {
+  homeDir?: string;
+  env?: Readonly<Record<string, string | undefined>>;
+  baseDirs?: readonly string[];
+  existsSync?: (target: string) => boolean;
+  statSync?: (target: string) => fs.Stats | undefined;
+}
+
 /** Validates user-triggered external URLs (`http:`, `https:`, `mailto:` only). */
 export function isSafeExternalUrl(raw: string): boolean {
   if (typeof raw !== 'string') return false;
@@ -90,10 +98,32 @@ function isUncOrDevicePath(value: string): boolean {
   );
 }
 
-function expandHome(value: string, homeDir: string): string {
+const SAFE_WINDOWS_ENV_VAR_RE =
+  /^%(USERPROFILE|LOCALAPPDATA|APPDATA|TEMP|TMP|PUBLIC|ProgramData)%(.*)$/i;
+
+function expandHomeAndSafeEnv(
+  value: string,
+  homeDir: string,
+  env: Readonly<Record<string, string | undefined>>,
+): string {
   if (value === '~') return homeDir;
   if (value.startsWith('~/') || value.startsWith('~\\')) {
     return path.join(homeDir, value.slice(2));
+  }
+  const envMatch = SAFE_WINDOWS_ENV_VAR_RE.exec(value);
+  if (envMatch?.[1]) {
+    const targetVar = envMatch[1].toLowerCase();
+    const matchedKey = Object.keys(env).find(
+      (key) => key.toLowerCase() === targetVar && Boolean(env[key]?.trim()),
+    );
+    const resolvedBase = matchedKey ? env[matchedKey]?.trim() : undefined;
+    if (resolvedBase) {
+      const rest = envMatch[2] ?? '';
+      if (!rest) return path.resolve(resolvedBase);
+      if (rest.startsWith('/') || rest.startsWith('\\')) {
+        return path.join(resolvedBase, rest.slice(1));
+      }
+    }
   }
   return value;
 }
@@ -111,20 +141,124 @@ function stripOuterQuotes(value: string): string {
   return trimmed;
 }
 
+export interface LocalBaseDirInputs {
+  workspaceRoot?: string;
+  threadRelPaths?: readonly (string | undefined | null)[];
+  taskRelPaths?: readonly (string | undefined | null)[];
+  artifactsDir?: string;
+  userDataDir?: string;
+  cwd?: string;
+  appPath?: string;
+  desktopDir?: string;
+  documentsDir?: string;
+  downloadsDir?: string;
+  homeDir?: string;
+  extraBaseDirs?: readonly (string | undefined | null)[];
+}
+
+/**
+ * Builds an ordered, deduplicated list of safe base directories for resolving
+ * workspace-relative, thread-relative, task-relative, and user-directory paths.
+ */
+export function collectLocalBaseDirs(input: LocalBaseDirInputs): string[] {
+  const candidates: string[] = [];
+  const push = (dir: string | undefined | null) => {
+    if (!dir) return;
+    const trimmed = dir.trim();
+    if (!trimmed) return;
+    candidates.push(path.resolve(trimmed));
+  };
+
+  if (input.workspaceRoot) {
+    const wsRoot = path.resolve(input.workspaceRoot);
+    for (const rel of input.threadRelPaths ?? []) {
+      const cleanRel = rel?.trim();
+      if (cleanRel) push(path.resolve(wsRoot, cleanRel));
+    }
+    for (const rel of input.taskRelPaths ?? []) {
+      const cleanRel = rel?.trim();
+      if (cleanRel) push(path.resolve(wsRoot, cleanRel));
+    }
+    push(wsRoot);
+  }
+
+  push(input.artifactsDir);
+  push(input.userDataDir);
+  push(input.cwd);
+  push(input.appPath);
+  for (const extra of input.extraBaseDirs ?? []) {
+    push(extra);
+  }
+  push(input.desktopDir);
+  push(input.documentsDir);
+  push(input.downloadsDir);
+  push(input.homeDir);
+
+  return Array.from(new Set(candidates));
+}
+
+function normalizeFileUrlCandidate(rawFileUrl: string): string {
+  // Normalize Windows 2-slash `file://C:/...` into standard `file:///C:/...` while leaving UNC `file://server/share` untouched.
+  const fixedWinDrive = rawFileUrl.replace(/^file:\/\/([A-Za-z]:[\\/])/i, 'file:///$1');
+  return fixedWinDrive.replace(/\\/g, '/');
+}
+
+function appendContainedBaseCandidates(
+  relCandidate: string,
+  baseDirs: readonly string[],
+  out: string[],
+): void {
+  const normalizedRel = relCandidate.replace(/[\\/]+$/, '');
+  if (!normalizedRel) return;
+
+  for (const baseDir of baseDirs) {
+    if (!baseDir) continue;
+    const baseResolved = path.resolve(baseDir);
+    const prefix = baseResolved.endsWith(path.sep) ? baseResolved : `${baseResolved}${path.sep}`;
+
+    const variants = [relCandidate];
+    const baseName = path.basename(baseResolved);
+    if (baseName) {
+      const relSlashPrefix = `${baseName}/`;
+      const relBackPrefix = `${baseName}\\`;
+      const matchesExact =
+        normalizedRel === baseName ||
+        (process.platform === 'win32' && normalizedRel.toLowerCase() === baseName.toLowerCase());
+      const matchesPrefix =
+        relCandidate.startsWith(relSlashPrefix) ||
+        relCandidate.startsWith(relBackPrefix) ||
+        (process.platform === 'win32' &&
+          (relCandidate.toLowerCase().startsWith(relSlashPrefix.toLowerCase()) ||
+            relCandidate.toLowerCase().startsWith(relBackPrefix.toLowerCase())));
+
+      if (matchesExact) {
+        out.push(baseResolved);
+      } else if (matchesPrefix) {
+        const stripped = relCandidate.slice(baseName.length + 1);
+        if (stripped) variants.push(stripped);
+      }
+    }
+
+    for (const variant of variants) {
+      const joined = path.resolve(baseResolved, variant);
+      if (joined === baseResolved || joined.startsWith(prefix)) {
+        out.push(joined);
+      }
+    }
+  }
+}
+
 /**
  * Safely parses user-clicked local paths (`file://`, absolute local path, `~/` home, or
  * known base-dir relative paths), blocking UNC shares and confirming disk presence.
  */
 export function resolveLocalPathForAction(
   rawInput: string,
-  options: {
-    homeDir?: string;
-    baseDirs?: readonly string[];
-    existsSync?: (target: string) => boolean;
-    statSync?: (target: string) => fs.Stats | undefined;
-  } = {},
+  options: LocalPathResolverOptions = {},
 ): LocalPathResolution {
   const homeDir = options.homeDir ?? os.homedir();
+  const env = options.env ?? process.env;
+  const baseDirs = options.baseDirs ?? [];
   const existsSync = options.existsSync ?? ((target: string) => fs.existsSync(target));
   const statSync =
     options.statSync ?? ((target: string) => fs.statSync(target, { throwIfNoEntry: false }));
@@ -135,10 +269,11 @@ export function resolveLocalPathForAction(
   }
 
   let candidate = cleaned;
-  if (/^file:\/\//i.test(candidate)) {
+  const wasFileUrl = /^file:\/\//i.test(candidate);
+  if (wasFileUrl) {
     let parsed: URL;
     try {
-      parsed = new URL(candidate);
+      parsed = new URL(normalizeFileUrlCandidate(candidate));
     } catch {
       return { ok: false, error: '无效的 file:// 路径' };
     }
@@ -156,29 +291,46 @@ export function resolveLocalPathForAction(
     return { ok: false, error: '出于安全考虑，不支持网络共享或设备路径' };
   }
 
-  candidate = expandHome(stripLineColumnSuffix(candidate), homeDir);
-  if (!candidate || isUncOrDevicePath(candidate)) {
-    return { ok: false, error: '路径格式无效' };
-  }
-
-  const normalizedCandidates: string[] = [];
-  if (path.isAbsolute(candidate) || /^[A-Za-z]:[\\/]/.test(candidate)) {
-    normalizedCandidates.push(path.resolve(candidate));
-  } else {
-    for (const baseDir of options.baseDirs ?? []) {
-      if (!baseDir) continue;
-      const baseResolved = path.resolve(baseDir);
-      const joined = path.resolve(baseResolved, candidate);
-      if (
-        joined === baseResolved ||
-        joined.startsWith(`${baseResolved}${path.sep}`)
-      ) {
-        normalizedCandidates.push(joined);
+  const expandAndCollect = (value: string): string[] | LocalPathResolution => {
+    const expanded = expandHomeAndSafeEnv(stripLineColumnSuffix(value), homeDir, env);
+    if (!expanded || isUncOrDevicePath(expanded)) {
+      return { ok: false, error: '路径格式无效' };
+    }
+    const candidates: string[] = [];
+    if (path.isAbsolute(expanded) || /^[A-Za-z]:[\\/]/.test(expanded)) {
+      candidates.push(path.resolve(expanded));
+      // Allow workspace-relative folders written with a leading `/` (e.g. `/output/`) when not present at OS drive root.
+      if (expanded.startsWith('/') && !expanded.startsWith('//') && !/^\/[A-Za-z]:[\\/]/.test(expanded)) {
+        const strippedLeadingSlash = expanded.replace(/^\/+/, '');
+        if (strippedLeadingSlash) {
+          appendContainedBaseCandidates(strippedLeadingSlash, baseDirs, candidates);
+        }
       }
+    } else {
+      appendContainedBaseCandidates(expanded, baseDirs, candidates);
+    }
+    return candidates;
+  };
+
+  const primary = expandAndCollect(candidate);
+  if (!Array.isArray(primary)) return primary;
+
+  const allCandidates = [...primary];
+  if (!wasFileUrl && /%[0-9A-Fa-f]{2}/.test(candidate)) {
+    try {
+      const decoded = decodeURIComponent(candidate);
+      if (decoded !== candidate && !isUncOrDevicePath(decoded)) {
+        const decodedCandidates = expandAndCollect(decoded);
+        if (Array.isArray(decodedCandidates)) {
+          allCandidates.push(...decodedCandidates);
+        }
+      }
+    } catch {
+      // Ignore malformed percent-encoding.
     }
   }
 
-  for (const target of normalizedCandidates) {
+  for (const target of allCandidates) {
     if (!existsSync(target)) continue;
     const stat = statSync(target);
     if (!stat) continue;
@@ -199,11 +351,7 @@ export function isBlockedExecutablePath(filePath: string): boolean {
 
 export async function runSafeOpenLocalPath(
   rawInput: string,
-  deps: {
-    homeDir?: string;
-    baseDirs?: readonly string[];
-    existsSync?: (target: string) => boolean;
-    statSync?: (target: string) => fs.Stats | undefined;
+  deps: LocalPathResolverOptions & {
     openPath: (absPath: string) => Promise<string>;
   },
 ): Promise<LocalPathActionResult> {
@@ -224,11 +372,7 @@ export async function runSafeOpenLocalPath(
 
 export function runSafeRevealLocalPath(
   rawInput: string,
-  deps: {
-    homeDir?: string;
-    baseDirs?: readonly string[];
-    existsSync?: (target: string) => boolean;
-    statSync?: (target: string) => fs.Stats | undefined;
+  deps: LocalPathResolverOptions & {
     showItemInFolder: (absPath: string) => void;
   },
 ): LocalPathActionResult {

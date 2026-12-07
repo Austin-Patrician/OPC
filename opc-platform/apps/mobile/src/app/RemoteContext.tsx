@@ -8,6 +8,10 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import {
+  applyWorkerProgressToThreads,
+  type ActiveThreadProgress,
+} from '@opc/shared/buddyActions';
 import type { CompanyProfile, Message, WorkTask, WorkerProgressEvent } from '@opc/shared/domain';
 import type { ResolvedTheme } from '@opc/shared/themePresets';
 import type { ChatMessagePage, ChatSnapshot } from '@opc/shared/ipc';
@@ -46,6 +50,7 @@ interface RemoteContextValue {
   assistantDisplayName: string;
   tasks: WorkTask[];
   progress: WorkerProgressEvent | null;
+  activeThreads: Readonly<Record<string, ActiveThreadProgress>>;
   browserTakeover: RemoteBrowserTakeoverState;
   prefs: MobilePrefs;
   resolvedTheme: ResolvedTheme;
@@ -71,6 +76,7 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
   const [hostProfile, setHostProfile] = useState<{ hostId: string; profile: CompanyProfile } | null>(null);
   const [tasks, setTasks] = useState<WorkTask[]>([]);
   const [progress, setProgress] = useState<WorkerProgressEvent | null>(null);
+  const [activeThreads, setActiveThreads] = useState<Record<string, ActiveThreadProgress>>({});
   const [browserTakeover, setBrowserTakeover] = useState<RemoteBrowserTakeoverState>({ active: false });
   const [prefs, setPrefs] = useState<MobilePrefs>(() => loadMobilePrefs());
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() =>
@@ -222,6 +228,9 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const unsubState = bridge.subscribeState((next) => {
       setConnection(next);
+      if (next.phase === 'offline') {
+        setActiveThreads({});
+      }
     });
 
     const unsubChat = bridge.on<ChatSnapshot>('chat:snapshot', (snap) => {
@@ -231,6 +240,7 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
 
     const unsubProgress = bridge.on<WorkerProgressEvent>('work:progress', (evt) => {
       setProgress(evt);
+      setActiveThreads((prev) => applyWorkerProgressToThreads(prev, evt));
     });
 
     const unsubTasks = bridge.on<WorkTask>('work:taskChanged', (updated) => {
@@ -398,6 +408,7 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
       assistantDisplayName,
       tasks,
       progress,
+      activeThreads,
       browserTakeover,
       prefs,
       resolvedTheme,
@@ -416,6 +427,7 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
       signalBuddySent,
     }),
     [
+      activeThreads,
       applySnapshot,
       assistantDisplayName,
       bridge,

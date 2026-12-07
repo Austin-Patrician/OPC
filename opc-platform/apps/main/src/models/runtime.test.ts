@@ -340,4 +340,33 @@ describe('ModelRuntime.createModels', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('enables anthropic cache_control compat for Claude models behind OpenAI-compatible relays', async () => {
+    const config: ProviderConfig = {
+      id: 'wordless',
+      name: 'Wordless',
+      baseUrl: 'https://newapi.20250230.xyz/v1',
+      api: 'openai-completions',
+      isCustom: false,
+      hasKey: true,
+      models: [
+        { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', capability: 'chat', api: 'openai-completions' },
+        { id: 'gpt-4o', name: 'GPT-4o', capability: 'chat', api: 'openai-completions' },
+      ],
+      updatedAt: 0,
+    };
+    const repository = { listProviders: () => [config] } as unknown as ModelConfigRepository;
+    const runtime = new ModelRuntime(repository, () => 'wl-key');
+    const models = await runtime.createModels();
+
+    const claude = models.getModel('wordless', 'claude-sonnet-4-6') as
+      | { compat?: { cacheControlFormat?: string } }
+      | undefined;
+    const gpt = models.getModel('wordless', 'gpt-4o') as
+      | { compat?: { cacheControlFormat?: string } }
+      | undefined;
+
+    expect(claude?.compat?.cacheControlFormat).toBe('anthropic');
+    expect(gpt?.compat?.cacheControlFormat).toBeUndefined();
+  });
 });

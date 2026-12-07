@@ -216,9 +216,16 @@ describe('ChatService：Router 是聊天的对面', () => {
       expect(recent).toHaveLength(100);
       expect(recent[0]?.id).toBe('history-105');
       expect(chat.getSnapshot().hasOlderMessagesByConversation[id]).toBe(true);
-      const searchPage = chat.searchMessages({ query: '消息 2', senderId: ROUTER_ID, limit: 2 });
+      const searchPage = chat.searchMessages({ conversationId: id, query: '消息 2', senderId: ROUTER_ID, limit: 2 });
       expect(searchPage.results.map(({ message }) => message.id)).toEqual(['history-203', 'history-201']);
       expect(searchPage.hasMore).toBe(true);
+      // Matching odd indices starting with "2": 21,23,25,27,29 (5) + 201,203 (2) = 7
+      expect(searchPage.total).toBe(7);
+
+      const otherConvSearch = chat.searchMessages({ conversationId: 'non-existent', query: '消息 2' });
+      expect(otherConvSearch.results).toEqual([]);
+      expect(otherConvSearch.total).toBe(0);
+      expect(otherConvSearch.hasMore).toBe(false);
 
       const firstPage = chat.loadOlderMessages(id, 'history-105');
       expect(firstPage.messages.map((message) => message.id)).toEqual(

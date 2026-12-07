@@ -283,6 +283,8 @@ export const IPC = {
   artifacts: {
     read: "artifacts:read",
     saveAs: "artifacts:saveAs",
+    delete: "artifacts:delete",
+    deleteBatch: "artifacts:deleteBatch",
   },
   docPreview: {
     openSession: "docPreview:openSession",
@@ -492,6 +494,10 @@ export type AssistantActivityPhase =
 export interface AssistantActivity {
   phase: AssistantActivityPhase;
   updatedAt: number;
+  /** Active direct tool invocation (e.g. Router `web_search`), cleared once the tool settles. */
+  toolName?: string;
+  /** Short single-line argument or context hint for real-time Buddy status bubbles. */
+  detail?: string;
 }
 
 export interface ChatMessagePage {
@@ -500,6 +506,7 @@ export interface ChatMessagePage {
 }
 
 export interface ChatSearchInput {
+  conversationId?: string;
   query?: string;
   senderId?: string;
   kind?: string;
@@ -519,6 +526,7 @@ export interface ChatSearchResult {
 export interface ChatSearchPage {
   results: ChatSearchResult[];
   hasMore: boolean;
+  total?: number;
 }
 
 export interface SendMessageInput {
@@ -1169,6 +1177,18 @@ export interface WorkersBridge {
   list(): Promise<Worker[]>;
 }
 
+export interface ArtifactDeleteResult {
+  ok: boolean;
+  trashed?: boolean;
+  error?: string;
+}
+
+export interface ArtifactBatchDeleteResult {
+  ok: boolean;
+  deleted: number;
+  failed: Array<{ taskId: string; relPath: string; error: string }>;
+}
+
 export interface ArtifactsBridge {
   /** Reads an image artifact as a data URL (used for card thumbnails). */
   read(taskId: string, relPath: string): Promise<ArtifactReadResult>;
@@ -1177,6 +1197,12 @@ export interface ArtifactsBridge {
     taskId: string,
     relPath: string,
   ): Promise<{ ok: boolean; path?: string; error?: string }>;
+  /** Moves one task artifact to OS Trash (if present) and removes its DB registration without mutating chat history. */
+  delete(taskId: string, relPath: string): Promise<ArtifactDeleteResult>;
+  /** Batches multiple artifact deletions, emitting at most one task update per affected task. */
+  deleteBatch(
+    items: ReadonlyArray<{ taskId: string; relPath: string }>,
+  ): Promise<ArtifactBatchDeleteResult>;
 }
 
 export interface ChatMediaBridge {
@@ -1629,7 +1655,9 @@ export type BuddyOverlaySignalPayload =
   | { kind: "file-drag"; active: boolean }
   | { kind: "file-drop" }
   | { kind: "sent" }
-  | { kind: "brand-summon" };
+  | { kind: "brand-summon" }
+  | { kind: "voice"; state: "idle" | "recording" | "transcribing" }
+  | { kind: "tts"; speaking: boolean };
 
 export interface BuddyOverlayState {
   enabled: boolean;

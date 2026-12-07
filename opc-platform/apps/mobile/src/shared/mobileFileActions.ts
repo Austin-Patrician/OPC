@@ -1,4 +1,6 @@
 export const LIBRARY_PINS_STORAGE_KEY = 'buddy.mobile.library_pins.v1';
+export const LIBRARY_HIDDEN_STORAGE_KEY = 'buddy.mobile.library_hidden.v1';
+const MAX_HIDDEN_KEYS = 2000;
 
 /** Reads pinned library item keys safely across SSR and WebView storage restrictions. */
 export function readLibraryPins(): string[] {
@@ -20,6 +22,33 @@ export function writeLibraryPins(keys: string[]): void {
   try {
     const deduped = Array.from(new Set(keys.filter((item) => item.length > 0)));
     globalThis.localStorage?.setItem(LIBRARY_PINS_STORAGE_KEY, JSON.stringify(deduped));
+  } catch {
+    // Ignore storage quota or security errors in restricted WebViews.
+  }
+}
+
+/** Reads hidden library item keys safely across SSR and WebView storage restrictions. */
+export function readLibraryHiddenKeys(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = globalThis.localStorage?.getItem(LIBRARY_HIDDEN_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is string => typeof item === 'string' && item.length > 0);
+  } catch {
+    return [];
+  }
+}
+
+/** Persists hidden library item keys safely without throwing in private/SSR contexts. */
+export function writeLibraryHiddenKeys(keys: readonly string[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const deduped = Array.from(
+      new Set(keys.filter((item): item is string => typeof item === 'string' && item.length > 0)),
+    ).slice(-MAX_HIDDEN_KEYS);
+    globalThis.localStorage?.setItem(LIBRARY_HIDDEN_STORAGE_KEY, JSON.stringify(deduped));
   } catch {
     // Ignore storage quota or security errors in restricted WebViews.
   }

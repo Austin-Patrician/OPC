@@ -129,4 +129,27 @@ describe('createSandboxExtension', () => {
     expect(hookSecond(makeCall('3', 'read', { path: path.join(second.workspace, 'only-second.txt') }), api, {})).toBeUndefined();
     expect(hookSecond(makeCall('4', 'read', { path: path.join(first.workspace, 'only-first.txt') }), api, {})?.block).toContain('拒绝越界访问');
   });
+
+  it('supports async authorizeShell in-tool approval fast-path on Windows', async () => {
+    const { workspace } = setupWorkspace();
+    const convId = `conv-win-async-${Date.now()}`;
+    registerSandboxWorkspace(convId, workspace);
+    const api = { conversationId: convId } as unknown as HookApi;
+    const winBackend = { backend: 'windows-guarded' as const, detail: 'test', supported: true };
+
+    const allowHook = hookOf({
+      backend: winBackend,
+      windowsShellMode: () => 'ask',
+      authorizeShell: async () => true,
+    });
+    expect(await allowHook(makeCall('1', 'bash', { command: 'node -v' }), api, {})).toBeUndefined();
+
+    const denyHook = hookOf({
+      backend: winBackend,
+      windowsShellMode: () => 'ask',
+      authorizeShell: async () => false,
+    });
+    const denied = await denyHook(makeCall('2', 'bash', { command: 'node -v' }), api, {});
+    expect(denied?.block).toContain('用户拒绝');
+  });
 });

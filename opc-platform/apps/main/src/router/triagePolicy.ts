@@ -56,17 +56,25 @@ function clampThreshold(value: unknown): number {
 }
 
 export class TriagePolicyStore {
+  private cache: TriagePolicy | null = null;
+
   constructor(private readonly db: CompanyDatabase) {}
 
   get = (): TriagePolicy => {
+    if (this.cache) return this.cache;
     const raw = this.db.prepare('SELECT value FROM app_setting WHERE key = ?').get(KEY) as
       | { value: string }
       | undefined;
-    if (!raw) return DEFAULT_TRIAGE_POLICY;
+    if (!raw) {
+      this.cache = DEFAULT_TRIAGE_POLICY;
+      return this.cache;
+    }
     try {
-      return normalizeTriagePolicy(JSON.parse(raw.value));
+      this.cache = normalizeTriagePolicy(JSON.parse(raw.value));
+      return this.cache;
     } catch {
-      return DEFAULT_TRIAGE_POLICY;
+      this.cache = DEFAULT_TRIAGE_POLICY;
+      return this.cache;
     }
   };
 
@@ -79,6 +87,7 @@ export class TriagePolicyStore {
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
       )
       .run(KEY, JSON.stringify(next), Date.now());
+    this.cache = next;
     return next;
   };
 }

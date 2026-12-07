@@ -46,7 +46,7 @@ export function SettingsPageScaffold({
                   void hapticTap('light');
                   onBack();
                 }}
-                className="m-float-btn inline-flex size-[44px] items-center justify-center rounded-full text-[var(--m-ink)] transition active:scale-95"
+                className="m-float-btn inline-flex size-[44px] items-center justify-center rounded-full text-[var(--m-ink)] transition-transform active:scale-95"
               >
                 <ChevronLeft size={21} strokeWidth={2.1} />
               </button>

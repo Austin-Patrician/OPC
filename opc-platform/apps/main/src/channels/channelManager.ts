@@ -51,6 +51,7 @@ export interface ChannelManagerDeps {
   /** Optional containment roots for proactive file sends (e.g. workspaceDir, attachmentsDir). */
   allowedFileRoots?: string[];
   onAcceptedEvent?: () => void;
+  onGitHubAvailabilityChanged?: () => void;
   resolveTaskArtifactPath?: (taskId: string | undefined, relPath: string) => string | null;
   onPairingRequest?: (request: ChannelPairingRequest, channelName: string) => void;
 }
@@ -195,7 +196,12 @@ export class ChannelManager {
   }
 
   async updateGitHub(patch: GitHubChannelSettingsPatch): Promise<ChannelView[]> {
+    const hadToken = this.deps.store.getGitHubConfig().hasToken;
     const { connectionChanged, watchReposChanged } = this.deps.store.updateGitHubConfig(patch);
+    const hasTokenNow = this.deps.store.getGitHubConfig().hasToken;
+    if (hadToken !== hasTokenNow) {
+      this.deps.onGitHubAvailabilityChanged?.();
+    }
     const github = this.plugins.get('github');
     if (github && this.started) {
       if (connectionChanged) {

@@ -179,4 +179,58 @@ describe('CoreRpcRouter remote speech streaming', () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('routes artifacts.delete and artifacts.deleteBatch with validation and trashFile support', async () => {
+    const devA = { deviceId: 'dev-a', deviceName: 'Phone A', tier: 'standard' as const };
+    const trashArtifactFile = vi.fn(async () => undefined);
+    const deleteArtifacts = vi.fn(async (items: ReadonlyArray<{ taskId: string; relPath: string }>) => ({
+      ok: true,
+      deleted: items.length,
+      failed: [],
+    }));
+    const router = new CoreRpcRouter(
+      {
+        chat: {} as never,
+        work: { deleteArtifacts } as never,
+        threads: {} as never,
+        schedules: {} as never,
+        company: {} as never,
+        speech: {} as never,
+        workspaceRoot: '/tmp',
+        getAppInfo: () => ({ name: 'Buddy', version: '0.1.0', platform: 'darwin' }) as never,
+        startGoal: vi.fn() as never,
+        signRemoteAssetPath: (p) => p,
+        trashArtifactFile,
+      },
+      ['/tmp'],
+    );
+
+    await expect(
+      router.dispatch('artifacts.delete', { taskId: 't-1', relPath: 'out/report.pdf' }, devA),
+    ).resolves.toEqual({ ok: true, trashed: true });
+    expect(deleteArtifacts).toHaveBeenLastCalledWith(
+      [{ taskId: 't-1', relPath: 'out/report.pdf' }],
+      { trashFile: trashArtifactFile },
+    );
+
+    await expect(
+      router.dispatch(
+        'artifacts.deleteBatch',
+        {
+          items: [
+            { taskId: 't-1', relPath: 'out/a.png' },
+            { taskId: 't-2', relPath: 'out/b.pdf' },
+          ],
+        },
+        devA,
+      ),
+    ).resolves.toEqual({ ok: true, deleted: 2, failed: [] });
+
+    await expect(router.dispatch('artifacts.delete', { taskId: 123 }, devA)).rejects.toThrow(
+      'artifacts.delete 参数非法',
+    );
+    await expect(
+      router.dispatch('artifacts.deleteBatch', { items: [{ taskId: 't-1' }] }, devA),
+    ).rejects.toThrow('artifacts.deleteBatch 条目格式非法');
+  });
 });

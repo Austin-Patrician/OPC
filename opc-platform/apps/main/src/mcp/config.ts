@@ -42,12 +42,31 @@ export function readMcpConfig(options: { userDataDir: string; homeDir?: string }
   return { servers: [...servers.values()], sources: used };
 }
 
+const mcpFileCache = new Map<
+  string,
+  { mtimeMs: number; size: number; servers: McpServerConfig[] | null }
+>();
+
 /** 一个文件里的 `mcpServers`。坏条目跳过并留一句警告——一条配置写错不该让所有服务器消失。 */
 export function readFile(file: string): McpServerConfig[] | null {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(file);
+  } catch {
+    mcpFileCache.delete(file);
+    return null;
+  }
+
+  const cached = mcpFileCache.get(file);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    return cached.servers ? [...cached.servers] : null;
+  }
+
   let text: string;
   try {
     text = fs.readFileSync(file, 'utf8');
   } catch {
+    mcpFileCache.delete(file);
     return null;
   }
 
@@ -56,18 +75,23 @@ export function readFile(file: string): McpServerConfig[] | null {
     raw = JSON.parse(stripJsonComments(text));
   } catch (error) {
     console.warn(`[mcp] ${file} 不是合法 JSON，跳过`, error);
+    mcpFileCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, servers: null });
     return null;
   }
 
   const table = (raw as { mcpServers?: unknown })?.mcpServers;
-  if (!table || typeof table !== 'object') return [];
+  if (!table || typeof table !== 'object') {
+    mcpFileCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, servers: [] });
+    return [];
+  }
 
   const servers: McpServerConfig[] = [];
   for (const [name, value] of Object.entries(table as Record<string, unknown>)) {
     const server = normalize(name, value);
     if (server) servers.push(server);
   }
-  return servers;
+  mcpFileCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, servers });
+  return [...servers];
 }
 
 /**

@@ -196,4 +196,30 @@ describe('RouterSession', () => {
     await session.deliver('达到 272K 后台线后压缩');
     expect(compact).toHaveBeenCalledTimes(1);
   });
+
+  it('skips redundant conversation.configure calls when model/thinking/cwd/hiddenTools are unchanged', async () => {
+    const configure = vi.fn(async () => undefined);
+    const conversation = {
+      configure,
+      entries: vi.fn(async () => ({ items: [{ id: 10 as never }] })),
+      submit: vi.fn(async () => ({ wait: async () => ({ status: 'done' }) })),
+    } as unknown as Conversation;
+
+    let thinking = 'low';
+    const session = new RouterSession({
+      harness: async () => ({ root: async () => conversation } as unknown as HarnessType),
+      context: async () => ({}),
+      model: () => ({ providerId: 'wordless', modelId: 'claude-sonnet-4-6' }),
+      thinking: () => thinking,
+      cwd: () => '/ws',
+    });
+
+    await session.deliver('first');
+    await session.deliver('second');
+    expect(configure).toHaveBeenCalledTimes(1);
+
+    thinking = 'medium';
+    await session.deliver('third');
+    expect(configure).toHaveBeenCalledTimes(2);
+  });
 });

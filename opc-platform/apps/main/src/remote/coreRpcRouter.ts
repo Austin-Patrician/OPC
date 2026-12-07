@@ -74,6 +74,8 @@ export interface CoreRpcRouterDeps {
   saveUploadedAttachment?: (bytes: Buffer, fileName: string, mimeType?: string) => ChatAttachmentRef;
   /** Emits an encrypted session event frame to a specific connected device. */
   emitDeviceEvent?: (deviceId: string, topic: RemoteEventTopic, payload: unknown) => void;
+  /** Optional OS Trash implementation for artifact deletions (falls back to unlink when omitted). */
+  trashArtifactFile?: (absPath: string) => Promise<void>;
 }
 
 export interface RemoteRpcContext {
@@ -434,6 +436,42 @@ export class CoreRpcRouter {
         const task = this.deps.work.getTask(taskId);
         if (!task) return { ok: false, error: '未知任务' };
         return readImageArtifact(this.deps.workspaceRoot, task.workspaceRelPath, relPath);
+      }
+
+      case 'artifacts.delete': {
+        if (typeof p.taskId !== 'string' || typeof p.relPath !== 'string') {
+          throw new Error('artifacts.delete 参数非法');
+        }
+        const res = await this.deps.work.deleteArtifacts(
+          [{ taskId: p.taskId, relPath: p.relPath }],
+          this.deps.trashArtifactFile ? { trashFile: this.deps.trashArtifactFile } : undefined,
+        );
+        if (!res.ok) {
+          return { ok: false, error: res.failed[0]?.error ?? '删除失败' };
+        }
+        return { ok: true, trashed: true };
+      }
+
+      case 'artifacts.deleteBatch': {
+        const rawItems = p.items;
+        if (!Array.isArray(rawItems) || rawItems.length > 200) {
+          throw new Error('artifacts.deleteBatch 参数非法');
+        }
+        const items: Array<{ taskId: string; relPath: string }> = [];
+        for (const entry of rawItems) {
+          if (
+            !isObject(entry) ||
+            typeof entry.taskId !== 'string' ||
+            typeof entry.relPath !== 'string'
+          ) {
+            throw new Error('artifacts.deleteBatch 条目格式非法');
+          }
+          items.push({ taskId: entry.taskId, relPath: entry.relPath });
+        }
+        return this.deps.work.deleteArtifacts(
+          items,
+          this.deps.trashArtifactFile ? { trashFile: this.deps.trashArtifactFile } : undefined,
+        );
       }
 
       case 'speech.transcribe': {

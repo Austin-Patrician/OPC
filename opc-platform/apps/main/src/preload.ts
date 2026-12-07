@@ -491,6 +491,10 @@ const bridge: OpcBridge = {
       ipcRenderer.invoke(IPC.artifacts.read, taskId, relPath),
     saveAs: (taskId: string, relPath: string) =>
       ipcRenderer.invoke(IPC.artifacts.saveAs, taskId, relPath),
+    delete: (taskId: string, relPath: string) =>
+      ipcRenderer.invoke(IPC.artifacts.delete, taskId, relPath),
+    deleteBatch: (items: ReadonlyArray<{ taskId: string; relPath: string }>) =>
+      ipcRenderer.invoke(IPC.artifacts.deleteBatch, items),
   },
   docPreview: {
     openSession: (source: DocPreviewSource) =>

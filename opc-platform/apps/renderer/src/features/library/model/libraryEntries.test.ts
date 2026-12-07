@@ -6,6 +6,8 @@ import {
   extractMarkdownImages,
   filterAndSortFiles,
   filterAndSortMedia,
+  getArtifactLibraryKeys,
+  isLibraryTaskArtifact,
   type LibrarySourceLabels,
 } from './libraryEntries';
 
@@ -264,5 +266,76 @@ describe('desktop libraryEntries helpers', () => {
       ['banner.png', 'image:artifact:task-dot:out/banner.png'],
       ['Revenue Chart', 'md-image:https://cdn.example.com/chart.png'],
     ]);
+  });
+
+  it('distinguishes task artifacts from reference entries, respects hiddenKeys, and hides deleted task artifacts referenced in chat', () => {
+    const tasks: WorkTask[] = [
+      makeTask('task-live', 'Live task', 200, ['out/remain.pdf']),
+      // Suppose `out/deleted.pdf` and `out/deleted.png` were deleted from task-live
+    ];
+    const conversations: Conversation[] = [
+      {
+        id: 'conv-del',
+        title: 'Buddy',
+        kind: 'dm',
+        lastMessage: '',
+        timestamp: '',
+        memberIds: [],
+        messages: [
+          {
+            id: 'msg-del',
+            kind: 'text',
+            senderId: 'assistant',
+            senderName: 'Buddy',
+            senderRole: 'Router',
+            timestamp: '10:10',
+            text: '',
+            content: [
+              {
+                type: 'file',
+                name: 'out/deleted.pdf',
+                source: { type: 'artifact', taskId: 'task-live', relPath: 'out/deleted.pdf' },
+              },
+              {
+                type: 'image',
+                alt: 'Deleted image',
+                source: { type: 'artifact', taskId: 'task-live', relPath: 'out/deleted.png' },
+              },
+              {
+                type: 'image',
+                alt: 'External photo',
+                source: { type: 'url', url: 'https://cdn.example.com/keep.png' },
+              },
+            ],
+            attachments: [
+              {
+                id: 'att-hide',
+                name: 'secret.docx',
+                path: '/tmp/secret.docx',
+                size: 512,
+                source: 'file',
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    const initial = collectLibraryEntries({ tasks, conversations, labels: LABELS });
+    expect(initial.fileEntries.map((f) => f.name)).toEqual(['remain.pdf', 'secret.docx']);
+    expect(initial.mediaEntries.map((m) => m.title)).toEqual(['External photo']);
+
+    expect(isLibraryTaskArtifact(initial.fileEntries[0]!)).toBe(true);
+    expect(isLibraryTaskArtifact(initial.fileEntries[1]!)).toBe(false);
+    expect(isLibraryTaskArtifact(initial.mediaEntries[0]!)).toBe(false);
+    expect(getArtifactLibraryKeys('task-live', './out/remain.pdf')).toEqual([
+      'doc:artifact:task-live:out/remain.pdf',
+      'media:artifact:task-live:out/remain.pdf',
+    ]);
+
+    const hiddenKeys = new Set(['doc:att:att-hide', 'media:url:https://cdn.example.com/keep.png']);
+    const afterHide = collectLibraryEntries({ tasks, conversations, labels: LABELS, hiddenKeys });
+    expect(afterHide.fileEntries.map((f) => f.name)).toEqual(['remain.pdf']);
+    expect(afterHide.mediaEntries).toEqual([]);
   });
 });

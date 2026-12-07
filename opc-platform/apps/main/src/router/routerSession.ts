@@ -1,4 +1,4 @@
-import type { ContextEdit, Conversation, EntryId, Harness } from "@earendil-works/pi-durable";
+import type { ContextEdit, Conversation, EntryId, Harness, ToolRegistration } from "@earendil-works/pi-durable";
 import {
   DEFAULT_COMPACTION_SETTINGS,
   DEFAULT_MODEL_CONTEXT_WINDOW,
@@ -87,6 +87,8 @@ export interface RouterSessionDeps {
   contextWindow?: () => number;
   /** Live compaction policy reader (shared with Settings → 工作区与压缩). */
   compaction?: () => CompactionSettings;
+  /** Optional per-turn tool hide list (e.g. hide GitHub tools when PAT is unconfigured). */
+  hiddenTools?: () => readonly ToolRegistration[];
   /** Called whenever context stats refresh (after turn, prune, compact, or reset). */
   onContextStats?: (stats: RouterContextStats) => void;
 }
@@ -105,6 +107,13 @@ export class RouterSession {
   /** 已经交上去、还没 settle 的轮次。用于避免无意义的并发提交。 */
   private pending = 0;
   private lastError: string | null = null;
+  private lastConfigured: {
+    providerId: string;
+    modelId: string;
+    thinkingLevel: string;
+    cwd: string;
+    hiddenKey: string;
+  } | null = null;
   private activeTurnBaselineId: EntryId | null = null;
   private activeTurnThreadIds = new Set<string>();
   private readonly turnRanges: RecordedTurnRange[] = [];
@@ -169,6 +178,7 @@ export class RouterSession {
       throw error;
     }
     this.conversation = conversation;
+    this.lastConfigured = null;
     await this.reconfigure(conversation);
     return conversation;
   }
@@ -176,17 +186,43 @@ export class RouterSession {
   private async reconfigure(conversation: Conversation): Promise<void> {
     const model = this.deps.model();
     if (!model) return;
+    const thinkingLevel = this.deps.thinking() ?? "medium";
+    const cwd = this.deps.cwd();
+    const hidden = this.deps.hiddenTools?.() ?? [];
+    const hiddenKey = hidden.map((tool) => tool.name).join(",");
+    if (
+      this.lastConfigured &&
+      this.lastConfigured.providerId === model.providerId &&
+      this.lastConfigured.modelId === model.modelId &&
+      this.lastConfigured.thinkingLevel === thinkingLevel &&
+      this.lastConfigured.cwd === cwd &&
+      this.lastConfigured.hiddenKey === hiddenKey
+    ) {
+      return;
+    }
     const context = await this.deps.context();
-    await conversation
-      .configure(
+    try {
+      await conversation.configure(
         {
           model: { provider: model.providerId, modelId: model.modelId },
-          thinkingLevel: (this.deps.thinking() ?? "medium") as never,
-          cwd: this.deps.cwd(),
+          thinkingLevel: thinkingLevel as never,
+          cwd,
+          ...(this.deps.hiddenTools
+            ? { modelTools: hidden.length > 0 ? { remove: hidden } : null }
+            : {}),
         } as never,
         context as never,
-      )
-      .catch(() => undefined);
+      );
+      this.lastConfigured = {
+        providerId: model.providerId,
+        modelId: model.modelId,
+        thinkingLevel,
+        cwd,
+        hiddenKey,
+      };
+    } catch {
+      // Keep lastConfigured unchanged so the next turn retries configuration.
+    }
   }
 
   /**
@@ -216,7 +252,6 @@ export class RouterSession {
         : null;
       const callStartedAt = Date.now();
       this.activeTurnThreadIds = new Set<string>();
-      this.activeTurnBaselineId = await this.tailEntryId(conversation, context);
       // pi-durable already publishes throttled generation partials in pi.live.
       // Watch that document instead of opening a second model request or writing
       // one chat row per token.
@@ -224,10 +259,17 @@ export class RouterSession {
         this.deps.onText || this.deps.onToolRound
           ? await conversation.watch(context as never)
           : null;
+      const watchEntries = watch?.value.entries;
+      this.activeTurnBaselineId =
+        Array.isArray(watchEntries) && watchEntries.length > 0
+          ? watchEntries[watchEntries.length - 1]!.id
+          : await this.tailEntryId(conversation, context);
       // A completed turn can remain in the live document until the next
       // generation begins. Treat that snapshot as the baseline so a new turn
       // never replays the previous answer into the chat.
-      let latestText = textFromLive(watch?.value.docs["pi.live"]);
+      const initialLiveText = textFromLive(watch?.value.docs["pi.live"]);
+      let lastObservedText = initialLiveText;
+      let emittedText = "";
       let toolRoundActive = false;
       // Watch callbacks are asynchronous and `stop()` intentionally does not
       // wait for a callback that is already running. Track the tail explicitly:
@@ -241,18 +283,20 @@ export class RouterSession {
           if (hasLiveToolRound(live)) {
             if (!toolRoundActive) {
               toolRoundActive = true;
+              emittedText = "";
               try {
                 this.deps.onToolRound?.();
               } catch (error) {
                 console.warn("[router] 工具阶段清理流式回复失败", error);
               }
             }
-          } else {
-            toolRoundActive = false;
+            return;
           }
+          toolRoundActive = false;
           const next = textFromLive(live);
-          if (!next || next === latestText) return;
-          latestText = next;
+          if (!next || next === lastObservedText) return;
+          lastObservedText = next;
+          emittedText = next;
           try {
             this.deps.onText?.(next);
           } catch (error) {
@@ -319,14 +363,19 @@ export class RouterSession {
         // The final commit may be folded into the watch while its callback is
         // still queued. Read the watch's current view before stopping it so the
         // host can always commit the complete answer even when no last delta was
-        // dispatched.
-        const finalText = textFromLive(watch?.value.docs["pi.live"]);
-        if (finalText) latestText = finalText;
+        // dispatched — without mistaking a prior turn's baseline or a tool round.
+        const liveAtSettle = watch?.value.docs["pi.live"];
+        if (!hasLiveToolRound(liveAtSettle)) {
+          const finalText = textFromLive(liveAtSettle);
+          if (finalText && finalText !== initialLiveText) {
+            emittedText = finalText;
+          }
+        }
         this.lastError = null;
         await this.recordCompletedTurnRange(conversation, context);
         this.deps.onTurn?.({ ok: true });
         void this.refreshStatsAndMaybeCompact(conversation, context);
-        return latestText;
+        return emittedText;
       } finally {
         this.activeTurnBaselineId = null;
         await watch?.stop();
@@ -502,6 +551,16 @@ export class RouterSession {
   }
 
   private async tailEntryId(conversation: Conversation, context: unknown): Promise<EntryId | null> {
+    if (typeof conversation.entries === "function") {
+      try {
+        const page = await conversation.entries({}, 1, undefined, context as never);
+        const newest = page.items[0];
+        if (newest) return newest.id;
+        return null;
+      } catch {
+        // Fall through to full context read if entries() is unavailable or throws.
+      }
+    }
     const view = await this.readContext(conversation, context);
     const last = view?.entries[view.entries.length - 1];
     return last ? last.id : null;

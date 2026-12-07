@@ -2,18 +2,28 @@ import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as
 import { ChevronRight, Maximize2, Minimize2, RotateCcw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
+import {
+  applyWorkerProgressToThreads,
+  resolveBuddyVisualState,
+  type ActiveThreadProgress,
+} from '@opc/shared/buddyActions';
 import type { AssistantActivity, AssistantActivityPhase } from '@opc/shared/ipc';
 import { useUiPrefs } from '@/shared/prefs/useUiPrefs';
 import type { BuddyPosition } from '@/shared/theme/types';
 import { subscribeBuddySignal } from '@/shared/ui/buddyEvents';
 import { BuddyMark } from '@/shared/ui/BuddyMark';
+import { BuddyStatusBubble } from './BuddyStatusBubble';
 import {
   AMBIENT_BUBBLE_KEYS,
+  buildLiveStatusBubble,
   BUSY_PHASES,
+  isCelebrationOverridden,
   NEXT_SIZE,
   POKE_BUBBLE_KEYS,
-  resolveBuddyClip,
+  resolveDisplayedBuddyBubble,
+  shouldCelebratePhaseTransition,
   SIZE_PIXELS,
+  useSmoothedBuddyVisualState,
   type BuddyBubble,
 } from './buddyLogic';
 
@@ -59,8 +69,11 @@ export function BuddyCompanion({ activity, hidden = false, isOnChatPage }: Buddy
     w: typeof window !== 'undefined' ? window.innerWidth : 1280,
     h: typeof window !== 'undefined' ? window.innerHeight : 800,
   }));
-  const [runningWorkers, setRunningWorkers] = useState<Record<string, true>>({});
+  const [activeThreads, setActiveThreads] = useState<Record<string, ActiveThreadProgress>>({});
   const [listening, setListening] = useState(false);
+  const [voiceRecording, setVoiceRecording] = useState(false);
+  const [ttsSpeaking, setTtsSpeaking] = useState(false);
+  const [sleeping, setSleeping] = useState(false);
   const [fileDragging, setFileDragging] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -90,10 +103,16 @@ export function BuddyCompanion({ activity, hidden = false, isOnChatPage }: Buddy
   } | null>(null);
 
   const phase: AssistantActivityPhase = activity?.phase ?? 'idle';
-  const runningWorkerCount = Object.keys(runningWorkers).length;
+  const runningWorkerCount = Object.keys(activeThreads).length;
   const isPeek = companion.dock === 'peek';
   const busyNowRef = useRef(false);
   busyNowRef.current = flustered || runningWorkerCount > 0 || BUSY_PHASES.has(phase);
+  const phaseRef = useRef<AssistantActivityPhase>(phase);
+  phaseRef.current = phase;
+  const voiceRecordingRef = useRef(voiceRecording);
+  voiceRecordingRef.current = voiceRecording;
+  const ttsSpeakingRef = useRef(ttsSpeaking);
+  ttsSpeakingRef.current = ttsSpeaking;
   const baseSize = SIZE_PIXELS[companion.size];
   const effectiveSize = viewport.w < 960 ? Math.min(baseSize, 120) : baseSize;
 
@@ -159,28 +178,45 @@ export function BuddyCompanion({ activity, hidden = false, isOnChatPage }: Buddy
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Track live background worker tasks.
+  const clearCelebration = useCallback(() => {
+    if (celebrateTimerRef.current !== null) {
+      window.clearTimeout(celebrateTimerRef.current);
+      celebrateTimerRef.current = null;
+    }
+    setCelebrating(false);
+    if (bubbleTimerRef.current !== null) {
+      window.clearTimeout(bubbleTimerRef.current);
+      bubbleTimerRef.current = null;
+    }
+    setBubble(null);
+  }, []);
+
+  // Track live background worker tasks + active tool semantics.
   useEffect(() => {
     const onProgress = window.opc?.work?.onProgress;
     if (!onProgress) return undefined;
     return onProgress((event) => {
-      setRunningWorkers((current) => {
-        const isRunning = event.state === 'running';
-        const alreadyRunning = Boolean(current[event.threadId]);
-        if (isRunning === alreadyRunning) return current;
-        if (isRunning) return { ...current, [event.threadId]: true };
-        const next = { ...current };
-        delete next[event.threadId];
-        return next;
-      });
+      if (event.state === 'running' && event.phase === 'tool_start') {
+        clearCelebration();
+      }
+      setActiveThreads((current) => applyWorkerProgressToThreads(current, event));
     });
-  }, []);
+  }, [clearCelebration]);
 
-  // Celebrate when background workers finish a batch.
+  // Celebrate when background workers finish a batch unless Buddy already entered a higher-priority live state.
   useEffect(() => {
     const prev = prevWorkerCountRef.current;
     prevWorkerCountRef.current = runningWorkerCount;
-    if (prev > 0 && runningWorkerCount === 0) {
+    if (
+      prev > 0 &&
+      runningWorkerCount === 0 &&
+      !isCelebrationOverridden({
+        phase: phaseRef.current,
+        runningWorkerCount: 0,
+        voiceRecording: voiceRecordingRef.current,
+        ttsSpeaking: ttsSpeakingRef.current,
+      })
+    ) {
       triggerCelebration({
         text: t(isOnChatPage ? 'buddy.bubble.completed' : 'buddy.bubble.completedAway'),
         actionRoute: isOnChatPage ? undefined : '/chat',
@@ -220,7 +256,19 @@ export function BuddyCompanion({ activity, hidden = false, isOnChatPage }: Buddy
         setFileDragging(false);
         return;
       }
+      if (signal.kind === 'voice') {
+        const rec = signal.state === 'recording';
+        setVoiceRecording(rec);
+        if (rec) clearCelebration();
+        return;
+      }
+      if (signal.kind === 'tts') {
+        setTtsSpeaking(signal.speaking);
+        if (signal.speaking) clearCelebration();
+        return;
+      }
       if (signal.kind === 'brand-summon') {
+        setSleeping(false);
         const wasPeek = useUiPrefs.getState().buddyCompanion.dock === 'peek';
         if (wasPeek) {
           updateBuddyCompanion({ dock: 'floating' });
@@ -237,41 +285,45 @@ export function BuddyCompanion({ activity, hidden = false, isOnChatPage }: Buddy
         }
       }
     });
-  }, [showBubble, t, updateBuddyCompanion]);
+  }, [clearCelebration, showBubble, t, updateBuddyCompanion]);
 
-  // React to assistant phase transitions with targeted micro-bubbles & celebratory jumps.
+  // Immediately clear any lingering completion celebration when a higher-priority live state begins.
+  useEffect(() => {
+    if (
+      celebrating &&
+      isCelebrationOverridden({
+        phase,
+        runningWorkerCount,
+        voiceRecording,
+        ttsSpeaking,
+      })
+    ) {
+      clearCelebration();
+    }
+  }, [celebrating, phase, runningWorkerCount, voiceRecording, ttsSpeaking, clearCelebration]);
+
+  // React to assistant completion / error phase transitions; live working states stay persistent via `visualState`.
   useEffect(() => {
     const prev = prevPhaseRef.current;
     prevPhaseRef.current = phase;
     if (prev === phase) return;
 
-    if (phase === 'thinking') {
-      showBubble({ text: t('buddy.bubble.thinking') }, 3400);
-    } else if (phase === 'organizing') {
-      showBubble({ text: t('buddy.bubble.organizing') }, 3200);
-    } else if (phase === 'waiting_user') {
-      showBubble(
-        {
-          text: t('buddy.bubble.waitingUser'),
-          actionRoute: isOnChatPage ? undefined : '/chat',
-        },
-        4200,
-      );
-    } else if (phase === 'working' || phase === 'delegating' || phase === 'typing') {
-      const text =
-        runningWorkerCount > 0
-          ? t('buddy.bubble.workingCount', { count: runningWorkerCount })
-          : t('buddy.bubble.working');
-      showBubble({ text }, 3600);
+    if (phase === 'waiting_user') {
+      clearCelebration();
     } else if (
-      (phase === 'completed' || phase === 'delivered' || phase === 'idle') &&
-      BUSY_PHASES.has(prev)
+      shouldCelebratePhaseTransition({
+        prev,
+        next: phase,
+        voiceRecording: voiceRecordingRef.current,
+        ttsSpeaking: ttsSpeakingRef.current,
+      })
     ) {
       triggerCelebration({
         text: t(isOnChatPage ? 'buddy.bubble.completed' : 'buddy.bubble.completedAway'),
         actionRoute: isOnChatPage ? undefined : '/chat',
       });
     } else if (phase === 'error') {
+      clearCelebration();
       setReplayNonce((n) => n + 1);
       showBubble(
         {
@@ -281,15 +333,92 @@ export function BuddyCompanion({ activity, hidden = false, isOnChatPage }: Buddy
         4200,
       );
     }
-  }, [phase, runningWorkerCount, isOnChatPage, showBubble, triggerCelebration, t]);
+  }, [phase, isOnChatPage, clearCelebration, showBubble, triggerCelebration, t]);
 
-  const resolvedClip = resolveBuddyClip({
-    flustered,
+  const rawVisualState = useMemo(
+    () =>
+      resolveBuddyVisualState({
+        phase,
+        activityToolName: activity?.toolName,
+        activityDetail: activity?.detail,
+        activeThreads,
+        flustered,
+        poked,
+        celebrating,
+        listening: listening || fileDragging || voiceRecording,
+        speaking: ttsSpeaking,
+        sleeping,
+      }),
+    [
+      phase,
+      activity?.toolName,
+      activity?.detail,
+      activeThreads,
+      flustered,
+      poked,
+      celebrating,
+      listening,
+      fileDragging,
+      voiceRecording,
+      ttsSpeaking,
+      sleeping,
+    ],
+  );
+  const visualState = useSmoothedBuddyVisualState(rawVisualState, flustered || poked);
+  const resolvedClip = visualState.clip;
+
+  // Transition into calm standing sleep after extended unbroken idle (~3 min).
+  useEffect(() => {
+    const canSleep =
+      companion.enabled &&
+      !hidden &&
+      !isPeek &&
+      !dragging &&
+      !hovered &&
+      !listening &&
+      !fileDragging &&
+      !voiceRecording &&
+      !ttsSpeaking &&
+      !poked &&
+      !flustered &&
+      !celebrating &&
+      phase === 'idle' &&
+      runningWorkerCount === 0;
+
+    if (!canSleep) {
+      setSleeping(false);
+      return undefined;
+    }
+    if (sleeping) return undefined;
+
+    const timer = window.setTimeout(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      setSleeping(true);
+      if (useUiPrefs.getState().buddyCompanion.bubbles) {
+        showBubble({ text: t('buddy.bubble.sleeping') }, 3600);
+      }
+    }, 180_000);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    companion.enabled,
+    hidden,
+    isPeek,
+    dragging,
+    hovered,
+    listening,
+    fileDragging,
+    voiceRecording,
+    ttsSpeaking,
     poked,
+    flustered,
     celebrating,
     phase,
     runningWorkerCount,
-  });
+    sleeping,
+    showBubble,
+    t,
+  ]);
 
   // Low-frequency ambient greeting when staying idle for a while.
   useEffect(() => {
@@ -317,6 +446,10 @@ export function BuddyCompanion({ activity, hidden = false, isOnChatPage }: Buddy
   }, [companion.enabled, companion.bubbles, hidden, isPeek, dragging, resolvedClip, showBubble, t]);
 
   const handleTap = useCallback(() => {
+    const wasSleeping = sleeping;
+    if (wasSleeping) {
+      setSleeping(false);
+    }
     if (isPeek) {
       updateBuddyCompanion({ dock: 'floating' });
       if (pokeTimerRef.current !== null) window.clearTimeout(pokeTimerRef.current);
@@ -357,13 +490,15 @@ export function BuddyCompanion({ activity, hidden = false, isOnChatPage }: Buddy
     if (pokeTimerRef.current !== null) window.clearTimeout(pokeTimerRef.current);
     setPoked(true);
     setReplayNonce((n) => n + 1);
-    const key = POKE_BUBBLE_KEYS[Math.floor(Math.random() * POKE_BUBBLE_KEYS.length)]!;
+    const key = wasSleeping
+      ? 'buddy.bubble.wakeFromSleep'
+      : POKE_BUBBLE_KEYS[Math.floor(Math.random() * POKE_BUBBLE_KEYS.length)]!;
     showBubble({ text: t(key) }, 3200);
     pokeTimerRef.current = window.setTimeout(() => {
       pokeTimerRef.current = null;
       setPoked(false);
     }, 3500);
-  }, [isPeek, showBubble, t, updateBuddyCompanion]);
+  }, [isPeek, showBubble, sleeping, t, updateBuddyCompanion]);
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -427,20 +562,42 @@ export function BuddyCompanion({ activity, hidden = false, isOnChatPage }: Buddy
     ? { right: 0, bottom: Math.max(40, Math.min(dockedPos.bottom, viewport.h - 44 - effectiveSize - 24)) }
     : (dragPos ?? dockedPos);
 
+  const rawLiveBubble: BuddyBubble | null = companion.bubbles
+    ? buildLiveStatusBubble(visualState, t, isOnChatPage ? undefined : '/chat')
+    : null;
+  const liveBubble: BuddyBubble | null = !bubble ? rawLiveBubble : null;
+
   const hoverStatusBubble: BuddyBubble | null =
-    !bubble && hovered && !isPeek && (runningWorkerCount > 0 || BUSY_PHASES.has(phase))
-      ? {
+    !bubble &&
+    !liveBubble &&
+    hovered &&
+    !isPeek &&
+    (runningWorkerCount > 0 || BUSY_PHASES.has(phase) || visualState.actionKind === 'sleeping')
+      ? buildLiveStatusBubble(
+          visualState,
+          t,
+          isOnChatPage ? undefined : '/chat',
+        ) ?? {
           text:
-            runningWorkerCount > 0
-              ? t('buddy.bubble.workingCount', { count: runningWorkerCount })
-              : t(`chat.activity.${phase}`),
+            visualState.actionKind === 'sleeping'
+              ? t('buddy.bubble.sleeping')
+              : runningWorkerCount > 0
+                ? t('buddy.bubble.workingCount', { count: runningWorkerCount })
+                : t(`chat.activity.${phase}`),
           actionRoute: isOnChatPage ? undefined : '/chat',
         }
       : null;
 
-  const displayedBubble = !dragging && !isPeek ? (bubble ?? hoverStatusBubble) : null;
+  const displayedBubble = resolveDisplayedBuddyBubble({
+    dragging,
+    isPeek,
+    celebrating,
+    transientBubble: bubble,
+    liveBubble: rawLiveBubble,
+    hoverBubble: hoverStatusBubble,
+  });
   const alignBubbleLeft = activePos.right < 110;
-  const showSparkles = !isPeek && (poked || celebrating);
+  const showSparkles = !isPeek && (poked || (celebrating && !rawLiveBubble));
 
   return (
     <div
@@ -461,33 +618,15 @@ export function BuddyCompanion({ activity, hidden = false, isOnChatPage }: Buddy
       aria-live="polite"
     >
       {displayedBubble ? (
-        displayedBubble.actionRoute ? (
-          <button
-            type="button"
-            data-buddy-control="true"
-            onClick={() => {
-              const target = displayedBubble.actionRoute;
-              setBubble(null);
-              if (target) navigate(target);
-            }}
-            className={[
-              'buddy-companion-bubble buddy-companion-bubble-action pointer-events-auto',
-              alignBubbleLeft ? 'right-1' : 'left-1/2 -translate-x-1/2',
-            ].join(' ')}
-          >
-            <span>{displayedBubble.text}</span>
-          </button>
-        ) : (
-          <div
-            role="status"
-            className={[
-              'buddy-companion-bubble pointer-events-none',
-              alignBubbleLeft ? 'right-1' : 'left-1/2 -translate-x-1/2',
-            ].join(' ')}
-          >
-            <span>{displayedBubble.text}</span>
-          </div>
-        )
+        <BuddyStatusBubble
+          bubble={displayedBubble}
+          actionKind={visualState.actionKind}
+          alignRightEdge={alignBubbleLeft}
+          onActionClick={(target) => {
+            setBubble(null);
+            navigate(target);
+          }}
+        />
       ) : null}
 
       {showSparkles ? (
@@ -523,6 +662,7 @@ export function BuddyCompanion({ activity, hidden = false, isOnChatPage }: Buddy
         <BuddyMark
           size="fill"
           phase={phase}
+          actionKind={visualState.actionKind}
           animated
           lookAt={!isPeek && !dragging}
           clipOverride={resolvedClip}

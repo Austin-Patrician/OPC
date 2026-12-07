@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpDown,
   Check,
+  CheckSquare,
   Download,
   Eye,
   FolderOpen,
@@ -14,27 +15,46 @@ import {
   RefreshCw,
   Search,
   Share2,
+  Trash2,
   Volume2,
   X,
 } from 'lucide-react';
 import { formatFileSize } from '@opc/shared/fileIcons';
-import type { DocPreviewOpenResult, DocPreviewSource } from '@opc/shared/ipc';
+import {
+  buildLibraryDeleteConfirmPayload,
+  executeLibraryDeletion,
+  isLibraryTaskArtifact,
+  normalizeArtifactRelPath,
+} from '@opc/shared';
+import type {
+  ArtifactBatchDeleteResult,
+  ArtifactDeleteResult,
+  DocPreviewOpenResult,
+  DocPreviewSource,
+} from '@opc/shared/ipc';
 import { useDockVisible, useOpenDrawer } from '../app/MobileShell';
 import { useRemote } from '../app/RemoteContext';
 import { BuddyHeaderStage } from '../components/BuddyHeaderStage';
 import { classifyMediaFileName } from '../components/MessageBlocks';
 import { hapticTap } from '../native/androidBridge';
 import { DocPreviewDialog } from '../shared/DocPreviewDialog';
+import { mediaUrlCache } from '../shared/mediaUrlCache';
 import { MobileFileIcon } from '../shared/MobileFileIcon';
+import {
+  MobileLibraryDeleteDialog,
+  type MobileLibraryDeleteConfirmPayload,
+} from '../shared/MobileLibraryDeleteDialog';
 import {
   MobileMediaPreviewDialog,
   type MobileMediaPreviewItem,
 } from '../shared/MobileMediaPreviewDialog';
 import {
   decodeBase64ToBytes,
+  readLibraryHiddenKeys,
   readLibraryPins,
   shareOrCopyItem,
   triggerFileDownload,
+  writeLibraryHiddenKeys,
   writeLibraryPins,
 } from '../shared/mobileFileActions';
 import { useMobileI18n } from '../shared/mobileI18n';
@@ -57,6 +77,13 @@ export interface LibraryMenuCopy {
   pin: string;
   unpin: string;
   share: string;
+  batchManage: string;
+  done: string;
+  selectAll: string;
+  deselectAll: string;
+  deleteSelected: string;
+  moveToTrash: string;
+  removeFromLibrary: string;
 }
 
 /** Localized labels for Library top-right `•••` sort/filter menu and per-row `⋮` action menus. */
@@ -75,6 +102,13 @@ export function getLibraryMenuCopy(isEn: boolean): LibraryMenuCopy {
       pin: 'Pin',
       unpin: 'Unpin',
       share: 'Share',
+      batchManage: 'Select items',
+      done: 'Done',
+      selectAll: 'Select all',
+      deselectAll: 'Deselect all',
+      deleteSelected: 'Delete selected',
+      moveToTrash: 'Move to Trash',
+      removeFromLibrary: 'Remove from Library',
     };
   }
   return {
@@ -90,6 +124,13 @@ export function getLibraryMenuCopy(isEn: boolean): LibraryMenuCopy {
     pin: '置顶',
     unpin: '取消置顶',
     share: '分享',
+    batchManage: '批量管理',
+    done: '完成',
+    selectAll: '全选',
+    deselectAll: '取消全选',
+    deleteSelected: '删除所选',
+    moveToTrash: '移到回收站',
+    removeFromLibrary: '从产出库移除',
   };
 }
 
@@ -99,6 +140,8 @@ interface LibraryFileEntry {
   subtitle: string;
   sizeBytes?: number;
   orderIndex: number;
+  taskId?: string;
+  relPath?: string;
   previewSource: DocPreviewSource;
 }
 
@@ -113,6 +156,7 @@ function LibraryFileRowMenu({
   onDownload,
   onTogglePin,
   onShare,
+  onDelete,
 }: {
   item: LibraryFileEntry;
   pinned: boolean;
@@ -120,10 +164,12 @@ function LibraryFileRowMenu({
   onDownload: () => void;
   onTogglePin: () => void;
   onShare: () => void;
+  onDelete: () => void;
 }) {
   const { isEn, t } = useMobileI18n();
   const copy = getLibraryMenuCopy(isEn);
   const menu = useAnchoredPopover('below', 'end');
+  const isArtifact = isLibraryTaskArtifact(item);
 
   return (
     <>
@@ -200,6 +246,19 @@ function LibraryFileRowMenu({
             <Share2 size={17} strokeWidth={1.85} className="text-[var(--m-ink-secondary)]" />
             <span>{copy.share}</span>
           </button>
+          <div className="mx-2 my-1 h-px bg-[var(--m-border)]" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              menu.close();
+              onDelete();
+            }}
+            className="flex h-10.5 w-full items-center gap-3 rounded-2xl px-3 text-left text-[14.5px] font-medium text-[var(--m-danger)] transition active:bg-red-500/10"
+          >
+            <Trash2 size={17} strokeWidth={1.85} />
+            <span>{isArtifact ? copy.moveToTrash : copy.removeFromLibrary}</span>
+          </button>
         </div>,
       )}
     </>
@@ -210,12 +269,18 @@ function LibraryMediaTile({
   item,
   pinned,
   autoLoad,
+  selectMode,
+  selected,
   onSelect,
+  onToggleSelect,
 }: {
   item: LibraryMediaEntry;
   pinned: boolean;
   autoLoad: boolean;
+  selectMode: boolean;
+  selected: boolean;
   onSelect: () => void;
+  onToggleSelect: () => void;
 }) {
   const { bridge, connection } = useRemote();
   const { isEn, t } = useMobileI18n();
@@ -250,11 +315,15 @@ function LibraryMediaTile({
     <button
       type="button"
       aria-label={t(`预览${mediaTypeLabel} ${item.title}`, `Preview ${mediaTypeLabel} ${item.title}`)}
+      aria-pressed={selectMode ? selected : undefined}
       onClick={() => {
         void hapticTap('light');
-        onSelect();
+        if (selectMode) onToggleSelect();
+        else onSelect();
       }}
-      className="relative aspect-square w-full overflow-hidden rounded-[20px] bg-[var(--m-surface-muted)] text-left transition active:scale-[0.97]"
+      className={`relative aspect-square w-full overflow-hidden rounded-[20px] bg-[var(--m-surface-muted)] text-left transition active:scale-[0.97] ${
+        selectMode && selected ? 'ring-2 ring-[var(--m-accent)]' : ''
+      }`}
     >
       {item.kind === 'audio' ? (
         <div className="flex size-full flex-col items-center justify-center gap-2 bg-[var(--m-surface-muted)] px-2.5 text-center">
@@ -311,6 +380,19 @@ function LibraryMediaTile({
           <Pin size={12} />
         </span>
       ) : null}
+
+      {selectMode ? (
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none absolute top-2 left-2 inline-flex size-6 items-center justify-center rounded-full border transition ${
+            selected
+              ? 'border-[var(--m-accent)] bg-[var(--m-accent)] text-white shadow-[var(--m-shadow-card)]'
+              : 'border-white/75 bg-black/40 text-transparent backdrop-blur-xs'
+          }`}
+        >
+          <Check size={13} strokeWidth={2.6} />
+        </span>
+      ) : null}
     </button>
   );
 }
@@ -329,6 +411,13 @@ export function MobileLibraryPage() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [pinnedKeys, setPinnedKeys] = useState<string[]>(readLibraryPins);
+  const [hiddenKeys, setHiddenKeys] = useState<string[]>(readLibraryHiddenKeys);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
+  const [pendingDeleteEntries, setPendingDeleteEntries] = useState<
+    Array<LibraryFileEntry | LibraryMediaEntry> | null
+  >(null);
+  const [deleting, setDeleting] = useState(false);
   const [previewDoc, setPreviewDoc] = useState<{
     key: string;
     source: DocPreviewSource;
@@ -376,17 +465,22 @@ export function MobileLibraryPage() {
   const { fileEntries, mediaEntries } = useMemo(() => {
     const files: LibraryFileEntry[] = [];
     const media: LibraryMediaEntry[] = [];
-    const seen = new Set<string>();
+    const seen = new Set<string>(hiddenKeys);
+    const taskArtifactsById = new Map<string, Set<string>>();
     let order = 0;
 
     // 1. Task artifacts (newest updated tasks first)
     const sortedTasks = [...tasks].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
     for (const task of sortedTasks) {
+      const artifactPaths = new Set<string>();
+      taskArtifactsById.set(task.id, artifactPaths);
       for (const art of task.artifacts ?? []) {
-        const name = art.relPath.split(/[\\/]/).pop() || art.relPath;
+        const relPath = normalizeArtifactRelPath(art.relPath);
+        artifactPaths.add(relPath);
+        const name = relPath.split(/[\\/]/).pop() || relPath;
         const mediaKind = classifyMediaFileName(name);
         if (mediaKind) {
-          const mediaKey = `media:artifact:${task.id}:${art.relPath}`;
+          const mediaKey = `media:artifact:${task.id}:${relPath}`;
           if (seen.has(mediaKey)) continue;
           seen.add(mediaKey);
           media.push({
@@ -394,13 +488,13 @@ export function MobileLibraryPage() {
             kind: mediaKind,
             title: name,
             subtitle: task.title || t('任务交付媒体', 'Task media'),
-            cacheKey: `${mediaKind}:artifact:${task.id}:${art.relPath}`,
+            cacheKey: `${mediaKind}:artifact:${task.id}:${relPath}`,
             taskId: task.id,
-            relPath: art.relPath,
+            relPath,
             orderIndex: order++,
           });
         } else {
-          const docKey = `doc:artifact:${task.id}:${art.relPath}`;
+          const docKey = `doc:artifact:${task.id}:${relPath}`;
           if (seen.has(docKey)) continue;
           seen.add(docKey);
           files.push({
@@ -409,15 +503,23 @@ export function MobileLibraryPage() {
             subtitle: task.title || t('任务交付产物', 'Task deliverable'),
             sizeBytes: art.bytes,
             orderIndex: order++,
+            taskId: task.id,
+            relPath,
             previewSource: {
               kind: 'artifact',
               taskId: task.id,
-              relPath: art.relPath,
+              relPath,
             },
           });
         }
       }
     }
+
+    const isDeletedKnownTaskArtifact = (taskId?: string, relPath?: string): boolean => {
+      if (!taskId || !relPath) return false;
+      const knownPaths = taskArtifactsById.get(taskId);
+      return Boolean(knownPaths && !knownPaths.has(relPath));
+    };
 
     // 2. Chat conversation file blocks, media blocks, and attachments (newest messages first)
     const conv = chatSnapshot?.conversations[0];
@@ -425,11 +527,13 @@ export function MobileLibraryPage() {
     for (const msg of messages) {
       for (const block of msg.content ?? []) {
         if (block.type === 'file') {
-          const rawName = block.name || block.source.relPath;
+          const relPath = normalizeArtifactRelPath(block.source.relPath);
+          if (isDeletedKnownTaskArtifact(block.source.taskId, relPath)) continue;
+          const rawName = block.name || relPath;
           const name = rawName.split(/[\\/]/).pop() || rawName;
           const mediaKind = classifyMediaFileName(name);
           if (mediaKind) {
-            const mediaKey = `media:artifact:${block.source.taskId}:${block.source.relPath}`;
+            const mediaKey = `media:artifact:${block.source.taskId}:${relPath}`;
             if (seen.has(mediaKey)) continue;
             seen.add(mediaKey);
             media.push({
@@ -437,13 +541,13 @@ export function MobileLibraryPage() {
               kind: mediaKind,
               title: name,
               subtitle: block.title || t('对话生成媒体', 'Chat media'),
-              cacheKey: `${mediaKind}:artifact:${block.source.taskId}:${block.source.relPath}`,
+              cacheKey: `${mediaKind}:artifact:${block.source.taskId}:${relPath}`,
               taskId: block.source.taskId,
-              relPath: block.source.relPath,
+              relPath,
               orderIndex: order++,
             });
           } else {
-            const docKey = `doc:artifact:${block.source.taskId}:${block.source.relPath}`;
+            const docKey = `doc:artifact:${block.source.taskId}:${relPath}`;
             if (seen.has(docKey)) continue;
             seen.add(docKey);
             files.push({
@@ -451,10 +555,12 @@ export function MobileLibraryPage() {
               name,
               subtitle: block.title || t('对话生成文件', 'Chat file'),
               orderIndex: order++,
+              taskId: block.source.taskId,
+              relPath,
               previewSource: {
                 kind: 'artifact',
                 taskId: block.source.taskId,
-                relPath: block.source.relPath,
+                relPath,
               },
             });
           }
@@ -464,9 +570,11 @@ export function MobileLibraryPage() {
           const taskId = !isUrl
             ? (block.source as { type: 'artifact'; taskId: string; relPath: string }).taskId
             : undefined;
-          const relPath = !isUrl
+          const rawRelPath = !isUrl
             ? (block.source as { type: 'artifact'; taskId: string; relPath: string }).relPath
             : undefined;
+          const relPath = rawRelPath ? normalizeArtifactRelPath(rawRelPath) : undefined;
+          if (!isUrl && isDeletedKnownTaskArtifact(taskId, relPath)) continue;
           const mediaKey = isUrl ? `media:url:${url}` : `media:artifact:${taskId}:${relPath}`;
           if (seen.has(mediaKey)) continue;
           seen.add(mediaKey);
@@ -535,7 +643,7 @@ export function MobileLibraryPage() {
     }
 
     return { fileEntries: files, mediaEntries: media };
-  }, [chatSnapshot?.conversations, t, tasks]);
+  }, [chatSnapshot?.conversations, hiddenKeys, t, tasks]);
 
   const pinSet = useMemo(() => new Set(pinnedKeys), [pinnedKeys]);
   const lower = query.trim().toLowerCase();
@@ -573,6 +681,139 @@ export function MobileLibraryPage() {
       return a.orderIndex - b.orderIndex;
     });
   }, [lang, lower, mediaEntries, pinSet, sortMode]);
+
+  const activeItems = useMemo(
+    () => (tab === 'files' ? visibleFiles : visibleMedia),
+    [tab, visibleFiles, visibleMedia],
+  );
+
+  const selectedEntries = useMemo(
+    () => activeItems.filter((item) => selectedKeys.has(item.key)),
+    [activeItems, selectedKeys],
+  );
+
+  const allSelected = activeItems.length > 0 && selectedEntries.length === activeItems.length;
+
+  const switchTab = useCallback((nextTab: LibraryTab) => {
+    setTab(nextTab);
+    setSelectedKeys(new Set());
+  }, []);
+
+  const toggleSelectKey = useCallback((key: string) => {
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  const toggleSelectAll = useCallback(() => {
+    if (activeItems.length === 0) return;
+    setSelectedKeys((prev) => {
+      const everyoneSelected = activeItems.every((item) => prev.has(item.key));
+      return everyoneSelected ? new Set() : new Set(activeItems.map((item) => item.key));
+    });
+  }, [activeItems]);
+
+  const exitSelectMode = useCallback(() => {
+    setSelectMode(false);
+    setSelectedKeys(new Set());
+  }, []);
+
+  const requestDeleteEntries = useCallback(
+    (entries: ReadonlyArray<LibraryFileEntry | LibraryMediaEntry>) => {
+      if (entries.length === 0 || deleting) return;
+      setPendingDeleteEntries([...entries]);
+    },
+    [deleting],
+  );
+
+  const confirmPayload = useMemo<MobileLibraryDeleteConfirmPayload | null>(
+    () => (pendingDeleteEntries ? buildLibraryDeleteConfirmPayload(pendingDeleteEntries) : null),
+    [pendingDeleteEntries],
+  );
+
+  const handleConfirmDelete = useCallback(async () => {
+    if (!pendingDeleteEntries || pendingDeleteEntries.length === 0 || deleting) return;
+    setDeleting(true);
+
+    const hadArtifacts = pendingDeleteEntries.some((entry) => isLibraryTaskArtifact(entry));
+    const result = await executeLibraryDeletion(pendingDeleteEntries, {
+      deleteOne: (taskId, relPath) =>
+        bridge.call<ArtifactDeleteResult>('artifacts.delete', { taskId, relPath }),
+      deleteBatch: (items) =>
+        bridge.call<ArtifactBatchDeleteResult>('artifacts.deleteBatch', { items }),
+    });
+
+    if (result.succeededCount > 0) {
+      for (const cacheKey of result.cacheKeysToEvict) {
+        mediaUrlCache.delete(cacheKey);
+      }
+
+      setHiddenKeys((prev) => {
+        const next = Array.from(new Set([...prev, ...result.keysToHide]));
+        writeLibraryHiddenKeys(next);
+        return next;
+      });
+
+      setPinnedKeys((prev) => {
+        if (!prev.some((key) => result.deletedEntryKeys.has(key))) return prev;
+        const next = prev.filter((key) => !result.deletedEntryKeys.has(key));
+        writeLibraryPins(next);
+        return next;
+      });
+
+      setPreviewDoc((prev) => (prev && result.deletedEntryKeys.has(prev.key) ? null : prev));
+      setPreviewMedia((prev) => (prev && result.deletedEntryKeys.has(prev.key) ? null : prev));
+
+      if (hadArtifacts && result.succeededCount > 0) {
+        void refreshTasks();
+      }
+    }
+
+    if (result.failedCount === 0) {
+      setSelectMode(false);
+      setSelectedKeys(new Set());
+    } else {
+      setSelectedKeys(result.failedKeys);
+    }
+
+    setPendingDeleteEntries(null);
+    setDeleting(false);
+
+    switch (result.outcome) {
+      case 'failed':
+        showToast(t('删除失败', 'Delete failed'));
+        break;
+      case 'single-trashed':
+        showToast(t('已移入电脑回收站', 'Moved to desktop Trash'));
+        break;
+      case 'single-removed':
+        showToast(t('已从产出库移除', 'Removed from Library'));
+        break;
+      case 'batch-all':
+        showToast(
+          t(`已清理 ${result.succeededCount} 项`, `Removed ${result.succeededCount} items`),
+        );
+        break;
+      case 'batch-partial':
+        showToast(
+          t(
+            `已清理 ${result.succeededCount} 项，${result.failedCount} 项失败`,
+            `Removed ${result.succeededCount} items (${result.failedCount} failed)`,
+          ),
+        );
+        break;
+    }
+  }, [bridge, deleting, pendingDeleteEntries, refreshTasks, showToast, t]);
+
+  const activePreviewDoc =
+    previewDoc && fileEntries.some((item) => item.key === previewDoc.key) ? previewDoc : null;
+  const activePreviewMedia =
+    previewMedia && mediaEntries.some((item) => item.key === previewMedia.key)
+      ? previewMedia
+      : null;
 
   const downloadFileEntry = useCallback(
     async (item: LibraryFileEntry) => {
@@ -704,6 +945,22 @@ export function MobileLibraryPage() {
             {sortMode === 'name' ? <Check size={16} className="text-[var(--m-ink)]" /> : null}
           </button>
 
+          <button
+            type="button"
+            role="menuitem"
+            aria-disabled={!selectMode && activeItems.length === 0}
+            onClick={() => {
+              if (!selectMode && activeItems.length === 0) return;
+              headerMenu.close();
+              if (selectMode) exitSelectMode();
+              else setSelectMode(true);
+            }}
+            className="flex h-11 w-full items-center gap-3 rounded-2xl px-3 text-left text-[15px] font-medium text-[var(--m-ink)] transition active:bg-[var(--m-surface-hover)] aria-disabled:cursor-not-allowed aria-disabled:opacity-45"
+          >
+            <CheckSquare size={17} strokeWidth={1.85} className="text-[var(--m-ink-secondary)]" />
+            <span>{selectMode ? menuCopy.done : menuCopy.batchManage}</span>
+          </button>
+
           <div className="mx-2 my-1 h-px bg-[var(--m-border)]" />
 
           <button
@@ -711,6 +968,8 @@ export function MobileLibraryPage() {
             role="menuitem"
             onClick={() => {
               headerMenu.close();
+              setPinnedKeys(readLibraryPins());
+              setHiddenKeys(readLibraryHiddenKeys());
               void refreshTasks();
               void refreshChat?.();
               showToast(t('正在刷新产出库…', 'Refreshing library…'));
@@ -783,7 +1042,7 @@ export function MobileLibraryPage() {
               aria-selected={tab === 'files'}
               onClick={() => {
                 void hapticTap('light');
-                setTab('files');
+                switchTab('files');
               }}
               className={`h-full rounded-full text-[15px] transition active:scale-[0.98] ${
                 tab === 'files'
@@ -799,7 +1058,7 @@ export function MobileLibraryPage() {
               aria-selected={tab === 'media'}
               onClick={() => {
                 void hapticTap('light');
-                setTab('media');
+                switchTab('media');
               }}
               className={`h-full rounded-full text-[15px] transition active:scale-[0.98] ${
                 tab === 'media'
@@ -810,6 +1069,56 @@ export function MobileLibraryPage() {
               {t('媒体', 'Media')}
             </button>
           </div>
+
+          {selectMode ? (
+            <div
+              role="toolbar"
+              aria-label={menuCopy.batchManage}
+              className="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-[22px] border border-[var(--m-border)] bg-[var(--m-surface)] px-3.5 py-2.5 shadow-[var(--m-shadow-card)]"
+            >
+              <div className="flex items-center gap-2.5">
+                <span className="text-[13px] font-medium text-[var(--m-ink)] tabular-nums">
+                  {t(`已选 ${selectedEntries.length} 项`, `${selectedEntries.length} selected`)}
+                </span>
+                <button
+                  type="button"
+                  aria-disabled={activeItems.length === 0}
+                  onClick={() => {
+                    void hapticTap('light');
+                    toggleSelectAll();
+                  }}
+                  className="rounded-xl px-2 py-1 text-[12.5px] font-medium text-[var(--m-ink-secondary)] active:bg-[var(--m-surface-hover)] aria-disabled:opacity-45"
+                >
+                  {allSelected ? menuCopy.deselectAll : menuCopy.selectAll}
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  aria-disabled={selectedEntries.length === 0 || deleting}
+                  onClick={() => {
+                    if (selectedEntries.length === 0 || deleting) return;
+                    void hapticTap('light');
+                    requestDeleteEntries(selectedEntries);
+                  }}
+                  className="inline-flex h-8.5 items-center gap-1.5 rounded-xl bg-[var(--m-danger)] px-3 text-[12.5px] font-semibold text-white transition active:brightness-95 aria-disabled:opacity-45"
+                >
+                  <Trash2 size={13.5} strokeWidth={2} />
+                  <span>{menuCopy.deleteSelected}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void hapticTap('light');
+                    exitSelectMode();
+                  }}
+                  className="inline-flex h-8.5 items-center rounded-xl border border-[var(--m-border)] bg-[var(--m-surface-muted)] px-3 text-[12.5px] font-medium text-[var(--m-ink)]"
+                >
+                  {menuCopy.done}
+                </button>
+              </div>
+            </div>
+          ) : null}
 
           {tab === 'files' ? (
             visibleFiles.length === 0 ? (
@@ -834,15 +1143,25 @@ export function MobileLibraryPage() {
                 {visibleFiles.map((item) => {
                   const ext = item.name.includes('.') ? item.name.split('.').pop() : undefined;
                   const pinned = pinSet.has(item.key);
+                  const selected = selectedKeys.has(item.key);
                   return (
                     <div
                       key={item.key}
-                      className="flex min-h-[66px] items-center gap-2 rounded-2xl px-1.5 py-2 transition active:bg-[var(--m-surface-hover)]"
+                      className={`flex min-h-[66px] items-center gap-2 rounded-2xl px-1.5 py-2 transition ${
+                        selectMode && selected
+                          ? 'bg-[var(--m-accent-soft)] ring-1 ring-[var(--m-accent)]/40'
+                          : 'active:bg-[var(--m-surface-hover)]'
+                      }`}
                     >
                       <button
                         type="button"
+                        aria-pressed={selectMode ? selected : undefined}
                         onClick={() => {
                           void hapticTap('light');
+                          if (selectMode) {
+                            toggleSelectKey(item.key);
+                            return;
+                          }
                           setPreviewDoc({
                             key: item.key,
                             source: item.previewSource,
@@ -851,6 +1170,18 @@ export function MobileLibraryPage() {
                         }}
                         className="flex min-w-0 flex-1 items-center gap-3.5 text-left"
                       >
+                        {selectMode ? (
+                          <span
+                            aria-hidden="true"
+                            className={`inline-flex size-5 shrink-0 items-center justify-center rounded-full border transition ${
+                              selected
+                                ? 'border-[var(--m-accent)] bg-[var(--m-accent)] text-white shadow-[var(--m-shadow-card)]'
+                                : 'border-[var(--m-border-strong)] bg-[var(--m-surface)] text-transparent'
+                            }`}
+                          >
+                            <Check size={12} strokeWidth={2.6} />
+                          </span>
+                        ) : null}
                         <MobileFileIcon
                           fileName={item.name}
                           extension={ext}
@@ -876,20 +1207,23 @@ export function MobileLibraryPage() {
                         </div>
                       </button>
 
-                      <LibraryFileRowMenu
-                        item={item}
-                        pinned={pinned}
-                        onPreview={() =>
-                          setPreviewDoc({
-                            key: item.key,
-                            source: item.previewSource,
-                            title: item.name,
-                          })
-                        }
-                        onDownload={() => void downloadFileEntry(item)}
-                        onTogglePin={() => togglePin(item.key)}
-                        onShare={() => void shareFileEntry(item)}
-                      />
+                      {!selectMode ? (
+                        <LibraryFileRowMenu
+                          item={item}
+                          pinned={pinned}
+                          onPreview={() =>
+                            setPreviewDoc({
+                              key: item.key,
+                              source: item.previewSource,
+                              title: item.name,
+                            })
+                          }
+                          onDownload={() => void downloadFileEntry(item)}
+                          onTogglePin={() => togglePin(item.key)}
+                          onShare={() => void shareFileEntry(item)}
+                          onDelete={() => requestDeleteEntries([item])}
+                        />
+                      ) : null}
                     </div>
                   );
                 })}
@@ -920,7 +1254,10 @@ export function MobileLibraryPage() {
                   item={item}
                   pinned={pinSet.has(item.key)}
                   autoLoad={autoLoadMedia}
+                  selectMode={selectMode}
+                  selected={selectedKeys.has(item.key)}
                   onSelect={() => setPreviewMedia(item)}
+                  onToggleSelect={() => toggleSelectKey(item.key)}
                 />
               ))}
             </div>
@@ -929,18 +1266,39 @@ export function MobileLibraryPage() {
       </div>
 
       <DocPreviewDialog
-        source={previewDoc?.source ?? null}
-        title={previewDoc?.title}
-        pinned={previewDoc ? pinSet.has(previewDoc.key) : false}
-        onTogglePin={previewDoc ? () => togglePin(previewDoc.key, true) : undefined}
+        source={activePreviewDoc?.source ?? null}
+        title={activePreviewDoc?.title}
+        pinned={activePreviewDoc ? pinSet.has(activePreviewDoc.key) : false}
+        onTogglePin={activePreviewDoc ? () => togglePin(activePreviewDoc.key, true) : undefined}
+        onDelete={
+          activePreviewDoc
+            ? () => {
+                const entry = fileEntries.find((item) => item.key === activePreviewDoc.key);
+                if (entry) requestDeleteEntries([entry]);
+              }
+            : undefined
+        }
         onClose={() => setPreviewDoc(null)}
       />
 
       <MobileMediaPreviewDialog
-        item={previewMedia}
-        pinned={previewMedia ? pinSet.has(previewMedia.key) : false}
-        onTogglePin={previewMedia ? () => togglePin(previewMedia.key, true) : undefined}
+        item={activePreviewMedia}
+        pinned={activePreviewMedia ? pinSet.has(activePreviewMedia.key) : false}
+        onTogglePin={activePreviewMedia ? () => togglePin(activePreviewMedia.key, true) : undefined}
+        onDelete={(target) => {
+          const entry = mediaEntries.find((item) => item.key === target.key);
+          if (entry) requestDeleteEntries([entry]);
+        }}
         onClose={() => setPreviewMedia(null)}
+      />
+
+      <MobileLibraryDeleteDialog
+        payload={confirmPayload}
+        deleting={deleting}
+        onConfirm={() => void handleConfirmDelete()}
+        onCancel={() => {
+          if (!deleting) setPendingDeleteEntries(null);
+        }}
       />
 
       {toast ? (

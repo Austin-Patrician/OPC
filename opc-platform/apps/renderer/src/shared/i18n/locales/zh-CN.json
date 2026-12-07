@@ -65,6 +65,7 @@
       "date": "日期",
       "dateRange": "时间范围",
       "page": "第 {{page}} 页",
+      "pageWithTotal": "第 {{page}} / {{totalPages}} 页 · 共 {{total}} 条",
       "previousPage": "上一页",
       "nextPage": "下一页",
       "sender": "发送者",
@@ -85,6 +86,12 @@
       "nextMonth": "下个月",
       "noResults": "没有找到匹配的消息",
       "loadMore": "加载更多",
+      "matchBarLabel": "消息内搜索高亮定位",
+      "matchCount": "{{current}} / {{total}}",
+      "matchNotVisible": "已定位到该消息",
+      "prevMatch": "上一处命中",
+      "nextMatch": "下一处命中",
+      "clearHighlight": "清除高亮 (Esc)",
       "kind": {
         "text": "文本消息",
         "system": "系统消息"
@@ -3068,9 +3075,18 @@
     "bubble": {
       "thinking": "我想想怎么安排最顺手…",
       "organizing": "正在梳理结果…",
-      "working": "正在敲键盘处理中…",
+      "working": "正在后台处理中…",
       "workingCount": "正在并发推进 {{count}} 项任务…",
+      "videoGen": "正在为你生成视频 🎬",
+      "imageGen": "正在灵感绘图中 🎨",
+      "searching": "正在联网检索资料 🔍",
+      "readingDocs": "正在翻阅整理文档 📄",
+      "coding": "正在编写调试代码 💻",
+      "speaking": "正在语音播报中 🎙️",
+      "listening": "正在认真倾听… 🎧",
       "waitingUser": "等你确认一下哦~",
+      "sleeping": "Zzz… 有事随时叫醒我 💤",
+      "wakeFromSleep": "嗯哼~ 醒来啦！随时吩咐 🐾",
       "completed": "搞定啦！",
       "completedAway": "刚才的任务搞定啦，点我查看 →",
       "error": "哎呀，遇到点小状况…",
@@ -3336,7 +3352,34 @@
       "pin": "置顶",
       "unpin": "取消置顶",
       "copyName": "复制名称",
-      "reload": "重新加载"
+      "reload": "重新加载",
+      "delete": "删除",
+      "remove": "移除",
+      "deleteFor": "删除 {{name}}",
+      "moveToTrash": "移到回收站",
+      "moveToTrashCount": "移到回收站（{{count}}）",
+      "removeFromLibrary": "从产出库移除",
+      "removeFromLibraryCount": "从产出库移除（{{count}}）",
+      "confirmDeleteCount": "确认清理（{{count}}）",
+      "batchManage": "批量管理",
+      "selectAll": "全选",
+      "deselectAll": "取消全选",
+      "selectedCount": "已选 {{count}} 项",
+      "deleteSelected": "删除所选",
+      "done": "完成"
+    },
+    "deleteConfirm": {
+      "singleFileTrashTitle": "将此文件移到回收站？",
+      "singleMediaTrashTitle": "将此媒体移到回收站？",
+      "singleTrashDesc": "「{{name}}」将移入系统回收站，可随时在回收站还原；聊天记录中的文字会保留，但该文件将无法再预览。",
+      "singleRemoveTitle": "从产出库移除？",
+      "singleRemoveDesc": "仅将「{{name}}」从产出库隐藏，不会删除电脑上的原文件，也不影响聊天记录。",
+      "batchTrashTitle": "将已选 {{count}} 项移到回收站？",
+      "batchTrashDesc": "所选任务产物将移入系统回收站，可随时在回收站还原；聊天记录中的文字会保留。",
+      "batchRemoveTitle": "从产出库移除已选 {{count}} 项？",
+      "batchRemoveDesc": "仅将所选条目从产出库隐藏，不会删除电脑上的原文件，也不影响聊天记录。",
+      "batchMixedTitle": "清理已选 {{count}} 项？",
+      "batchMixedDesc": "其中 {{artifacts}} 项任务产物将移入系统回收站；另外 {{references}} 项对话附件或外部媒体仅从产出库隐藏，不会删除电脑上的原文件。"
     },
     "sources": {
       "taskDeliverable": "任务交付产物",
@@ -3378,7 +3421,12 @@
       "saveFailed": "保存失败",
       "openFailed": "无法打开文件",
       "revealFailed": "无法在文件夹中定位",
-      "refreshed": "已刷新产出库"
+      "refreshed": "已刷新产出库",
+      "movedToTrash": "已移入系统回收站",
+      "removedFromLibrary": "已从产出库移除",
+      "batchDeleted": "已清理 {{count}} 项",
+      "batchDeletedPartial": "已清理 {{deleted}} 项，{{failed}} 项失败",
+      "deleteFailed": "删除失败"
     }
   }
 }

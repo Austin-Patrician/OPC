@@ -1,8 +1,17 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Activity, Loader2, RefreshCw, Square, X } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import {
+  resolveBuddyVisualState,
+  type BuddyActionKind,
+  type BuddyVisualState,
+} from '@opc/shared/buddyActions';
 import type { TaskTrace, WorkTask } from '@opc/shared/domain';
 import type { AssistantActivityPhase } from '@opc/shared/ipc';
+import {
+  subscribeMobileBuddySignal,
+  useSmoothedMobileBuddyVisualState,
+} from '../app/buddySignals';
 import { useBuddyListening, useRemote } from '../app/RemoteContext';
 import { hapticTap } from '../native/androidBridge';
 import { useMobileI18n } from '../shared/mobileI18n';
@@ -18,27 +27,53 @@ const BUSY_PHASES = new Set<AssistantActivityPhase>([
   'typing',
 ]);
 
-const PHASE_COPY_ZH: Partial<Record<AssistantActivityPhase, string>> = {
-  thinking: '正在思考…',
+const ACTION_COPY_ZH: Partial<Record<BuddyActionKind, string>> = {
+  video_gen: '正在为你生成视频 🎬',
+  image_gen: '正在灵感绘图中 🎨',
+  searching: '正在联网检索资料 🔍',
+  reading_docs: '正在翻阅整理文档 📄',
+  coding: '正在编写调试代码 💻',
+  speaking: '正在语音播报中 🎙️',
+  listening: '正在认真倾听… 🎧',
+  thinking: '正在思考安排…',
   delegating: '安排后台任务…',
-  working: '后台执行中…',
-  organizing: '整理结果…',
+  working: '后台推进中…',
+  organizing: '正在梳理结果…',
   typing: '正在组织回复…',
-  waiting_user: '等待你的确认',
+  waiting_user: '等你确认一下哦~',
+  sleeping: 'Zzz… 有事随时叫醒我 💤',
   completed: '刚完成一轮交付',
-  error: '运行遇到一点问题',
+  error: '遇到了一点小状况',
 };
 
-const PHASE_COPY_EN: Partial<Record<AssistantActivityPhase, string>> = {
+const ACTION_COPY_EN: Partial<Record<BuddyActionKind, string>> = {
+  video_gen: 'Generating video 🎬',
+  image_gen: 'Painting image 🎨',
+  searching: 'Searching web 🔍',
+  reading_docs: 'Reading documents 📄',
+  coding: 'Writing & running code 💻',
+  speaking: 'Speaking aloud 🎙️',
+  listening: 'Listening closely… 🎧',
   thinking: 'Thinking…',
   delegating: 'Delegating task…',
   working: 'Working in background…',
   organizing: 'Organizing results…',
   typing: 'Writing reply…',
-  waiting_user: 'Waiting for confirmation',
+  waiting_user: 'Waiting for your confirmation~',
+  sleeping: 'Zzz… tap anytime to wake me 💤',
   completed: 'Finished a recent run',
   error: 'Encountered an issue',
 };
+
+function resolveMobileActionLabel(visual: BuddyVisualState, isEn: boolean): string | null {
+  if (visual.actionKind === 'working' && visual.workerCount > 1) {
+    return isEn
+      ? `Running ${visual.workerCount} tasks…`
+      : `并发推进 ${visual.workerCount} 项任务…`;
+  }
+  const dict = isEn ? ACTION_COPY_EN : ACTION_COPY_ZH;
+  return dict[visual.actionKind] ?? null;
+}
 
 const POKE_LINES_ZH = [
   '我一直在看着进度呢 ✨',
@@ -109,7 +144,7 @@ export function BuddyHeaderStage({
     chatSnapshot,
     assistantDisplayName,
     tasks,
-    progress,
+    activeThreads,
     prefs,
     refreshTasks,
   } = useRemote();
@@ -117,6 +152,9 @@ export function BuddyHeaderStage({
   const { isEn, t } = useMobileI18n();
 
   const [pokeBubble, setPokeBubble] = useState<string | null>(null);
+  const [voiceRecording, setVoiceRecording] = useState(false);
+  const [ttsSpeaking, setTtsSpeaking] = useState(false);
+  const [sleeping, setSleeping] = useState(false);
   const [traceTask, setTraceTask] = useState<WorkTask | null>(null);
   const [traces, setTraces] = useState<TaskTrace[]>([]);
   const [traceLoading, setTraceLoading] = useState(false);
@@ -126,6 +164,18 @@ export function BuddyHeaderStage({
   const taskPopover = useAnchoredPopover('below', 'center');
   const traceDialogRef = useRef<HTMLDialogElement | null>(null);
   const traceTitleId = useId();
+
+  useEffect(() => {
+    return subscribeMobileBuddySignal((signal) => {
+      if (signal.kind === 'recording') {
+        setVoiceRecording(signal.active);
+        return;
+      }
+      if (signal.kind === 'tts') {
+        setTtsSpeaking(signal.speaking);
+      }
+    });
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -149,19 +199,78 @@ export function BuddyHeaderStage({
     return count + matches;
   }, 0);
 
-  const isBusy = BUSY_PHASES.has(phase) || activeTasks.length > 0;
+  const rawVisualState = useMemo(
+    () =>
+      resolveBuddyVisualState({
+        phase,
+        activityToolName: activity?.toolName,
+        activityDetail: activity?.detail,
+        activeThreads,
+        listening: buddyListening || voiceRecording,
+        speaking: ttsSpeaking,
+        sleeping,
+      }),
+    [phase, activity?.toolName, activity?.detail, activeThreads, buddyListening, voiceRecording, ttsSpeaking, sleeping],
+  );
+  const visualState = useSmoothedMobileBuddyVisualState(rawVisualState, Boolean(pokeBubble));
+
+  const isBusy =
+    BUSY_PHASES.has(phase) || activeTasks.length > 0 || visualState.workerCount > 0;
+
+  useEffect(() => {
+    const canSleep =
+      prefs.buddyVisible &&
+      connection.phase === 'connected' &&
+      !isBusy &&
+      !buddyListening &&
+      !voiceRecording &&
+      !ttsSpeaking &&
+      pendingApprovals === 0 &&
+      !pokeBubble;
+
+    if (!canSleep) {
+      setSleeping(false);
+      return undefined;
+    }
+    if (sleeping) return undefined;
+
+    const timer = window.setTimeout(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      setSleeping(true);
+    }, 180_000);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    prefs.buddyVisible,
+    connection.phase,
+    isBusy,
+    buddyListening,
+    voiceRecording,
+    ttsSpeaking,
+    pendingApprovals,
+    pokeBubble,
+    sleeping,
+  ]);
   const isChatRoute = location.pathname.startsWith('/chat') || location.pathname === '/';
   const routeTitle = (isEn ? ROUTE_TITLES_EN : ROUTE_TITLES_ZH)[location.pathname] ?? '';
 
-  const phaseCopy = isEn ? PHASE_COPY_EN : PHASE_COPY_ZH;
   const pokeLines = isEn ? POKE_LINES_EN : POKE_LINES_ZH;
+  const liveActionLabel =
+    connection.phase === 'connected'
+      ? pendingApprovals > 0
+        ? t('等你确认一下哦~', 'Waiting for your confirmation~')
+        : visualState.persistentBubble
+          ? resolveMobileActionLabel(visualState, isEn)
+          : null
+      : null;
 
   const statusText = (() => {
     if (connection.phase === 'reconnecting') return t('重连电脑中…', 'Reconnecting desktop…');
     if (connection.phase !== 'connected') return t('未连接电脑', 'Desktop offline');
     if (buddyListening && !isBusy) return t('正在倾听…', 'Listening…');
-    if (progress?.summary && isBusy) return progress.summary;
-    if (phaseCopy[phase] && phase !== 'idle') return phaseCopy[phase]!;
+    if (liveActionLabel && visualState.actionKind !== 'idle') return liveActionLabel;
+    const label = resolveMobileActionLabel(visualState, isEn);
+    if (label && phase !== 'idle') return label;
     if (activeTasks.length > 0) {
       return t(`${activeTasks.length} 个后台任务推进中`, `${activeTasks.length} background task(s) running`);
     }
@@ -175,9 +284,13 @@ export function BuddyHeaderStage({
   })();
 
   const handlePoke = () => {
+    const wasSleeping = sleeping;
+    if (wasSleeping) setSleeping(false);
     if (!prefs.buddyBubbles) return;
-    const msg = pokeLines[pokeSeqRef.current % pokeLines.length]!;
-    pokeSeqRef.current += 1;
+    const msg = wasSleeping
+      ? t('嗯哼~ 醒来啦！随时吩咐 ✨', "Mmm~ I'm awake! Ready to help ✨")
+      : pokeLines[pokeSeqRef.current % pokeLines.length]!;
+    if (!wasSleeping) pokeSeqRef.current += 1;
     setPokeBubble(msg);
     if (pokeTimerRef.current !== null) window.clearTimeout(pokeTimerRef.current);
     pokeTimerRef.current = window.setTimeout(() => {
@@ -236,7 +349,7 @@ export function BuddyHeaderStage({
                 void hapticTap('light');
                 onOpenDrawer();
               }}
-              className="m-float-btn relative inline-flex size-[44px] items-center justify-center rounded-full text-[var(--m-ink)] transition active:scale-95"
+              className="m-float-btn relative inline-flex size-[44px] items-center justify-center rounded-full text-[var(--m-ink)] transition-transform active:scale-95"
             >
               <span className="flex flex-col items-center gap-[5px]" aria-hidden="true">
                 <span className="block h-[1.75px] w-[16px] rounded-full bg-current" />
@@ -284,7 +397,7 @@ export function BuddyHeaderStage({
                 void hapticTap('light');
                 onOpenDrawer();
               }}
-              className="m-float-btn relative inline-flex size-[44px] items-center justify-center rounded-full text-[var(--m-ink)] transition active:scale-95"
+              className="m-float-btn relative inline-flex size-[44px] items-center justify-center rounded-full text-[var(--m-ink)] transition-transform active:scale-95"
             >
               <span className="flex flex-col items-center gap-[5px]" aria-hidden="true">
                 <span className="block h-[1.75px] w-[16px] rounded-full bg-current" />
@@ -315,7 +428,9 @@ export function BuddyHeaderStage({
                     size={avatarSpec.mark}
                     fill
                     phase={phase}
-                    listening={buddyListening}
+                    actionKind={visualState.actionKind}
+                    clipOverride={visualState.clip}
+                    listening={buddyListening || voiceRecording}
                     animated={prefs.buddyAnimated}
                     showShadow={false}
                     showAura={false}
@@ -331,7 +446,7 @@ export function BuddyHeaderStage({
                     void refreshTasks();
                   }}
                   aria-label={t('查看连接与后台任务进展', 'View connection and background tasks')}
-                  className="m-float-pill relative z-10 -mt-3.5 inline-flex max-w-[172px] items-center gap-1.5 rounded-full px-4 pt-3 pb-1 text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--m-ink)] transition active:scale-95"
+                  className="m-float-pill relative z-10 -mt-3.5 inline-flex max-w-[172px] items-center gap-1.5 rounded-full px-4 pt-3 pb-1 text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--m-ink)] transition-transform active:scale-95"
                 >
                   {connection.phase !== 'connected' ? (
                     <span className="size-1.5 shrink-0 rounded-full bg-[var(--m-warning)]" />
@@ -373,10 +488,28 @@ export function BuddyHeaderStage({
             {pokeBubble ? (
               <div
                 role="status"
-                className="pointer-events-none absolute top-full left-1/2 z-30 mt-1.5 -translate-x-1/2 whitespace-nowrap rounded-full bg-[var(--m-surface)] px-3 py-1 text-xs font-medium text-[var(--m-ink)] shadow-[var(--m-shadow-popover)]"
+                className="pointer-events-none absolute top-full left-1/2 z-30 mt-1.5 max-w-[calc(100dvw-6rem)] -translate-x-1/2 truncate rounded-full bg-[var(--m-surface)] px-3 py-1 text-xs font-medium text-[var(--m-ink)] shadow-[var(--m-shadow-popover)]"
               >
                 {pokeBubble}
               </div>
+            ) : prefs.buddyBubbles && liveActionLabel ? (
+              <button
+                type="button"
+                onClick={() => {
+                  void hapticTap('light');
+                  taskPopover.triggerProps.onClick?.();
+                  void refreshTasks();
+                }}
+                className="absolute top-full left-1/2 z-30 mt-1.5 inline-flex max-w-[calc(100dvw-5.5rem)] -translate-x-1/2 items-center gap-1.5 rounded-full border border-[var(--m-border)] bg-[var(--m-surface)]/92 px-3 py-1 text-[11.5px] font-medium text-[var(--m-ink)] shadow-[var(--m-shadow-popover)] backdrop-blur-md transition-transform active:scale-95"
+              >
+                <span
+                  className={`buddy-live-dot buddy-live-dot-${
+                    pendingApprovals > 0 ? 'waiting_user' : visualState.actionKind
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="truncate">{liveActionLabel}</span>
+              </button>
             ) : null}
           </div>
 
@@ -392,7 +525,7 @@ export function BuddyHeaderStage({
                   void hapticTap('light');
                   onRequestNewChat?.();
                 }}
-                className="m-float-pill relative inline-flex h-[44px] items-center justify-center rounded-full px-4 text-[14px] font-semibold text-[var(--m-ink)] transition active:scale-95"
+                className="m-float-pill relative inline-flex h-[44px] items-center justify-center rounded-full px-4 text-[14px] font-semibold text-[var(--m-ink)] transition-transform active:scale-95"
               >
                 <span>{t('新对话', 'New')}</span>
                 {pendingApprovals > 0 || connection.phase !== 'connected' ? (

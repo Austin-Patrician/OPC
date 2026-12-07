@@ -99,5 +99,53 @@ describe('chatEntities', () => {
       ['file', 'file:///C:/outputs/季报.xlsx'],
       ['text', '。'],
     ]);
+
+    expect(parseFilePathEntity('file://C:/Users/admin/Desktop/out/')).toMatchObject({
+      path: 'C:/Users/admin/Desktop/out/',
+      isDirectory: true,
+      fromFileUrl: true,
+    });
+    // Reject URL route fragments, phonetic notations, abbreviated ellipsis snippets, `/dev/null`, and `e://`
+    expect(parseFilePathEntity('/launches/')).toBeNull();
+    expect(parseFilePathEntity('/api/')).toBeNull();
+    expect(parseFilePathEntity('/v1/users/')).toBeNull();
+    expect(parseFilePathEntity('/səbˈmɪt/')).toBeNull();
+    expect(parseFilePathEntity('/dev/null')).toBeNull();
+    expect(parseFilePathEntity('…\\LocalState\\HxStore.hxd')).toBeNull();
+    expect(parseFilePathEntity('.../out/report.md')).toBeNull();
+    expect(parseFilePathEntity('e://')).toBeNull();
+
+    // Preserve workspace root folders written with or without leading slash, plus safe Windows env vars
+    expect(parseFilePathEntity('/output/')).toMatchObject({
+      path: '/output/',
+      fileName: 'output',
+      isAbsolute: false,
+      isDirectory: true,
+    });
+    expect(parseFilePathEntity('/output/reports/')).toMatchObject({
+      path: '/output/reports/',
+      fileName: 'reports',
+      isAbsolute: false,
+      isDirectory: true,
+    });
+    expect(parseFilePathEntity('%LOCALAPPDATA%\\Comms\\Unistore\\data\\')).toMatchObject({
+      path: '%LOCALAPPDATA%\\Comms\\Unistore\\data\\',
+      fileName: 'data',
+      isAbsolute: true,
+      isDirectory: true,
+    });
+
+    expect(tokenizeProseEntities('结果保存在 .\\output\\ 下').map((s) => [s.type, s.value])).toEqual([
+      ['text', '结果保存在 '],
+      ['file', '.\\output\\'],
+      ['text', ' 下'],
+    ]);
+    expect(
+      tokenizeProseEntities('缓存目录在 %LOCALAPPDATA%\\Comms\\Unistore\\data\\ 里').map((s) => [s.type, s.value]),
+    ).toEqual([
+      ['text', '缓存目录在 '],
+      ['file', '%LOCALAPPDATA%\\Comms\\Unistore\\data\\'],
+      ['text', ' 里'],
+    ]);
   });
 });

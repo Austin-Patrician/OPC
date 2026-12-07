@@ -13,6 +13,7 @@ import { ImageLightboxDialog } from '@/shared/ui/ImageLightboxDialog';
 import { imageAspectCache, mediaUrlCache } from '../lib/renderCache';
 import { remarkChatEntities, transformMarkdownUrl } from '../lib/remarkChatEntities';
 import { remarkGuardInlineMath } from '../lib/remarkGuardInlineMath';
+import { splitStreamingMarkdownBlocks } from '../lib/streamingMarkdown';
 import { containsExternalVegaDataUrl } from '../lib/vegaSpec';
 import {
   CodeBlock,
@@ -40,7 +41,8 @@ const REHYPE_PLUGINS_FULL: RehypePlugins = [
   [rehypeKatex, { strict: 'ignore' }],
   rehypeHighlight,
 ];
-const REHYPE_PLUGINS_STREAMING: RehypePlugins = [[rehypeKatex, { strict: 'ignore' }]];
+// Defer KaTeX and syntax highlighting until streaming finishes so 40ms chunks stay O(1) and jank-free.
+const REHYPE_PLUGINS_STREAMING: RehypePlugins = [];
 
 const BASE_MARKDOWN_COMPONENTS: MarkdownComponents = {
   a: (props) => <MarkdownAnchor {...props} />,
@@ -1097,13 +1099,37 @@ function WorkflowCard({
   );
 }
 
-const Markdown = memo(function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
+const StreamingMarkdownBlock = memo(function StreamingMarkdownBlock({ text }: { text: string }) {
   return (
     <ReactMarkdown
       remarkPlugins={REMARK_PLUGINS}
-      rehypePlugins={streaming ? REHYPE_PLUGINS_STREAMING : REHYPE_PLUGINS_FULL}
+      rehypePlugins={REHYPE_PLUGINS_STREAMING}
       urlTransform={transformMarkdownUrl}
-      components={streaming ? MARKDOWN_COMPONENTS_STREAMING : MARKDOWN_COMPONENTS_FULL}
+      components={MARKDOWN_COMPONENTS_STREAMING}
+    >
+      {text}
+    </ReactMarkdown>
+  );
+});
+
+const Markdown = memo(function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
+  if (streaming) {
+    const { stableBlocks, activeBlock } = splitStreamingMarkdownBlocks(text);
+    return (
+      <>
+        {stableBlocks.map((block, index) => (
+          <StreamingMarkdownBlock key={index} text={block} />
+        ))}
+        {activeBlock ? <StreamingMarkdownBlock text={activeBlock} /> : null}
+      </>
+    );
+  }
+  return (
+    <ReactMarkdown
+      remarkPlugins={REMARK_PLUGINS}
+      rehypePlugins={REHYPE_PLUGINS_FULL}
+      urlTransform={transformMarkdownUrl}
+      components={MARKDOWN_COMPONENTS_FULL}
     >
       {text}
     </ReactMarkdown>

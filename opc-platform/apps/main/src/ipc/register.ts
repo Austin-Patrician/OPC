@@ -56,10 +56,12 @@ import {
 } from "@opc/shared/domain";
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { getAppInfo } from "../appInfo";
 import {
+  collectLocalBaseDirs,
   isSafeExternalUrl,
   runSafeOpenLocalPath,
   runSafeRevealLocalPath,
@@ -439,12 +441,28 @@ export function registerIpc({
 
   ipcMain.handle(IPC.app.getInfo, () => getAppInfo());
 
-  const localBaseDirs = () => {
-    const taskDirs = work
-      .listTasks(25)
-      .map((task) => path.resolve(workspaceRoot, task.workspaceRelPath));
-    return [app.getAppPath(), process.cwd(), workspaceRoot, ...taskDirs];
+  const safeGetElectronPath = (name: "desktop" | "documents" | "downloads") => {
+    try {
+      return app.getPath(name);
+    } catch {
+      return undefined;
+    }
   };
+
+  const localBaseDirs = () =>
+    collectLocalBaseDirs({
+      workspaceRoot,
+      threadRelPaths: threads.listThreads({ limit: 200 }).map((thread) => thread.workspaceRelPath),
+      taskRelPaths: work.listTasks(200).map((task) => task.workspaceRelPath),
+      artifactsDir: appPaths.artifactsDir,
+      userDataDir: appPaths.userData,
+      cwd: process.cwd(),
+      appPath: app.getAppPath(),
+      desktopDir: safeGetElectronPath("desktop"),
+      documentsDir: safeGetElectronPath("documents"),
+      downloadsDir: safeGetElectronPath("downloads"),
+      homeDir: os.homedir(),
+    });
 
   ipcMain.handle(IPC.app.openExternal, async (_event, url: unknown) => {
     if (typeof url !== "string" || !isSafeExternalUrl(url)) {
@@ -1367,21 +1385,15 @@ export function registerIpc({
   });
   ipcMain.handle(IPC.router.createSchedule, (_event, draft: unknown) => {
     if (!draft || typeof draft !== 'object' || Array.isArray(draft)) throw new Error('router:createSchedule 参数非法');
-    const created = schedules.create(draft as RouterScheduleDraft);
-    broadcastSchedules();
-    return created;
+    return schedules.create(draft as RouterScheduleDraft);
   });
   ipcMain.handle(IPC.router.updateSchedule, (_event, id: unknown, patch: unknown) => {
     if (typeof id !== 'string' || !patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('router:updateSchedule 参数非法');
-    const updated = schedules.update(id, patch as RouterSchedulePatch);
-    broadcastSchedules();
-    return updated;
+    return schedules.update(id, patch as RouterSchedulePatch);
   });
   ipcMain.handle(IPC.router.cancelSchedule, (_event, id: unknown) => {
     if (typeof id !== 'string') throw new Error('router:cancelSchedule 参数非法');
-    const cancelled = schedules.cancel(id);
-    broadcastSchedules();
-    return cancelled;
+    return schedules.cancel(id);
   });
 
   // Watchdog（W7）：看 + 问 + 调规则。没有"修"——修复由它自己按白名单发起。
@@ -1993,6 +2005,49 @@ export function registerIpc({
     },
   );
 
+  ipcMain.handle(
+    IPC.artifacts.delete,
+    async (_event, taskId: unknown, relPath: unknown) => {
+      if (typeof taskId !== "string" || typeof relPath !== "string") {
+        throw new Error("artifacts:delete 参数非法");
+      }
+      const res = await work.deleteArtifacts([{ taskId, relPath }], {
+        trashFile: (absPath) => shell.trashItem(absPath),
+      });
+      if (!res.ok) {
+        return { ok: false, error: res.failed[0]?.error ?? "删除失败" };
+      }
+      return { ok: true, trashed: true };
+    },
+  );
+
+  ipcMain.handle(
+    IPC.artifacts.deleteBatch,
+    async (_event, rawItems: unknown) => {
+      if (!Array.isArray(rawItems) || rawItems.length > 200) {
+        throw new Error("artifacts:deleteBatch 参数非法");
+      }
+      const items: Array<{ taskId: string; relPath: string }> = [];
+      for (const entry of rawItems) {
+        if (
+          !entry ||
+          typeof entry !== "object" ||
+          typeof (entry as { taskId?: unknown }).taskId !== "string" ||
+          typeof (entry as { relPath?: unknown }).relPath !== "string"
+        ) {
+          throw new Error("artifacts:deleteBatch 条目格式非法");
+        }
+        items.push({
+          taskId: (entry as { taskId: string }).taskId,
+          relPath: (entry as { relPath: string }).relPath,
+        });
+      }
+      return work.deleteArtifacts(items, {
+        trashFile: (absPath) => shell.trashItem(absPath),
+      });
+    },
+  );
+
   if (docPreview) {
     ipcMain.handle(IPC.docPreview.openSession, (_event, source: unknown) => {
       if (!isDocPreviewSource(source)) throw new Error("docPreview:openSession 参数非法");
@@ -2518,6 +2573,7 @@ export function registerIpc({
     ipcMain.removeHandler(IPC.work.createTask);
     ipcMain.removeHandler(IPC.work.runTask);
     ipcMain.removeHandler(IPC.work.abortThread);
+    for (const channel of Object.values(IPC.artifacts)) ipcMain.removeHandler(channel);
     for (const channel of Object.values(IPC.mcp)) ipcMain.removeHandler(channel);
     for (const channel of [
       IPC.auth.login,

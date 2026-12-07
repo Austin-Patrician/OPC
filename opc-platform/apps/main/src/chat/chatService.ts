@@ -89,6 +89,10 @@ export class ChatService {
   private readonly activityTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Tracks last persisted serialized payload per message id so `persist()` only writes dirty/new rows. */
   private readonly persistedMessagePayloads = new Map<string, string>();
+  /** Tracks last persisted immutable Message reference per id to skip `JSON.stringify` on untouched rows. */
+  private readonly persistedMessageRefs = new Map<string, Message>();
+  private upsertConvStmt?: ReturnType<CompanyDatabase['prepare']>;
+  private upsertMsgStmt?: ReturnType<CompanyDatabase['prepare']>;
 
   /**
    * Injected by bootstrap: 你说的话，交给调度层当成一条 Trigger（§3）。
@@ -142,6 +146,7 @@ export class ChatService {
         .map((message) => {
           const parsed = JSON.parse(message.payload) as Message;
           this.persistedMessagePayloads.set(parsed.id, JSON.stringify(parsed));
+          this.persistedMessageRefs.set(parsed.id, parsed);
           return parsed;
         });
       return withVisibleMessages({
@@ -195,7 +200,8 @@ export class ChatService {
 
   searchMessages = (input: ChatSearchInput): ChatSearchPage => {
     const query = input.query?.trim().slice(0, 300).toLocaleLowerCase() ?? '';
-    const limit = Math.min(100, Math.max(1, Math.floor(input.limit ?? 30)));
+    const conversationId = input.conversationId?.trim() || undefined;
+    const limit = Math.min(200, Math.max(1, Math.floor(input.limit ?? 30)));
     const offset = Math.max(0, Math.floor(input.offset ?? 0));
     const from = input.from ? Date.parse(`${input.from}T00:00:00`) : undefined;
     const to = input.to ? Date.parse(`${input.to}T23:59:59.999`) : undefined;
@@ -207,23 +213,30 @@ export class ChatService {
       (to === undefined || !Number.isFinite(to) || createdAt <= to);
 
     if (!this.db) {
-      const rows = this.snapshot.conversations.flatMap((conversation) =>
-        conversation.messages
-          .filter((message) => message.kind !== 'task' && message.kind !== 'deliverable')
-          .filter((message) => matches(message, Date.parse(message.timestamp) || 0))
-          .map((message) => ({
-            conversationId: conversation.id,
-            conversationTitle: conversation.title,
-            createdAt: Date.parse(message.timestamp) || 0,
-            message,
-          })),
-      ).reverse();
+      const rows = this.snapshot.conversations
+        .filter((conversation) => !conversationId || conversation.id === conversationId)
+        .flatMap((conversation) =>
+          conversation.messages
+            .filter((message) => message.kind !== 'task' && message.kind !== 'deliverable')
+            .filter((message) => matches(message, Date.parse(message.timestamp) || 0))
+            .map((message) => ({
+              conversationId: conversation.id,
+              conversationTitle: conversation.title,
+              createdAt: Date.parse(message.timestamp) || 0,
+              message,
+            })),
+        )
+        .reverse();
       const page = rows.slice(offset, offset + limit + 1);
-      return { results: page.slice(0, limit), hasMore: page.length > limit };
+      return { results: page.slice(0, limit), hasMore: page.length > limit, total: rows.length };
     }
 
     const clauses = ["COALESCE(json_extract(message.payload, '$.kind'), 'text') NOT IN ('task', 'deliverable')"];
     const params: (string | number)[] = [];
+    if (conversationId) {
+      clauses.push('message.conversation_id = ?');
+      params.push(conversationId);
+    }
     if (query) {
       clauses.push("instr(lower(COALESCE(json_extract(message.payload, '$.text'), '')), ?) > 0");
       params.push(query);
@@ -244,10 +257,16 @@ export class ChatService {
       clauses.push('message.created_at <= ?');
       params.push(to);
     }
+    const whereClause = clauses.join(' AND ');
+    const countRow = this.db.prepare(
+      `SELECT COUNT(*) AS total
+         FROM message JOIN conversation ON conversation.id = message.conversation_id
+        WHERE ${whereClause}`,
+    ).get(...params) as { total: number } | undefined;
     const rows = this.db.prepare(
       `SELECT message.conversation_id, message.payload, message.created_at, conversation.payload AS conversation_payload
          FROM message JOIN conversation ON conversation.id = message.conversation_id
-        WHERE ${clauses.join(' AND ')}
+        WHERE ${whereClause}
         ORDER BY message.created_at DESC, message.rowid DESC LIMIT ? OFFSET ?`,
     ).all(...params, limit + 1, offset) as {
       conversation_id: string;
@@ -263,6 +282,7 @@ export class ChatService {
         message: JSON.parse(row.payload) as Message,
       })),
       hasMore: rows.length > limit,
+      total: countRow?.total ?? rows.length,
     };
   };
 
@@ -309,20 +329,24 @@ export class ChatService {
       ...(latest ? { timestamp: latest.timestamp } : {}),
     });
 
-    const upsertConv = this.db.prepare(
+    const upsertConv = (this.upsertConvStmt ??= this.db.prepare(
       `INSERT INTO conversation (id, payload, created_at, updated_at) VALUES (?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`,
-    );
-    const upsertMsg = this.db.prepare(
+    ));
+    const upsertMsg = (this.upsertMsgStmt ??= this.db.prepare(
       `INSERT INTO message (id, conversation_id, payload, created_at) VALUES (?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET payload = excluded.payload`,
-    );
+    ));
 
-    const dirtyRows: Array<{ id: string; serialized: string }> = [];
+    const dirtyRows: Array<{ id: string; serialized: string; message: Message }> = [];
     for (const message of messages) {
+      if (this.persistedMessageRefs.get(message.id) === message) continue;
       const serialized = JSON.stringify(message);
-      if (this.persistedMessagePayloads.get(message.id) === serialized) continue;
-      dirtyRows.push({ id: message.id, serialized });
+      if (this.persistedMessagePayloads.get(message.id) === serialized) {
+        this.persistedMessageRefs.set(message.id, message);
+        continue;
+      }
+      dirtyRows.push({ id: message.id, serialized, message });
     }
 
     this.db.transaction(() => {
@@ -334,13 +358,17 @@ export class ChatService {
 
     for (const row of dirtyRows) {
       this.persistedMessagePayloads.set(row.id, row.serialized);
+      this.persistedMessageRefs.set(row.id, row.message);
     }
     if (this.persistedMessagePayloads.size > CHAT_MESSAGE_PAGE_SIZE * 4) {
       const activeIds = new Set(
         this.snapshot.conversations.flatMap((conv) => conv.messages.map((msg) => msg.id)),
       );
       for (const id of this.persistedMessagePayloads.keys()) {
-        if (!activeIds.has(id)) this.persistedMessagePayloads.delete(id);
+        if (!activeIds.has(id)) {
+          this.persistedMessagePayloads.delete(id);
+          this.persistedMessageRefs.delete(id);
+        }
       }
     }
   }
@@ -405,16 +433,30 @@ export class ChatService {
     conversationId: string,
     phase: AssistantActivityPhase,
     generation?: number,
+    meta?: { toolName?: string; detail?: string },
   ): boolean => {
     if (!this.snapshot.conversations.some((item) => item.id === conversationId)) return false;
     if (generation !== undefined && generation !== this.activityGenerations.get(conversationId)) return false;
     const previous = this.snapshot.activityByConversation[conversationId];
-    if (previous?.phase === phase) return true;
+    const nextToolName = meta?.toolName?.trim() || undefined;
+    const nextDetail = meta?.detail?.trim() || undefined;
+    if (
+      previous?.phase === phase &&
+      previous?.toolName === nextToolName &&
+      previous?.detail === nextDetail
+    ) {
+      return true;
+    }
     this.clearActivityTimer(conversationId);
     this.commit({
       activityByConversation: {
         ...this.snapshot.activityByConversation,
-        [conversationId]: { phase, updatedAt: Date.now() },
+        [conversationId]: {
+          phase,
+          updatedAt: Date.now(),
+          ...(nextToolName ? { toolName: nextToolName } : {}),
+          ...(nextDetail ? { detail: nextDetail } : {}),
+        },
       },
     });
     return true;
