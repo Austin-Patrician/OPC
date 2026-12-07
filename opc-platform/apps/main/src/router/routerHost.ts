@@ -284,10 +284,29 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
       deps.onActivity?.("thinking");
       deps.streamReply?.({ type: "clear" });
     },
-    onTurn: ({ ok, error }) => {
+    onTurn: ({ ok, error, stopReason }) => {
       if (!ok) {
         traceCollector.setPhase("error", { error: error ?? "Router turn failed" });
         deps.onActivity?.("error");
+        return;
+      }
+      if (stopReason === "length") {
+        console.warn(
+          "[router] Router 回复因达到模型输出上限被截断 (stopReason=length)",
+        );
+        traceCollector.record({
+          kind: "turn",
+          name: "output_truncated",
+          summary: "模型输出达到 maxTokens 上限 (stopReason=length)",
+          ok: false,
+        });
+        deps.faults?.recordSafely({
+          kind: "router.output_truncated",
+          severity: "warning",
+          subjectType: "router",
+          summary: "Router 本轮回复触发了模型输出上限（stopReason=length），可能存在尾部不完整。",
+          detail: { stopReason },
+        });
       }
     },
     onUsage: (usage) => {

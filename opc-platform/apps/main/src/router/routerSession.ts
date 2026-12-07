@@ -1,4 +1,4 @@
-import type { ContextEdit, Conversation, EntryId, Harness, ToolRegistration } from "@earendil-works/pi-durable";
+import type { ContextEdit, Conversation, EntryId, EntryRecord, Harness, ToolRegistration } from "@earendil-works/pi-durable";
 import {
   DEFAULT_COMPACTION_SETTINGS,
   DEFAULT_MODEL_CONTEXT_WINDOW,
@@ -62,7 +62,7 @@ export interface RouterSessionDeps {
   /** 工作目录。Router 没有文件工具，但 pi 需要一个 cwd。 */
   cwd: () => string;
   /** 观测用：一轮跑完时回报用量。 */
-  onTurn?: (info: { ok: boolean; error?: string }) => void;
+  onTurn?: (info: { ok: boolean; error?: string; stopReason?: string }) => void;
   onUsage?: (usage: {
     providerId: string;
     modelId: string;
@@ -271,11 +271,20 @@ export class RouterSession {
       let lastObservedText = initialLiveText;
       let emittedText = "";
       let toolRoundActive = false;
+      let watchStopped = false;
       // Watch callbacks are asynchronous and `stop()` intentionally does not
       // wait for a callback that is already running. Track the tail explicitly:
       // otherwise a final delta can arrive after `finishRouterStream` and turn
       // the completed message back into a permanently blinking stream.
       let watchCallbackTail = Promise.resolve();
+      const stopWatch = async () => {
+        if (watchStopped) return;
+        watchStopped = true;
+        await watch?.stop();
+        // `stop()` prevents new calls but may return while the last callback is
+        // still running. Drain queued updates before reading/returning the answer.
+        await watchCallbackTail;
+      };
       watch?.start((call) => {
         const process = watchCallbackTail.then(() => {
           if (call.kind !== "value") return;
@@ -360,28 +369,46 @@ export class RouterSession {
           // Router.tick so its routed/announced markers can be rolled back.
           throw new Error(`Router 一轮未完成（${settled.status}: ${reason}）`);
         }
-        // The final commit may be folded into the watch while its callback is
-        // still queued. Read the watch's current view before stopping it so the
-        // host can always commit the complete answer even when no last delta was
-        // dispatched — without mistaking a prior turn's baseline or a tool round.
-        const liveAtSettle = watch?.value.docs["pi.live"];
-        if (!hasLiveToolRound(liveAtSettle)) {
-          const finalText = textFromLive(liveAtSettle);
-          if (finalText && finalText !== initialLiveText) {
-            emittedText = finalText;
+        // Stop and drain the live watch before reading the authoritative answer
+        // so throttled partials or in-flight deltas can never truncate or overwrite it.
+        if (watch) {
+          await stopWatch();
+        }
+        const answerId =
+          "answer" in settled && settled.answer !== undefined
+            ? settled.answer
+            : undefined;
+        const answerEntry =
+          answerId !== undefined
+            ? await this.readAnswerEntry(conversation, answerId, watch?.value.entries, context)
+            : undefined;
+        const extracted = extractAssistantAnswer(answerEntry);
+        let finalAnswerText: string;
+        if (extracted) {
+          finalAnswerText = extracted.text;
+        } else {
+          // Fallback only for legacy test doubles that settle without an `answer` EntryId
+          // or do not expose durable entry reads.
+          const liveAtSettle = watch?.value.docs["pi.live"];
+          if (!hasLiveToolRound(liveAtSettle)) {
+            const finalText = textFromLive(liveAtSettle);
+            if (finalText && finalText !== initialLiveText) {
+              emittedText = finalText;
+            }
           }
+          finalAnswerText = emittedText;
         }
         this.lastError = null;
         await this.recordCompletedTurnRange(conversation, context);
-        this.deps.onTurn?.({ ok: true });
+        this.deps.onTurn?.({
+          ok: true,
+          ...(extracted?.stopReason ? { stopReason: extracted.stopReason } : {}),
+        });
         void this.refreshStatsAndMaybeCompact(conversation, context);
-        return emittedText;
+        return finalAnswerText;
       } finally {
         this.activeTurnBaselineId = null;
-        await watch?.stop();
-        // `stop()` prevents new calls but may return while the last callback is
-        // still running. Drain it before the host emits the final/clear event.
-        await watchCallbackTail;
+        await stopWatch();
       }
     } catch (error) {
       if (error instanceof RouterInterruptedError) {
@@ -566,6 +593,44 @@ export class RouterSession {
     return last ? last.id : null;
   }
 
+  private async readAnswerEntry(
+    conversation: Conversation,
+    answerId: EntryId,
+    watchEntries: readonly EntryRecord[] | undefined,
+    context: unknown,
+  ): Promise<EntryRecord | undefined> {
+    const cached = watchEntries?.find((entry) => entry.id === answerId);
+    if (cached) return cached;
+
+    if (typeof conversation.entries === "function") {
+      try {
+        const page = await conversation.entries(
+          { minEntryId: answerId, maxEntryId: answerId },
+          1,
+          undefined,
+          context as never,
+        );
+        const hit = page.items.find((entry) => entry.id === answerId);
+        if (hit) return hit;
+      } catch {
+        // Fall through to commit-based read.
+      }
+    }
+
+    if (typeof conversation.commit === "function") {
+      try {
+        return await conversation.commit(
+          (tx) => tx.entry(answerId),
+          context as never,
+        );
+      } catch {
+        return undefined;
+      }
+    }
+
+    return undefined;
+  }
+
   private async recordCompletedTurnRange(conversation: Conversation, context: unknown): Promise<void> {
     if (this.activeTurnBaselineId === null || this.activeTurnThreadIds.size === 0) return;
     const endId = await this.tailEntryId(conversation, context);
@@ -686,6 +751,69 @@ export function estimateMessagesTokens(messages: readonly unknown[]): number {
     }
   }
   return Math.ceil(chars / 3);
+}
+
+/**
+ * Extracted user-facing answer from a committed `pi.assistant` entry (`settled.answer`).
+ */
+export interface ExtractedAssistantAnswer {
+  text: string;
+  isToolRound: boolean;
+  stopReason?: string;
+}
+
+/**
+ * Extracts the committed user-facing text and stop metadata from a durable
+ * `pi.assistant` entry (`settled.answer`).
+ *
+ * When a tool round ends the run via `control: { terminate: true }`
+ * (`open_line_of_work`, `reply_to_user`, `continue_line`, `steer_line`),
+ * `settled.answer` points to that tool-calling `AssistantEntry`. Returning
+ * `text: ""` with `isToolRound: true` ensures pre-tool preamble text never
+ * leaks as a direct reply.
+ */
+export function extractAssistantAnswer(
+  entry: { model?: readonly unknown[] } | undefined,
+): ExtractedAssistantAnswer | null {
+  if (!entry || !Array.isArray(entry.model)) return null;
+  const assistantMessages = entry.model.filter(
+    (message): message is { role?: unknown; content?: unknown; stopReason?: unknown } =>
+      Boolean(
+        message &&
+          typeof message === "object" &&
+          (message as { role?: unknown }).role === "assistant",
+      ),
+  );
+  if (assistantMessages.length === 0) return null;
+
+  let stopReason: string | undefined;
+  let isToolRound = false;
+  const textParts: string[] = [];
+
+  for (const message of assistantMessages) {
+    if (typeof message.stopReason === "string" && message.stopReason) {
+      stopReason = message.stopReason;
+      if (message.stopReason === "toolUse") {
+        isToolRound = true;
+      }
+    }
+    if (!Array.isArray(message.content)) continue;
+    for (const block of message.content) {
+      if (!block || typeof block !== "object") continue;
+      const type = String((block as { type?: unknown }).type ?? "");
+      if (type === "toolCall" || type === "tool_use" || type === "tool_use_call") {
+        isToolRound = true;
+      } else if (type === "text" && typeof (block as { text?: unknown }).text === "string") {
+        textParts.push((block as { text: string }).text);
+      }
+    }
+  }
+
+  return {
+    text: isToolRound ? "" : textParts.join(""),
+    isToolRound,
+    ...(stopReason ? { stopReason } : {}),
+  };
 }
 
 /** Extract only user-facing text; thinking and tool-call arguments stay hidden. */

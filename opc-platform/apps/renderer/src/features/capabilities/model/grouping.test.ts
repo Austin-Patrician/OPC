@@ -44,8 +44,8 @@ describe('groupExtensions', () => {
 
   it('keeps the widest hook/task/section counts across execution bodies', () => {
     const groups = groupExtensions([
-      agent('a', [extension('opc.sandbox', { hooks: 1 })], []),
-      agent('b', [extension('opc.sandbox', { hooks: 2, sections: 1 })], []),
+      agent('a', [extension('opc.skills', { hooks: 1 })], [tool('read_skill', 'opc.skills')]),
+      agent('b', [extension('opc.skills', { hooks: 2, sections: 1 })], [tool('read_skill', 'opc.skills')]),
     ]);
 
     expect(groups[0]).toMatchObject({ hooks: 2, sections: 1 });
@@ -81,6 +81,27 @@ describe('groupExtensions', () => {
 
     expect(groups.map((group) => group.name)).toEqual(['coding-tools']);
     expect(distinctToolNames(groups)).toEqual(new Set(['read']));
+  });
+
+  it('excludes internal runtime plumbing extensions and tool-less built-in modules', () => {
+    const groups = groupExtensions([
+      agent(
+        'a',
+        [
+          extension('opc.work', { tasks: 1, hooks: 1 }),
+          extension('opc.trace', { hooks: 1 }),
+          extension('opc.context-hygiene', { hooks: 1 }),
+          extension('opc.sandbox', { hooks: 1 }),
+          extension('opc.empty-module', { sections: 1 }),
+          extension('coding-tools'),
+          extension('opc.memory'),
+        ],
+        [tool('read', 'coding-tools'), tool('remember', 'opc.memory')],
+      ),
+    ]);
+
+    expect(groups.map((group) => group.name)).toEqual(['coding-tools', 'opc.memory']);
+    expect(distinctToolNames(groups)).toEqual(new Set(['read', 'remember']));
   });
 
   it('returns nothing for a company with no agents', () => {

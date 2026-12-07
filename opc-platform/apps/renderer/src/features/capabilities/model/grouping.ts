@@ -5,10 +5,17 @@ import type { AgentCapability, CapabilityTool } from '@opc/shared/ipc';
  *
  * Groups built-in capability modules across executors while keeping MCP
  * (`opc.mcp`) and local Pi extensions (`pi.*`) isolated to their dedicated
- * management views.
+ * management views, and hiding internal runtime plumbing extensions
+ * (hooks/tasks/compaction without user-facing tools).
  */
 
-const EXCLUDED_BUILTIN_EXTENSIONS = new Set(['opc.mcp']);
+const EXCLUDED_BUILTIN_EXTENSIONS = new Set([
+  'opc.mcp',
+  'opc.work',
+  'opc.sandbox',
+  'opc.trace',
+  'opc.context-hygiene',
+]);
 
 export interface ExtensionGroup {
   name: string;
@@ -50,7 +57,7 @@ export function groupExtensions(agents: readonly AgentCapability[]): ExtensionGr
     }
   }
 
-  return [...groups.values()];
+  return [...groups.values()].filter((group) => group.tools.length > 0);
 }
 
 /** Distinct non-MCP built-in tool names across every agent. */
