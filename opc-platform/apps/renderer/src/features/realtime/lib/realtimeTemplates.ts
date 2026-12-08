@@ -214,10 +214,33 @@ export function formatSourceTarget(source: RealtimeSourceSpec): string {
   }
 }
 
-export function formatSampleValue(val: RealtimeSampleValue): string {
+export function formatSampleValue(
+  val: RealtimeSampleValue,
+  options: { compact?: boolean } = {},
+): string {
   if (val === null) return '—';
   if (typeof val === 'boolean') return val ? 'true' : 'false';
-  return String(val);
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return '—';
+    if (val === 0) return '0';
+    const clean =
+      Number.isInteger(val) || Math.abs(val) >= 1e12 ? val : Number(val.toPrecision(12));
+    if (!options.compact || Number.isInteger(clean)) {
+      return String(clean);
+    }
+    const abs = Math.abs(clean);
+    if (abs >= 1) {
+      return String(Number(clean.toFixed(4)));
+    }
+    if (abs >= 1e-4) {
+      return String(Number(clean.toPrecision(4)));
+    }
+    return clean.toExponential(2);
+  }
+  if (options.compact && val.length > 40) {
+    return `${val.slice(0, 39)}…`;
+  }
+  return val;
 }
 
 export function summarizeConditionExpr(expr: RealtimeConditionExpr): string {

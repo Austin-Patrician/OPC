@@ -318,18 +318,25 @@ export function parseDerivedExpr(expr: string): DerivedAstNode {
   return ast;
 }
 
+function normalizeDerivedNumber(value: number): number | null {
+  if (!Number.isFinite(value)) return null;
+  if (value === 0) return 0;
+  if (Number.isInteger(value) || Math.abs(value) >= 1e12) return value;
+  return Number(value.toPrecision(12));
+}
+
 /** Evaluates a pre-parsed arithmetic AST against extracted sample fields. */
 export function evaluateDerivedExpr(ast: DerivedAstNode, sample: RealtimeSample): number | null {
   switch (ast.kind) {
     case 'number':
-      return Number.isFinite(ast.value) ? ast.value : null;
+      return Number.isFinite(ast.value) ? (ast.value === 0 ? 0 : ast.value) : null;
     case 'var': {
       const raw = sample[ast.name];
-      return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+      return typeof raw === 'number' && Number.isFinite(raw) ? (raw === 0 ? 0 : raw) : null;
     }
     case 'unary': {
       const arg = evaluateDerivedExpr(ast.arg, sample);
-      return arg === null ? null : -arg;
+      return arg === null ? null : arg === 0 ? 0 : -arg;
     }
     case 'binary': {
       const left = evaluateDerivedExpr(ast.left, sample);
@@ -343,7 +350,7 @@ export function evaluateDerivedExpr(ast: DerivedAstNode, sample: RealtimeSample)
         if (right === 0) return null;
         out = left / right;
       }
-      return Number.isFinite(out) ? out : null;
+      return normalizeDerivedNumber(out);
     }
     case 'call': {
       const vals = ast.args.map((arg) => evaluateDerivedExpr(arg, sample));
@@ -360,14 +367,13 @@ export function evaluateDerivedExpr(ast: DerivedAstNode, sample: RealtimeSample)
           const digits = nums[1] !== undefined ? Math.max(0, Math.min(12, Math.trunc(nums[1]))) : 0;
           const factor = 10 ** digits;
           const out = Math.round(nums[0]! * factor) / factor;
-          return Number.isFinite(out) ? out : null;
+          return Number.isFinite(out) ? (out === 0 ? 0 : out) : null;
         }
         case 'pctDiff': {
           const curr = nums[0]!;
           const prev = nums[1]!;
           if (prev === 0) return null;
-          const out = ((curr - prev) / prev) * 100;
-          return Number.isFinite(out) ? out : null;
+          return normalizeDerivedNumber(((curr - prev) / prev) * 100);
         }
       }
     }

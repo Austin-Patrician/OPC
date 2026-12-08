@@ -185,17 +185,22 @@ export function RealtimeFlowCard({
         </div>
       ) : sampleEntries.length > 0 ? (
         <div className="mt-2.5 flex flex-wrap gap-1.5">
-          {sampleEntries.map(([key, value]) => (
-            <span
-              key={key}
-              className="inline-flex items-center gap-1 rounded-full border border-line/70 bg-surface-muted/50 px-2.5 py-0.5 font-mono text-3xs text-ink-secondary"
-            >
-              <span className="text-ink-quaternary">{key}:</span>
-              <span className="font-semibold text-ink tabular-nums">
-                {formatSampleValue(value)}
+          {sampleEntries.map(([key, value]) => {
+            const fullText = formatSampleValue(value);
+            const compactText = formatSampleValue(value, { compact: true });
+            return (
+              <span
+                key={key}
+                title={`${key}: ${fullText}`}
+                className="inline-flex max-w-[220px] items-center gap-1 rounded-full border border-line/70 bg-surface-muted/50 px-2.5 py-0.5 font-mono text-3xs text-ink-secondary"
+              >
+                <span className="shrink-0 text-ink-quaternary">{key}:</span>
+                <span className="truncate font-semibold text-ink tabular-nums">
+                  {compactText}
+                </span>
               </span>
-            </span>
-          ))}
+            );
+          })}
         </div>
       ) : (
         <p className="mt-2 text-2xs text-ink-quaternary">{t('realtime.waitingSample')}</p>

@@ -10,6 +10,7 @@
 [![React](https://img.shields.io/badge/React-19.3-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.19-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![License](https://img.shields.io/badge/License-PolyForm--Noncommercial--1.0.0-orange.svg)](./LICENSE)
 
 </div>
 
@@ -24,6 +25,7 @@
 - [Running from Source](#running-from-source)
 - [Where Things Stand](#where-things-stand)
 - [What's Next](#whats-next)
+- [Friendly Links](#friendly-links)
 - [Contributing & License](#contributing--license)
 
 ---
@@ -89,6 +91,7 @@ flowchart LR
 
 ```text
 OPC/
+├── LICENSE                           # PolyForm Noncommercial License 1.0.0
 ├── README.md                         # Simplified Chinese README
 ├── README.en.md                      # This file (English)
 └── opc-platform/                     # Electron + React desktop workspace
@@ -168,7 +171,13 @@ Buddy is currently at evolving quickly:
 - [ ] Keep stripping away developer-only clutter in the UI so non-technical users see outcomes first
 - [ ] Ship signed installers for Windows and macOS so anyone can install with one click
 - [ ] Add more everyday productivity templates and ready-to-use workflows
-- [ ] Choose and add an official open-source `LICENSE` file at the repository root
+- [x] Add the root noncommercial license file ([`LICENSE`](./LICENSE), PolyForm-Noncommercial-1.0.0)
+
+---
+
+## Friendly Links
+
+- **[LINUX DO](https://linux.do/)** — A sincere, friendly, united, and professional tech community. Much of Buddy's feedback and many suggestions came from LINUX DO — thank you to everyone in the community.
 
 ---
 
@@ -187,4 +196,6 @@ If you agree that AI assistants should adapt to ordinary people instead of expec
 
 **Docs & License**:
 - Deeper engineering notes live in [`opc-platform/README.md`](./opc-platform/README.md) and [`opc-platform/docs/ocr.md`](./opc-platform/docs/ocr.md).
-- No standalone `LICENSE` file is committed at the root yet ([`opc-platform/package.json`](./opc-platform/package.json) currently keeps `"private": true`); please check with the maintainer before commercial use or redistribution until an official license is added.
+- Licensed under the **[PolyForm Noncommercial License 1.0.0](./LICENSE)** ([`PolyForm-Noncommercial-1.0.0`](https://polyformproject.org/licenses/noncommercial/1.0.0)):
+  - **Free for noncommercial use**: Personal use, research, learning, hobby projects, educational/public research institutions, and other noncommercial purposes are free to use, modify, and redistribute (provided the license text or URL and required notices are preserved).
+  - **Commercial use requires authorization**: Commercial use, distribution, integration, or commercial service offerings are not covered by this license. Please open an issue or contact the maintainer for a separate commercial license ([`opc-platform/package.json`](./opc-platform/package.json) keeps `"private": true` to prevent accidental npm publishing).

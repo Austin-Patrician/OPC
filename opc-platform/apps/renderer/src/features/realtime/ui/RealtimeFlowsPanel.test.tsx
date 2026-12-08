@@ -7,6 +7,7 @@ import type {
   RealtimeFlowTriggerRecord,
 } from '@opc/shared/domain';
 import i18n from '@/shared/i18n';
+import { formatSampleValue } from '../lib/realtimeTemplates';
 import { SchedulesView } from '../../schedules/ui/SchedulesView';
 import { RealtimeFlowCard } from './RealtimeFlowCard';
 import { RealtimeFlowDetailDrawer } from './RealtimeFlowDetailDrawer';
@@ -286,5 +287,62 @@ describe('RealtimeFlowsPanel & serene Live Watchers UI', () => {
       </I18nextProvider>,
     );
     expect(busyHtml).toContain('closedby="none"');
+  });
+
+  it('cleans IEEE-754 float noise and bounds sample chip length in RealtimeFlowCard', () => {
+    expect(formatSampleValue(53.099999999998545)).toBe('53.1');
+    expect(formatSampleValue(0.333333333333, { compact: true })).toBe('0.3333');
+    expect(formatSampleValue(0.000123456, { compact: true })).toBe('0.0001235');
+    expect(formatSampleValue(1_700_000_005_001, { compact: true })).toBe('1700000005001');
+
+    const nowMs = 1_700_000_060_000;
+    const html = renderToStaticMarkup(
+      <I18nextProvider i18n={i18n.cloneInstance({ lng: 'zh-CN' })}>
+        <RealtimeFlowCard
+          flow={{
+            id: 'flow-float',
+            title: 'Target Distance Watch',
+            status: 'active',
+            spec: {
+              source: { kind: 'http', url: 'https://api.example.com/v1', intervalMs: 5_000 },
+              extract: {
+                fields: [{ name: 'price', kind: 'json_path', path: '$.price', coerce: 'number' }],
+                derived: [{ name: 'dist_to_target', expr: 'abs(price - 99000)' }],
+              },
+              evaluate: { op: 'lte', field: 'dist_to_target', value: 60 },
+              reaction: { mode: 'notify_direct', urgency: 'normal' },
+            },
+            state: {
+              lastSample: {
+                price: 98946.9,
+                dist_to_target: 53.099999999998545,
+                ratio: 0.333333333333,
+              },
+              prevSample: null,
+              isConditionMet: true,
+              consecutiveMatches: 1,
+              lastCheckedAt: nowMs - 2_000,
+              lastTriggeredAt: null,
+              consecutiveErrors: 0,
+              lastError: null,
+            },
+            triggerCount: 0,
+            checkCount: 1,
+            createdAt: nowMs - 10_000,
+            updatedAt: nowMs - 2_000,
+          }}
+          nowMs={nowMs}
+          locale="zh-CN"
+          onOpen={() => undefined}
+          onToggle={() => undefined}
+        />
+      </I18nextProvider>,
+    );
+
+    expect(html).toContain('dist_to_target:');
+    expect(html).toContain('>53.1<');
+    expect(html).toContain('>0.3333<');
+    expect(html).not.toContain('>53.099999999998545<');
+    expect(html).toContain('max-w-[220px]');
   });
 });

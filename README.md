@@ -10,6 +10,7 @@
 [![React](https://img.shields.io/badge/React-19.3-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.19-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![License](https://img.shields.io/badge/License-PolyForm--Noncommercial--1.0.0-orange.svg)](./LICENSE)
 
 </div>
 
@@ -24,6 +25,7 @@
 - [从源码运行与开发](#从源码运行与开发)
 - [目前做到哪一步](#目前做到哪一步)
 - [接下来想做的事](#接下来想做的事)
+- [友情链接](#友情链接)
 - [参与贡献与许可证](#参与贡献与许可证)
 
 ---
@@ -89,6 +91,7 @@ flowchart LR
 
 ```text
 OPC/
+├── LICENSE                           # PolyForm Noncommercial License 1.0.0 非商用许可协议
 ├── README.md                         # 本说明文档（简体中文）
 ├── README.en.md                      # 英文版说明文档（English）
 └── opc-platform/                     # Buddy 桌面端应用工程
@@ -169,14 +172,15 @@ Buddy 目前处于 ** 早期快速迭代阶段**：
 - [ ] 提供 Windows / macOS /Linux 开箱即用的正式签名安装包，降低安装门槛
 - [ ] 打磨更多面向日常办公与信息整理的预设模板和技能场景
 - [ ] 完善安卓端，支持远程控制的功能，目前已经完成了内网连接的功能
-- [ ] 补全并确定仓库根目录的正式开源许可证（`LICENSE`）
+- [x] 补全并确定仓库根目录的非商用许可协议（[`LICENSE`](./LICENSE)，PolyForm-Noncommercial-1.0.0）
 
 ---
 
-
 ## 友情链接
-LINUX DO：真诚、友善、团结、专业，共建你我引以为荣之社区。Bambao 的很多反馈和建议都来自这里，感谢佬友们。
 
+- **[LINUX DO](https://linux.do/)** — 真诚、友善、团结、专业，共建你我引以为荣之社区。Buddy 的很多反馈和建议都来自这里，感谢佬友们。
+
+---
 
 ## 参与贡献与许可证
 
@@ -193,4 +197,6 @@ LINUX DO：真诚、友善、团结、专业，共建你我引以为荣之社区
 
 **补充文档与许可证**：
 - 详细工程模块演进见 [`opc-platform/README.md`](./opc-platform/README.md) 与 [`opc-platform/docs/ocr.md`](./opc-platform/docs/ocr.md)。
-- 仓库根目录目前暂未添加正式 `LICENSE` 文件（[`opc-platform/package.json`](./opc-platform/package.json) 暂保留 `"private": true`），在正式挂上开源协议前如需商用或二次分发请先联系确认。
+- 本项目采用 **[PolyForm Noncommercial License 1.0.0](./LICENSE)**（[`PolyForm-Noncommercial-1.0.0`](https://polyformproject.org/licenses/noncommercial/1.0.0)）授权：
+  - **非商业场景可自由使用**：个人学习、研究测试、业余项目、教育/科研及公益机构等非商业用途均可免费使用、修改与分发（分发时需保留本协议文本或协议链接及声明）。
+  - **商业用途需单独授权**：任何商业目的的使用、分发、集成或商业服务均不在本协议授权范围内；如需商业授权，请通过仓库 Issue 或联系维护者单独获取许可（[`opc-platform/package.json`](./opc-platform/package.json) 保留 `"private": true` 以防止误发布至 npm）。

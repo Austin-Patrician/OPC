@@ -71,6 +71,10 @@ describe('extractor & validation (domain-agnostic projection)', () => {
     const ast = parseDerivedExpr('max(abs(-5), 2 + 3 * 4) / round(1.9, 0)');
     expect(evaluateDerivedExpr(ast, {})).toBe(7);
 
+    expect(evaluateDerivedExpr(parseDerivedExpr('abs(price - target)'), { price: 98946.9, target: 99000 })).toBe(53.1);
+    expect(evaluateDerivedExpr(parseDerivedExpr('a + b'), { a: 0.1, b: 0.2 })).toBe(0.3);
+    expect(evaluateDerivedExpr(parseDerivedExpr('ts + 1'), { ts: 1_700_000_005_000 })).toBe(1_700_000_005_001);
+
     expect(() => parseDerivedExpr('eval(1)')).toThrow();
     expect(() => parseDerivedExpr('process.exit(1)')).toThrow();
     expect(() => parseDerivedExpr('a + "str"')).toThrow();
