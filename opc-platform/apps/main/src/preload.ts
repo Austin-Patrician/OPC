@@ -401,6 +401,7 @@ const bridge: OpcBridge = {
     list: (filter?: { threadId?: string }) =>
       ipcRenderer.invoke(IPC.facts.list, filter),
     write: (input: unknown) => ipcRenderer.invoke(IPC.facts.write, input),
+    remove: (id: string) => ipcRenderer.invoke(IPC.facts.remove, id),
   },
   router: {
     getTriage: () => ipcRenderer.invoke(IPC.router.getTriage),

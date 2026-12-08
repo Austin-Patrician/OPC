@@ -24,6 +24,39 @@ export interface Fact {
   sourceId: string | null;
 }
 
+interface FactRow {
+  id: string;
+  scope_type: FactScopeType;
+  scope_id: string;
+  subject: string;
+  predicate: string;
+  object: string;
+  statement: string;
+  confidence: number;
+  valid_from: number;
+  source_type: string | null;
+  source_id: string | null;
+}
+
+const FACT_SELECT_COLUMNS =
+  'id, scope_type, scope_id, subject, predicate, object, statement, confidence, valid_from, source_type, source_id';
+
+function mapFactRow(row: FactRow): Fact {
+  return {
+    id: row.id,
+    scopeType: row.scope_type,
+    scopeId: row.scope_id,
+    subject: row.subject,
+    predicate: row.predicate,
+    object: row.object,
+    statement: row.statement,
+    confidence: row.confidence,
+    validFrom: row.valid_from,
+    sourceType: row.source_type,
+    sourceId: row.source_id,
+  };
+}
+
 export interface WriteFactInput {
   scopeType: FactScopeType;
   scopeId?: string;
@@ -111,85 +144,54 @@ export class FactService {
 
   /** Current facts for the scopes this agent may see, most specific last. */
   current = (scopes: { type: FactScopeType; id?: string }[], limit = 20): Fact[] => {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    for (const scope of scopes) {
+      const scopeId = scope.type === 'global' ? COMPANY_ID : (scope.id ?? '').trim();
+      if (scope.type !== 'global' && !scopeId) continue;
+      clauses.push('(scope_type = ? AND scope_id = ?)');
+      params.push(scope.type, scopeId);
+    }
+    if (clauses.length === 0) return [];
+
     const rows = this.db
       .prepare(
-        `SELECT id, scope_type, scope_id, subject, predicate, object, statement, confidence,
-                valid_from, source_type, source_id
+        `SELECT ${FACT_SELECT_COLUMNS}
            FROM fact
           WHERE company_id = ? AND valid_until IS NULL AND is_archived = 0
+            AND (${clauses.join(' OR ')})
           ORDER BY valid_from DESC
-          LIMIT 200`,
+          LIMIT ?`,
       )
-      .all(COMPANY_ID) as {
-      id: string;
-      scope_type: FactScopeType;
-      scope_id: string;
-      subject: string;
-      predicate: string;
-      object: string;
-      statement: string;
-      confidence: number;
-      valid_from: number;
-      source_type: string | null;
-      source_id: string | null;
-    }[];
+      .all(COMPANY_ID, ...params, Math.max(limit * 4, 200)) as FactRow[];
 
-    const allowed = new Set(scopes.map((scope) => `${scope.type}:${scope.type === 'global' ? COMPANY_ID : scope.id ?? ''}`));
     return rows
-      .filter((row) => allowed.has(`${row.scope_type}:${row.scope_id}`))
       // 工作线的规定排在后面：越具体越后，冲突时后面的赢。
       .sort((a, b) => (a.scope_type === 'global' ? 1 : 0) - (b.scope_type === 'global' ? 1 : 0))
       .slice(0, limit)
-      .map((row) => ({
-        id: row.id,
-        scopeType: row.scope_type,
-        scopeId: row.scope_id,
-        subject: row.subject,
-        predicate: row.predicate,
-        object: row.object,
-        statement: row.statement,
-        confidence: row.confidence,
-        validFrom: row.valid_from,
-        sourceType: row.source_type,
-        sourceId: row.source_id,
-      }));
+      .map(mapFactRow);
+  };
+
+  /** Permanently deletes one fact row from the database. */
+  remove = (id: string): boolean => {
+    const trimmedId = id.trim();
+    if (!trimmedId) return false;
+    const result = this.db
+      .prepare('DELETE FROM fact WHERE id = ? AND company_id = ?')
+      .run(trimmedId, COMPANY_ID);
+    return result.changes > 0;
   };
 
   /** Everything, including superseded rows — the audit view. */
   history = (subject?: string): Fact[] => {
     const rows = this.db
       .prepare(
-        `SELECT id, scope_type, scope_id, subject, predicate, object, statement, confidence,
-                valid_from, source_type, source_id
+        `SELECT ${FACT_SELECT_COLUMNS}
            FROM fact WHERE company_id = ? ${subject ? 'AND subject = ?' : ''}
           ORDER BY valid_from DESC LIMIT 200`,
       )
-      .all(...(subject ? [COMPANY_ID, subject] : [COMPANY_ID])) as {
-      id: string;
-      scope_type: FactScopeType;
-      scope_id: string;
-      subject: string;
-      predicate: string;
-      object: string;
-      statement: string;
-      confidence: number;
-      valid_from: number;
-      source_type: string | null;
-      source_id: string | null;
-    }[];
+      .all(...(subject ? [COMPANY_ID, subject] : [COMPANY_ID])) as FactRow[];
 
-    return rows.map((row) => ({
-      id: row.id,
-      scopeType: row.scope_type,
-      scopeId: row.scope_id,
-      subject: row.subject,
-      predicate: row.predicate,
-      object: row.object,
-      statement: row.statement,
-      confidence: row.confidence,
-      validFrom: row.valid_from,
-      sourceType: row.source_type,
-      sourceId: row.source_id,
-    }));
+    return rows.map(mapFactRow);
   };
 }

@@ -1536,6 +1536,12 @@ export function registerIpc({
       50,
     );
   });
+  ipcMain.handle(IPC.facts.remove, (_event, id: unknown) => {
+    if (typeof id !== "string" || !id.trim()) {
+      throw new Error("facts:remove 需要有效 id");
+    }
+    return facts.remove(id);
+  });
 
   // ── Work threads ───────────────────────────────────────────────────────
   ipcMain.handle(IPC.threads.start, (_event, goal: unknown) => {

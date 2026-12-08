@@ -161,6 +161,7 @@ export const IPC = {
   facts: {
     list: "facts:list",
     write: "facts:write",
+    remove: "facts:remove",
   },
   memory: {
     listDocs: "memory:listDocs",
@@ -1149,6 +1150,8 @@ export interface FactsBridge {
     object: string;
     statement?: string;
   }): Promise<FactView[]>;
+  /** 彻底删除一条规矩记录。 */
+  remove(id: string): Promise<boolean>;
 }
 
 /** One tool as the employee's stack page sees it. */

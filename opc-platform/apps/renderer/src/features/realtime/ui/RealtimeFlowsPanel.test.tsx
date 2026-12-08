@@ -10,6 +10,7 @@ import i18n from '@/shared/i18n';
 import { SchedulesView } from '../../schedules/ui/SchedulesView';
 import { RealtimeFlowCard } from './RealtimeFlowCard';
 import { RealtimeFlowDetailDrawer } from './RealtimeFlowDetailDrawer';
+import { RealtimeFlowDialog } from './RealtimeFlowDialog';
 import { RealtimeFlowsPanel } from './RealtimeFlowsPanel';
 
 describe('RealtimeFlowsPanel & serene Live Watchers UI', () => {
@@ -242,5 +243,48 @@ describe('RealtimeFlowsPanel & serene Live Watchers UI', () => {
     expect(checksDrawerHtml).toContain('正常采样');
     expect(checksDrawerHtml).toContain('未变更 (304)');
     expect(checksDrawerHtml).toContain('128ms');
+  });
+
+  it('renders RealtimeFlowDialog as centered native modal matching ScheduleDialog visual language', () => {
+    const html = renderToStaticMarkup(
+      <I18nextProvider i18n={i18n.cloneInstance({ lng: 'zh-CN' })}>
+        <RealtimeFlowDialog
+          open
+          editing={null}
+          busy={false}
+          error=""
+          locale="zh-CN"
+          onClose={() => undefined}
+          onSave={async () => undefined}
+          onTest={async () => ({ ok: true, latencyMs: 12, warnings: [] })}
+        />
+      </I18nextProvider>,
+    );
+    expect(html).toContain('<dialog');
+    expect(html).toContain('class="sched-modal-dialog"');
+    expect(html).toContain('closedby="any"');
+    expect(html).toContain('aria-labelledby="realtime-dialog-title"');
+    expect(html).not.toContain('role="dialog"');
+    expect(html).not.toContain('aria-modal="true"');
+    expect(html).not.toContain('max-w-[600px]');
+    expect(html).toContain('bg-accent');
+    expect(html).toContain('rounded-lg');
+    expect(html).toContain('新建实时监听');
+
+    const busyHtml = renderToStaticMarkup(
+      <I18nextProvider i18n={i18n.cloneInstance({ lng: 'zh-CN' })}>
+        <RealtimeFlowDialog
+          open
+          editing={null}
+          busy
+          error=""
+          locale="zh-CN"
+          onClose={() => undefined}
+          onSave={async () => undefined}
+          onTest={async () => ({ ok: true, latencyMs: 12, warnings: [] })}
+        />
+      </I18nextProvider>,
+    );
+    expect(busyHtml).toContain('closedby="none"');
   });
 });

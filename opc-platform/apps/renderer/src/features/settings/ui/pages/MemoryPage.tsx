@@ -1,9 +1,26 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type FormEvent,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react';
+import {
+  AlertTriangle,
   BookOpen,
+  CalendarDays,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
   FilePlus2,
   FolderOpen,
   History,
+  Pencil,
   Plus,
   RotateCcw,
   Save,
@@ -12,6 +29,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import ReactMarkdown from 'react-markdown';
+import rehypeHighlight from 'rehype-highlight';
+import remarkGfm from 'remark-gfm';
 import { useTranslation } from 'react-i18next';
 import type {
   MemoryDocSummary,
@@ -19,11 +39,25 @@ import type {
   MemorySnapshotView,
   MemoryStatusView,
 } from '@opc/shared/ipc';
+import {
+  CodeBlock,
+  MarkdownBlockquote,
+  MarkdownTable,
+} from '@/features/chat/ui/MarkdownBlocks';
 import { formatAppDate } from '@/shared/lib/appTime';
 import { cn } from '@/shared/lib/cn';
 import { buttonClass, PageHeader, Section } from '../kit';
 
 type MemoryTab = 'user' | 'rules' | 'playbook' | 'topics';
+export type MemoryEditorMode = 'preview' | 'edit';
+export const TOPICS_PAGE_SIZE = 10;
+
+type MarkdownComponents = ComponentProps<typeof ReactMarkdown>['components'];
+type RemarkPlugins = ComponentProps<typeof ReactMarkdown>['remarkPlugins'];
+type RehypePlugins = ComponentProps<typeof ReactMarkdown>['rehypePlugins'];
+
+const REMARK_PLUGINS: RemarkPlugins = [remarkGfm];
+const REHYPE_PLUGINS: RehypePlugins = [rehypeHighlight];
 
 function parseRuleLines(markdown: string): string[] {
   const out: string[] = [];
@@ -56,9 +90,27 @@ function parsePlaybookHeadings(markdown: string): string[] {
   return headings;
 }
 
+/** Strips HTML comments (`<!-- ... -->`) outside fenced code blocks so template hints do not leak into rendered preview. */
+function stripMarkdownComments(markdown: string): string {
+  const normalized = markdown.replace(/\r\n/g, '\n');
+  const segments = normalized.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~)/g);
+  return segments
+    .map((segment, index) => {
+      if (index % 2 === 1) return segment;
+      return segment.replace(/<!--[\s\S]*?-->/g, '').replace(/\n{3,}/g, '\n\n');
+    })
+    .join('')
+    .trim();
+}
+
 export function MemoryPage() {
   const { t } = useTranslation();
+  const searchInputId = useId();
+  const newRuleInputId = useId();
+  const newTopicInputId = useId();
+
   const [tab, setTab] = useState<MemoryTab>('user');
+  const [editorMode, setEditorMode] = useState<MemoryEditorMode>('preview');
   const [status, setStatus] = useState<MemoryStatusView | null>(null);
   const [docs, setDocs] = useState<MemoryDocSummary[]>([]);
   const [activeRelPath, setActiveRelPath] = useState<string>('USER.md');
@@ -68,8 +120,9 @@ export function MemoryPage() {
   const [saving, setSaving] = useState(false);
   const [reflecting, setReflecting] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const [pendingSwitch, setPendingSwitch] = useState<(() => Promise<void> | void) | null>(null);
 
-  // Rules structured mode vs raw markdown
+  // Rules structured mode vs markdown preview/edit
   const [rulesRawMode, setRulesRawMode] = useState(false);
   const [newRule, setNewRule] = useState('');
 
@@ -99,25 +152,30 @@ export function MemoryPage() {
     setDocs(nextDocs);
   }, []);
 
-  const openDocument = useCallback(async (relPath: string) => {
-    const bridge = window.opc;
-    if (!bridge) return;
-    setLoadingDoc(true);
-    setActiveRelPath(relPath);
-    try {
-      const detail = await bridge.memory.readDoc(relPath);
-      setContent(detail.content);
-      setSavedContent(detail.content);
-    } catch (error) {
-      setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) });
-    } finally {
-      setLoadingDoc(false);
-    }
-  }, []);
+  const openDocument = useCallback(
+    async (relPath: string, nextMode: MemoryEditorMode = 'preview') => {
+      const bridge = window.opc;
+      if (!bridge) return;
+      setLoadingDoc(true);
+      setActiveRelPath(relPath);
+      setEditorMode(nextMode);
+      setPendingSwitch(null);
+      try {
+        const detail = await bridge.memory.readDoc(relPath);
+        setContent(detail.content);
+        setSavedContent(detail.content);
+      } catch (error) {
+        setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) });
+      } finally {
+        setLoadingDoc(false);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     void loadMeta();
-    void openDocument('USER.md');
+    void openDocument('USER.md', 'preview');
   }, [loadMeta, openDocument]);
 
   const topicAndDailyDocs = useMemo(
@@ -125,19 +183,29 @@ export function MemoryPage() {
     [docs],
   );
 
-  const switchTab = (next: MemoryTab) => {
+  const runWithUnsavedGuard = (action: () => Promise<void> | void) => {
+    if (dirty) {
+      setPendingSwitch(() => action);
+      return;
+    }
+    setPendingSwitch(null);
+    void action();
+  };
+
+  const applyTabSwitch = (next: MemoryTab) => {
     setTab(next);
     setNotice(null);
+    setEditorMode('preview');
     if (next === 'user') {
-      void openDocument('USER.md');
+      void openDocument('USER.md', 'preview');
     } else if (next === 'rules') {
-      void openDocument('RULES.md');
+      void openDocument('RULES.md', 'preview');
     } else if (next === 'playbook') {
-      void openDocument('PLAYBOOK.md');
+      void openDocument('PLAYBOOK.md', 'preview');
     } else {
       const firstTopic = topicAndDailyDocs[0];
       if (firstTopic) {
-        void openDocument(firstTopic.relPath);
+        void openDocument(firstTopic.relPath, 'preview');
       } else {
         setActiveRelPath('');
         setContent('');
@@ -146,9 +214,14 @@ export function MemoryPage() {
     }
   };
 
-  const handleSave = async (nextText = content, targetPath = activeRelPath) => {
+  const switchTab = (next: MemoryTab) => {
+    if (next === tab) return;
+    runWithUnsavedGuard(() => applyTabSwitch(next));
+  };
+
+  const handleSave = async (nextText = content, targetPath = activeRelPath): Promise<boolean> => {
     const bridge = window.opc;
-    if (!bridge || !targetPath) return;
+    if (!bridge || !targetPath) return false;
     setSaving(true);
     setNotice(null);
     try {
@@ -157,8 +230,10 @@ export function MemoryPage() {
       setSavedContent(saved.content);
       await loadMeta();
       setNotice({ kind: 'ok', text: `${t('settings.memory.saved')} · ${targetPath}` });
+      return true;
     } catch (error) {
       setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) });
+      return false;
     } finally {
       setSaving(false);
     }
@@ -172,7 +247,7 @@ export function MemoryPage() {
     try {
       const run = await bridge.memory.reflectNow();
       await loadMeta();
-      if (activeRelPath) await openDocument(activeRelPath);
+      if (activeRelPath) await openDocument(activeRelPath, editorMode);
       setNotice({
         kind: run.status === 'failed' ? 'error' : 'ok',
         text: run.error ? `${run.summary}：${run.error}` : run.summary,
@@ -203,18 +278,20 @@ export function MemoryPage() {
   };
 
   const jumpToHit = (hit: MemorySearchHit) => {
-    setHits(null);
-    setQuery('');
-    const targetTab: MemoryTab =
-      hit.category === 'user'
-        ? 'user'
-        : hit.category === 'rules'
-          ? 'rules'
-          : hit.category === 'playbook'
-            ? 'playbook'
-            : 'topics';
-    setTab(targetTab);
-    void openDocument(hit.relPath);
+    runWithUnsavedGuard(() => {
+      setHits(null);
+      setQuery('');
+      const targetTab: MemoryTab =
+        hit.category === 'user'
+          ? 'user'
+          : hit.category === 'rules'
+            ? 'rules'
+            : hit.category === 'playbook'
+              ? 'playbook'
+              : 'topics';
+      setTab(targetTab);
+      void openDocument(hit.relPath, 'preview');
+    });
   };
 
   const toggleSnapshots = async () => {
@@ -246,7 +323,7 @@ export function MemoryPage() {
               ? 'playbook'
               : 'topics';
       setTab(nextTab);
-      await openDocument(res.relPath);
+      await openDocument(res.relPath, 'preview');
     }
     setNotice({ kind: 'ok', text: `已回退 ${res.relPath ?? ''}` });
   };
@@ -261,9 +338,10 @@ export function MemoryPage() {
     [activeRelPath, content],
   );
 
-  const addRuleItem = () => {
+  const addRuleItem = (event?: FormEvent) => {
+    event?.preventDefault();
     const trimmed = newRule.trim();
-    if (!trimmed) return;
+    if (!trimmed || saving) return;
     if (ruleItems.length >= (status?.maxRules ?? 20)) {
       setNotice({ kind: 'error', text: `铁律最多 ${status?.maxRules ?? 20} 条` });
       return;
@@ -278,21 +356,23 @@ export function MemoryPage() {
     void handleSave(buildRulesMarkdown(next), 'RULES.md');
   };
 
-  const createTopic = async () => {
+  const createTopic = async (event?: FormEvent) => {
+    event?.preventDefault();
     const name = newTopicName.trim();
     const bridge = window.opc;
-    if (!name || !bridge) return;
-    const slug = name
-      .toLowerCase()
-      .replace(/[\s/\\]+/g, '-')
-      .replace(/[^a-z0-9\u4e00-\u9fa5_-]/g, '')
-      .slice(0, 48) || `topic-${Date.now()}`;
+    if (!name || !bridge || saving) return;
+    const slug =
+      name
+        .toLowerCase()
+        .replace(/[\s/\\]+/g, '-')
+        .replace(/[^a-z0-9\u4e00-\u9fa5_-]/g, '')
+        .slice(0, 48) || `topic-${Date.now()}`;
     const relPath = `topics/${slug}.md`;
     setCreatingTopic(false);
     setNewTopicName('');
-    await handleSave(`# ${name}\n\n- \n`, relPath);
     setTab('topics');
-    await openDocument(relPath);
+    await handleSave(`# ${name}\n\n- \n`, relPath);
+    await openDocument(relPath, 'edit');
   };
 
   const deleteTopicOrDaily = async (relPath: string) => {
@@ -300,15 +380,35 @@ export function MemoryPage() {
     if (!bridge) return;
     await bridge.memory.deleteDoc(relPath);
     await loadMeta();
-    const remaining = docs.filter((d) => (d.category === 'topic' || d.category === 'daily') && d.relPath !== relPath);
+    const remaining = docs.filter(
+      (d) => (d.category === 'topic' || d.category === 'daily') && d.relPath !== relPath,
+    );
     if (remaining[0]) {
-      await openDocument(remaining[0].relPath);
+      await openDocument(remaining[0].relPath, 'preview');
     } else {
       setActiveRelPath('');
       setContent('');
       setSavedContent('');
+      setPendingSwitch(null);
     }
     setNotice({ kind: 'ok', text: `已删除 ${relPath}（可在快照中撤销）` });
+  };
+
+  const confirmPendingSaveAndSwitch = async () => {
+    if (!pendingSwitch) return;
+    const nextAction = pendingSwitch;
+    const ok = await handleSave();
+    if (!ok) return;
+    setPendingSwitch(null);
+    await nextAction();
+  };
+
+  const confirmPendingDiscardAndSwitch = () => {
+    if (!pendingSwitch) return;
+    const nextAction = pendingSwitch;
+    setContent(savedContent);
+    setPendingSwitch(null);
+    void nextAction();
   };
 
   const activeDocMeta = docs.find((d) => d.relPath === activeRelPath);
@@ -327,7 +427,7 @@ export function MemoryPage() {
               onClick={() => void handleReflectNow()}
               className={buttonClass.primary}
             >
-              <Sparkles className="size-3.5" />
+              <Sparkles className="size-3.5" aria-hidden="true" />
               {reflecting ? t('settings.memory.reflecting') : t('settings.memory.reflectNow')}
             </button>
             <button
@@ -335,15 +435,16 @@ export function MemoryPage() {
               onClick={() => void window.opc?.memory.openFolder()}
               className={buttonClass.secondary}
             >
-              <FolderOpen className="size-3.5" />
+              <FolderOpen className="size-3.5" aria-hidden="true" />
               {t('settings.memory.openFolder')}
             </button>
             <button
               type="button"
+              aria-expanded={showSnapshots}
               onClick={() => void toggleSnapshots()}
               className={buttonClass.secondary}
             >
-              <History className="size-3.5" />
+              <History className="size-3.5" aria-hidden="true" />
               {t('settings.memory.snapshots')}
             </button>
 
@@ -353,10 +454,11 @@ export function MemoryPage() {
                   <span>{t('settings.memory.snapshots')}</span>
                   <button
                     type="button"
+                    aria-label={t('common.close', { defaultValue: 'Close' })}
                     onClick={() => setShowSnapshots(false)}
                     className="rounded p-0.5 text-ink-tertiary hover:text-ink"
                   >
-                    <X className="size-3.5" />
+                    <X className="size-3.5" aria-hidden="true" />
                   </button>
                 </div>
                 <div className="max-h-64 overflow-y-auto">
@@ -381,7 +483,7 @@ export function MemoryPage() {
                           onClick={() => void handleRollback(snap.id)}
                           className="inline-flex shrink-0 items-center gap-1 rounded-md border border-line px-2 py-1 text-[11px] font-medium text-ink-secondary hover:bg-surface-hover hover:text-ink"
                         >
-                          <RotateCcw className="size-3" />
+                          <RotateCcw className="size-3" aria-hidden="true" />
                           回退
                         </button>
                       </div>
@@ -396,9 +498,16 @@ export function MemoryPage() {
 
       {/* Search + live status strip */}
       <div className="mb-4 space-y-2.5">
-        <div className="relative">
-          <Search className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-ink-quaternary" />
+        <search className="relative block">
+          <label htmlFor={searchInputId} className="sr-only">
+            {t('settings.memory.searchPlaceholder')}
+          </label>
+          <Search
+            className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-ink-quaternary"
+            aria-hidden="true"
+          />
           <input
+            id={searchInputId}
             type="search"
             value={query}
             onChange={(e) => void handleSearch(e.target.value)}
@@ -436,7 +545,7 @@ export function MemoryPage() {
               )}
             </div>
           ) : null}
-        </div>
+        </search>
 
         <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-ink-tertiary">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -452,6 +561,7 @@ export function MemoryPage() {
           </div>
           {notice ? (
             <span
+              role={notice.kind === 'error' ? 'alert' : 'status'}
               className={cn(
                 'text-xs font-medium',
                 notice.kind === 'error' ? 'text-danger' : 'text-success',
@@ -476,6 +586,7 @@ export function MemoryPage() {
           <button
             key={item.id}
             type="button"
+            aria-pressed={tab === item.id}
             onClick={() => switchTab(item.id)}
             className={cn(
               'rounded-lg px-3 py-1.5 text-xs font-medium transition-colors',
@@ -489,6 +600,44 @@ export function MemoryPage() {
         ))}
       </div>
 
+      {/* Unsaved-change barrier if user switches tab/doc while editing */}
+      {pendingSwitch ? (
+        <div
+          role="alert"
+          className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/40 bg-warning/10 px-4 py-2.5 text-xs text-ink"
+        >
+          <span className="inline-flex items-center gap-2 font-medium">
+            <AlertTriangle className="size-3.5 shrink-0 text-warning" aria-hidden="true" />
+            <span>{t('settings.memory.unsavedPrompt')}</span>
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void confirmPendingSaveAndSwitch()}
+              className="rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-accent-hover disabled:opacity-45"
+            >
+              {t('settings.memory.saveAndContinue')}
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={confirmPendingDiscardAndSwitch}
+              className="rounded-md border border-line bg-surface px-2.5 py-1 text-xs font-medium text-ink-secondary transition-colors hover:border-line-strong hover:text-ink disabled:opacity-45"
+            >
+              {t('settings.memory.discardAndContinue')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setPendingSwitch(null)}
+              className="rounded-md px-2 py-1 text-xs text-ink-tertiary transition-colors hover:text-ink"
+            >
+              {t('settings.memory.stayHere')}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {/* Tab Content */}
       {tab === 'rules' && !rulesRawMode ? (
         <Section
@@ -497,35 +646,39 @@ export function MemoryPage() {
           action={
             <button
               type="button"
-              onClick={() => setRulesRawMode(true)}
+              onClick={() => {
+                setRulesRawMode(true);
+                setEditorMode('preview');
+              }}
               className={buttonClass.secondary}
             >
-              源码编辑
+              <Eye className="size-3.5" aria-hidden="true" />
+              {t('settings.memory.markdownView')}
             </button>
           }
         >
           <div className="p-4">
-            <div className="mb-3 flex gap-2">
+            <form onSubmit={(e) => addRuleItem(e)} className="mb-3 flex gap-2">
+              <label htmlFor={newRuleInputId} className="sr-only">
+                新增一条长期铁律
+              </label>
               <input
+                id={newRuleInputId}
                 type="text"
                 value={newRule}
                 onChange={(e) => setNewRule(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') addRuleItem();
-                }}
                 placeholder="新增一条长期铁律（例如：所有接口错误必须返回明确中文提示）"
-                className="min-w-0 flex-1 rounded-lg border border-line bg-surface-secondary px-3 py-1.5 text-sm text-ink placeholder:text-ink-quaternary focus:border-accent focus:outline-none"
+                className="min-w-0 flex-1 rounded-lg border border-line bg-surface-muted/50 px-3 py-1.5 text-sm text-ink placeholder:text-ink-quaternary focus:border-accent focus:bg-surface focus:outline-none"
               />
               <button
-                type="button"
+                type="submit"
                 disabled={!newRule.trim() || saving}
-                onClick={addRuleItem}
                 className={buttonClass.primary}
               >
-                <Plus className="size-3.5" />
+                <Plus className="size-3.5" aria-hidden="true" />
                 添加
               </button>
-            </div>
+            </form>
 
             {ruleItems.length === 0 ? (
               <p className="py-6 text-center text-sm text-ink-tertiary">
@@ -548,10 +701,10 @@ export function MemoryPage() {
                       type="button"
                       disabled={saving}
                       onClick={() => removeRuleItem(index)}
-                      aria-label="删除铁律"
+                      aria-label={`删除铁律 ${rule}`}
                       className="shrink-0 rounded-md p-1.5 text-ink-tertiary transition-colors hover:bg-danger/10 hover:text-danger"
                     >
-                      <Trash2 className="size-3.5" />
+                      <Trash2 className="size-3.5" aria-hidden="true" />
                     </button>
                   </li>
                 ))}
@@ -560,92 +713,39 @@ export function MemoryPage() {
           </div>
         </Section>
       ) : tab === 'topics' ? (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-[240px_1fr]">
-          <Section
-            title="文档列表"
-            action={
-              <button
-                type="button"
-                onClick={() => setCreatingTopic((v) => !v)}
-                className="rounded-md p-1 text-ink-secondary hover:bg-surface-hover hover:text-ink"
-                title="新建专题"
-              >
-                <FilePlus2 className="size-4" />
-              </button>
-            }
-          >
-            <div className="p-2">
-              {creatingTopic ? (
-                <div className="mb-2 flex gap-1.5 p-1">
-                  <input
-                    type="text"
-                    value={newTopicName}
-                    onChange={(e) => setNewTopicName(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') void createTopic();
-                    }}
-                    placeholder="专题名，如 opc-架构"
-                    className="min-w-0 flex-1 rounded-md border border-line bg-surface-secondary px-2 py-1 text-xs text-ink focus:border-accent focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void createTopic()}
-                    className="rounded-md bg-ink px-2 py-1 text-xs font-medium text-surface"
-                  >
-                    创建
-                  </button>
-                </div>
-              ) : null}
-
-              {topicAndDailyDocs.length === 0 ? (
-                <p className="px-2 py-6 text-center text-xs text-ink-tertiary">
-                  还没有专题笔记或每日摘要
-                </p>
-              ) : (
-                <ul className="space-y-1">
-                  {topicAndDailyDocs.map((doc) => (
-                    <li key={doc.relPath} className="group flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => void openDocument(doc.relPath)}
-                        className={cn(
-                          'flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors',
-                          activeRelPath === doc.relPath
-                            ? 'bg-surface-active font-medium text-ink'
-                            : 'text-ink-secondary hover:bg-surface-hover hover:text-ink',
-                        )}
-                      >
-                        <BookOpen className="size-3.5 shrink-0 text-ink-quaternary" />
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate">{doc.title}</div>
-                          <div className="truncate font-mono text-[10px] text-ink-quaternary">
-                            {doc.relPath}
-                          </div>
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void deleteTopicOrDaily(doc.relPath)}
-                        className="hidden rounded p-1 text-ink-quaternary group-hover:block hover:text-danger"
-                        title="删除文档"
-                      >
-                        <Trash2 className="size-3.5" />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          </Section>
+        <div className="grid grid-cols-1 gap-4 md:h-[600px] md:grid-cols-[260px_1fr]">
+          <MemoryTopicsSidebar
+            docs={topicAndDailyDocs}
+            activeRelPath={activeRelPath}
+            creatingTopic={creatingTopic}
+            newTopicName={newTopicName}
+            newTopicInputId={newTopicInputId}
+            saving={saving}
+            onToggleCreate={() => setCreatingTopic((v) => !v)}
+            onNewTopicNameChange={setNewTopicName}
+            onCreateTopic={(e) => void createTopic(e)}
+            onSelect={(relPath) => {
+              if (relPath === activeRelPath) return;
+              runWithUnsavedGuard(() => openDocument(relPath, 'preview'));
+            }}
+            onDelete={(relPath) => void deleteTopicOrDaily(relPath)}
+          />
 
           <MarkdownEditorCard
             relPath={activeRelPath}
             updatedAt={activeDocMeta?.updatedAt}
+            mode={editorMode}
+            onModeChange={setEditorMode}
+            fillHeight
             content={content}
             dirty={dirty}
             loading={loadingDoc}
             saving={saving}
             onChange={setContent}
+            onDiscard={() => {
+              setContent(savedContent);
+              setPendingSwitch(null);
+            }}
             onSave={() => void handleSave()}
             saveLabel={t('settings.memory.save')}
           />
@@ -654,12 +754,14 @@ export function MemoryPage() {
         <MarkdownEditorCard
           relPath={activeRelPath}
           updatedAt={activeDocMeta?.updatedAt}
+          mode={editorMode}
+          onModeChange={setEditorMode}
           description={
             tab === 'user'
               ? '记录身份背景、Windows/软件环境、沟通偏好与近期关注，精简保持在 1200 字以内。'
               : tab === 'playbook'
                 ? '按「## 场景」沉淀具体避坑经验（避免：... → 正确做法：...），执行体遇同类任务时自动注入。'
-                : '直接编辑 RULES.md 源码，支持返回结构化列表模式。'
+                : '查看或直接编辑 RULES.md 全文内容，也可切换回结构化列表视图。'
           }
           chips={tab === 'playbook' ? playbookHeadings : undefined}
           headerExtra={
@@ -669,7 +771,7 @@ export function MemoryPage() {
                 onClick={() => setRulesRawMode(false)}
                 className={buttonClass.secondary}
               >
-                列表视图
+                {t('settings.memory.listView')}
               </button>
             ) : undefined
           }
@@ -678,6 +780,10 @@ export function MemoryPage() {
           loading={loadingDoc}
           saving={saving}
           onChange={setContent}
+          onDiscard={() => {
+            setContent(savedContent);
+            setPendingSwitch(null);
+          }}
           onSave={() => void handleSave()}
           saveLabel={t('settings.memory.save')}
         />
@@ -686,17 +792,262 @@ export function MemoryPage() {
   );
 }
 
-function MarkdownEditorCard({
+function pageIndexForDoc(
+  docs: readonly MemoryDocSummary[],
+  relPath: string,
+  pageSize: number,
+): number {
+  if (!relPath) return 0;
+  const idx = docs.findIndex((doc) => doc.relPath === relPath);
+  return idx >= 0 ? Math.floor(idx / pageSize) : 0;
+}
+
+export function MemoryTopicsSidebar({
+  docs,
+  activeRelPath,
+  creatingTopic = false,
+  newTopicName = '',
+  newTopicInputId = 'memory-new-topic',
+  saving = false,
+  pageSize = TOPICS_PAGE_SIZE,
+  onToggleCreate,
+  onNewTopicNameChange,
+  onCreateTopic,
+  onSelect,
+  onDelete,
+}: {
+  docs: readonly MemoryDocSummary[];
+  activeRelPath: string;
+  creatingTopic?: boolean;
+  newTopicName?: string;
+  newTopicInputId?: string;
+  saving?: boolean;
+  pageSize?: number;
+  onToggleCreate: () => void;
+  onNewTopicNameChange: (value: string) => void;
+  onCreateTopic: (event: FormEvent) => void;
+  onSelect: (relPath: string) => void;
+  onDelete: (relPath: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [page, setPage] = useState(() => pageIndexForDoc(docs, activeRelPath, pageSize));
+  const [syncedActivePath, setSyncedActivePath] = useState(activeRelPath);
+  if (activeRelPath !== syncedActivePath) {
+    setSyncedActivePath(activeRelPath);
+    const nextIdx = docs.findIndex((doc) => doc.relPath === activeRelPath);
+    if (nextIdx >= 0) {
+      setPage(Math.floor(nextIdx / pageSize));
+    }
+  }
+
+  const totalPages = Math.max(1, Math.ceil(docs.length / pageSize));
+  const safePage = Math.min(page, totalPages - 1);
+
+  const pageDocs = docs.slice(safePage * pageSize, (safePage + 1) * pageSize);
+
+  return (
+    <Section
+      title={`${t('settings.memory.docsListTitle')} · ${docs.length}`}
+      className="flex h-full min-h-0 flex-col"
+      action={
+        <button
+          type="button"
+          aria-expanded={creatingTopic}
+          aria-label="新建专题"
+          onClick={onToggleCreate}
+          className="rounded-md p-1 text-ink-secondary hover:bg-surface-hover hover:text-ink"
+          title="新建专题"
+        >
+          <FilePlus2 className="size-4" aria-hidden="true" />
+        </button>
+      }
+    >
+      <div className="flex min-h-0 flex-1 flex-col p-2">
+        {creatingTopic ? (
+          <form onSubmit={onCreateTopic} className="mb-2 flex shrink-0 gap-1.5 p-1">
+            <label htmlFor={newTopicInputId} className="sr-only">
+              新建专题名称
+            </label>
+            <input
+              id={newTopicInputId}
+              type="text"
+              value={newTopicName}
+              onChange={(e) => onNewTopicNameChange(e.target.value)}
+              placeholder="专题名，如 opc-架构"
+              className="min-w-0 flex-1 rounded-md border border-line bg-surface-muted/50 px-2 py-1 text-xs text-ink focus:border-accent focus:bg-surface focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={!newTopicName.trim() || saving}
+              className="rounded-md bg-ink px-2 py-1 text-xs font-medium text-surface disabled:opacity-45"
+            >
+              创建
+            </button>
+          </form>
+        ) : null}
+
+        {docs.length === 0 ? (
+          <p className="flex flex-1 items-center justify-center px-2 py-6 text-center text-xs text-ink-tertiary">
+            {t('settings.memory.docsEmpty')}
+          </p>
+        ) : (
+          <ul
+            data-testid="memory-topics-list"
+            className="max-h-[480px] min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5 md:max-h-none"
+          >
+            {pageDocs.map((doc) => {
+              const active = activeRelPath === doc.relPath;
+              const isDaily = doc.category === 'daily';
+              return (
+                <li
+                  key={doc.relPath}
+                  data-testid="memory-topic-row"
+                  data-active={active ? 'true' : undefined}
+                  className={cn(
+                    'group flex items-center gap-1 rounded-lg pr-1',
+                    active
+                      ? 'bg-surface-active text-ink'
+                      : 'text-ink-secondary hover:bg-surface-hover hover:text-ink',
+                  )}
+                >
+                  <button
+                    type="button"
+                    aria-current={active ? 'true' : undefined}
+                    onClick={() => onSelect(doc.relPath)}
+                    className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium"
+                  >
+                    {isDaily ? (
+                      <CalendarDays
+                        className={cn(
+                          'size-3.5 shrink-0',
+                          active ? 'text-accent-ink' : 'text-ink-quaternary',
+                        )}
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <BookOpen
+                        className={cn(
+                          'size-3.5 shrink-0',
+                          active ? 'text-accent-ink' : 'text-ink-quaternary',
+                        )}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="truncate">{doc.title}</span>
+                        <span className="shrink-0 rounded bg-surface-muted/80 px-1 py-px text-[10px] font-normal text-ink-tertiary">
+                          {isDaily
+                            ? t('settings.memory.dailyTag')
+                            : t('settings.memory.topicTag')}
+                        </span>
+                      </div>
+                      <div className="truncate font-mono text-[10px] font-normal text-ink-quaternary">
+                        {doc.relPath}
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`删除文档 ${doc.title}`}
+                    onClick={() => onDelete(doc.relPath)}
+                    className="shrink-0 rounded p-1 text-ink-quaternary opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 hover:text-danger"
+                    title="删除文档"
+                  >
+                    <Trash2 className="size-3.5" aria-hidden="true" />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+
+      {totalPages > 1 ? (
+        <nav
+          aria-label={t('settings.memory.docsPaginationAria')}
+          data-testid="memory-topics-pagination"
+          className="mt-auto flex shrink-0 items-center justify-between gap-2 border-t border-line px-3 py-2 text-xs text-ink-tertiary"
+        >
+          <span className="font-mono text-[11px] tabular-nums">
+            {t('settings.memory.pageSummary', {
+              page: safePage + 1,
+              total: totalPages,
+            })}
+          </span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              data-testid="memory-topics-prev"
+              disabled={safePage === 0}
+              onClick={() => setPage(safePage - 1)}
+              aria-label={t('settings.memory.prevPage')}
+              title={t('settings.memory.prevPage')}
+              className="inline-flex size-7 items-center justify-center rounded-md border border-line bg-surface text-ink-secondary transition-colors hover:border-line-strong hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <ChevronLeft className="size-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              data-testid="memory-topics-next"
+              disabled={safePage >= totalPages - 1}
+              onClick={() => setPage(safePage + 1)}
+              aria-label={t('settings.memory.nextPage')}
+              title={t('settings.memory.nextPage')}
+              className="inline-flex size-7 items-center justify-center rounded-md border border-line bg-surface text-ink-secondary transition-colors hover:border-line-strong hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <ChevronRight className="size-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        </nav>
+      ) : null}
+    </Section>
+  );
+}
+
+const MEMORY_MARKDOWN_COMPONENTS: MarkdownComponents = {
+  a: ({ href, children }) => (
+    <a
+      href={href}
+      className="break-all text-accent-ink underline decoration-accent/35 underline-offset-2 hover:text-accent"
+      onClick={(event) => {
+        event.preventDefault();
+        if (href && /^https?:\/\//i.test(href)) {
+          void window.opc?.app.openExternal(href);
+        }
+      }}
+    >
+      {children}
+    </a>
+  ),
+  pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
+  table: ({ children }) => <MarkdownTable>{children}</MarkdownTable>,
+  th: ({ children }) => (
+    <th className="border-b border-line bg-surface-muted/70 px-3.5 py-2 text-left text-[12px] font-semibold text-ink-secondary">
+      {children}
+    </th>
+  ),
+  td: ({ children }) => (
+    <td className="border-t border-line/70 px-3.5 py-2.5 align-top text-ink">{children}</td>
+  ),
+  blockquote: (props) => <MarkdownBlockquote {...props} />,
+};
+
+export function MarkdownEditorCard({
   relPath,
   updatedAt,
   description,
   chips,
   headerExtra,
+  mode,
+  onModeChange,
+  fillHeight = false,
   content,
   dirty,
   loading,
   saving,
   onChange,
+  onDiscard,
   onSave,
   saveLabel,
 }: {
@@ -704,24 +1055,90 @@ function MarkdownEditorCard({
   updatedAt?: number;
   description?: string;
   chips?: string[];
-  headerExtra?: React.ReactNode;
+  headerExtra?: ReactNode;
+  mode: MemoryEditorMode;
+  onModeChange: (next: MemoryEditorMode) => void;
+  fillHeight?: boolean;
   content: string;
   dirty: boolean;
   loading: boolean;
   saving: boolean;
   onChange: (value: string) => void;
+  onDiscard?: () => void;
   onSave: () => void;
   saveLabel: string;
 }) {
+  const { t } = useTranslation();
+  const editorId = useId();
+  const previewRef = useRef<HTMLDivElement | null>(null);
+  const [pendingHeadingJump, setPendingHeadingJump] = useState<{
+    heading: string;
+    occurrence: number;
+  } | null>(null);
+  const previewMarkdown = useMemo(() => stripMarkdownComments(content), [content]);
+
+  const scrollToHeading = useCallback((heading: string, occurrence: number) => {
+    const container = previewRef.current;
+    if (!container) return false;
+    const matches = Array.from(container.querySelectorAll('h2')).filter(
+      (node) => node.textContent?.trim() === heading,
+    );
+    const target = matches[occurrence] ?? matches[0];
+    if (!target) return false;
+    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return true;
+  }, []);
+
+  useEffect(() => {
+    if (mode !== 'preview' || !pendingHeadingJump) return;
+    const frame = window.requestAnimationFrame(() => {
+      scrollToHeading(pendingHeadingJump.heading, pendingHeadingJump.occurrence);
+      setPendingHeadingJump(null);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [mode, pendingHeadingJump, scrollToHeading]);
+
   if (!relPath) {
     return (
-      <Section title="选择或新建一篇文档">
-        <p className="px-4 py-10 text-center text-sm text-ink-tertiary">
+      <Section
+        title="选择或新建一篇文档"
+        className={cn(fillHeight && 'flex h-full min-h-0 flex-col')}
+      >
+        <p
+          className={cn(
+            'px-4 py-10 text-center text-sm text-ink-tertiary',
+            fillHeight && 'flex flex-1 items-center justify-center',
+          )}
+        >
           从左侧选择专题/日志，或点击右上角图标新建一篇专题笔记。
         </p>
       </Section>
     );
   }
+
+  const handleHeadingChipClick = (heading: string, chipIndex: number) => {
+    let occurrence = 0;
+    if (chips) {
+      for (let i = 0; i < chipIndex; i += 1) {
+        if (chips[i] === heading) occurrence += 1;
+      }
+    }
+    if (mode !== 'preview') {
+      setPendingHeadingJump({ heading, occurrence });
+      onModeChange('preview');
+      return;
+    }
+    scrollToHeading(heading, occurrence);
+  };
+
+  const handleEditorKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      if (dirty && !saving && !loading) {
+        onSave();
+      }
+    }
+  };
 
   return (
     <Section
@@ -730,43 +1147,172 @@ function MarkdownEditorCard({
         description ??
         (updatedAt ? `最近更新：${formatAppDate(updatedAt)}` : undefined)
       }
+      className={cn(fillHeight && 'flex h-full min-h-0 flex-col')}
       action={
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {dirty ? (
+            <span className="rounded-full border border-warning/35 bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning">
+              {t('settings.memory.unsavedBadge')}
+            </span>
+          ) : null}
+
+          <div
+            role="group"
+            aria-label={t('settings.memory.viewModeAria')}
+            className="inline-flex items-center rounded-lg border border-line bg-surface-muted/75 p-0.5"
+          >
+            <button
+              type="button"
+              data-testid="memory-mode-preview"
+              aria-pressed={mode === 'preview'}
+              onClick={() => onModeChange('preview')}
+              className={cn(
+                'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                mode === 'preview'
+                  ? 'bg-surface text-ink shadow-card'
+                  : 'text-ink-tertiary hover:text-ink',
+              )}
+            >
+              <Eye className="size-3.5" aria-hidden="true" />
+              <span>{t('settings.memory.previewMode')}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="memory-mode-edit"
+              aria-pressed={mode === 'edit'}
+              onClick={() => onModeChange('edit')}
+              className={cn(
+                'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                mode === 'edit'
+                  ? 'bg-surface text-ink shadow-card'
+                  : 'text-ink-tertiary hover:text-ink',
+              )}
+            >
+              <Pencil className="size-3.5" aria-hidden="true" />
+              <span>{t('settings.memory.editMode')}</span>
+            </button>
+          </div>
+
           {headerExtra}
+
+          {dirty && onDiscard ? (
+            <button
+              type="button"
+              disabled={saving || loading}
+              onClick={onDiscard}
+              className={buttonClass.secondary}
+            >
+              <RotateCcw className="size-3.5" aria-hidden="true" />
+              {t('settings.memory.discard')}
+            </button>
+          ) : null}
+
           <button
             type="button"
+            data-testid="memory-save"
             disabled={!dirty || saving || loading}
             onClick={onSave}
             className={dirty ? buttonClass.primary : buttonClass.secondary}
           >
-            <Save className="size-3.5" />
-            {saving ? '保存中…' : saveLabel}
+            <Save className="size-3.5" aria-hidden="true" />
+            {saving ? t('settings.memory.saving') : saveLabel}
           </button>
         </div>
       }
     >
-      <div className="space-y-3 p-4">
-        {chips && chips.length > 0 ? (
-          <div className="flex flex-wrap gap-1.5">
-            {chips.map((heading) => (
-              <span
-                key={heading}
-                className="rounded-md border border-line bg-surface-secondary px-2 py-0.5 text-[11px] text-ink-secondary"
+      {chips && chips.length > 0 ? (
+        <div className="flex shrink-0 flex-wrap gap-1.5 border-b border-line bg-surface-muted/30 px-4 py-2.5">
+          {chips.map((heading, idx) => (
+            <button
+              key={`${idx}-${heading}`}
+              type="button"
+              onClick={() => handleHeadingChipClick(heading, idx)}
+              className="rounded-md border border-line bg-surface px-2 py-0.5 text-[11px] text-ink-secondary transition-colors hover:border-accent/45 hover:bg-accent-soft hover:text-accent-ink"
+            >
+              ## {heading}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {loading && !content ? (
+        <p
+          className={cn(
+            'px-5 py-12 text-center text-xs text-ink-tertiary',
+            fillHeight ? 'flex min-h-0 flex-1 items-center justify-center' : 'min-h-[360px]',
+          )}
+        >
+          {t('settings.memory.loadingDoc')}
+        </p>
+      ) : mode === 'preview' ? (
+        previewMarkdown ? (
+          <div
+            ref={previewRef}
+            data-testid="memory-markdown-preview"
+            aria-busy={loading || undefined}
+            className={cn(
+              'overflow-y-auto px-5 py-4',
+              fillHeight ? 'min-h-0 flex-1' : 'min-h-[360px] max-h-[620px]',
+            )}
+          >
+            <article className="opc-assistant-content text-[13.5px] leading-relaxed text-ink">
+              <ReactMarkdown
+                remarkPlugins={REMARK_PLUGINS}
+                rehypePlugins={REHYPE_PLUGINS}
+                components={MEMORY_MARKDOWN_COMPONENTS}
               >
-                ## {heading}
-              </span>
-            ))}
+                {previewMarkdown}
+              </ReactMarkdown>
+            </article>
           </div>
-        ) : null}
-        <textarea
-          value={content}
-          disabled={loading}
-          onChange={(e) => onChange(e.target.value)}
-          rows={18}
-          spellCheck={false}
-          className="w-full resize-y rounded-xl border border-line bg-surface-secondary p-3.5 font-mono text-[13px] leading-relaxed text-ink focus:border-accent focus:outline-none"
-        />
-      </div>
+        ) : (
+          <div
+            data-testid="memory-markdown-empty"
+            className={cn(
+              'flex flex-col items-center justify-center gap-3 px-5 py-10 text-center',
+              fillHeight ? 'min-h-0 flex-1' : 'min-h-[260px]',
+            )}
+          >
+            <p className="text-sm text-ink-tertiary">{t('settings.memory.emptyDocHint')}</p>
+            <button
+              type="button"
+              onClick={() => onModeChange('edit')}
+              className={buttonClass.secondary}
+            >
+              <Pencil className="size-3.5" aria-hidden="true" />
+              {t('settings.memory.switchToEdit')}
+            </button>
+          </div>
+        )
+      ) : (
+        <div
+          className={cn(
+            'p-4',
+            fillHeight ? 'flex min-h-0 flex-1 flex-col gap-2' : 'space-y-2',
+          )}
+        >
+          <label htmlFor={editorId} className="sr-only">
+            {t('settings.memory.editorAria')}
+          </label>
+          <textarea
+            id={editorId}
+            data-testid="memory-markdown-editor"
+            value={content}
+            disabled={loading}
+            onChange={(e) => onChange(e.target.value)}
+            onKeyDown={handleEditorKeyDown}
+            rows={18}
+            spellCheck={false}
+            className={cn(
+              'w-full resize-y rounded-xl border border-line bg-surface-muted/45 p-3.5 font-mono text-[13px] leading-relaxed text-ink focus:border-accent focus:bg-surface focus:outline-none',
+              fillHeight && 'min-h-[260px] flex-1',
+            )}
+          />
+          <div className="flex shrink-0 items-center justify-end text-[11px] text-ink-quaternary">
+            <span>{t('settings.memory.saveShortcutHint')}</span>
+          </div>
+        </div>
+      )}
     </Section>
   );
 }

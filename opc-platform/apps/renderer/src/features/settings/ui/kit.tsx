@@ -64,7 +64,7 @@ export function Section({
     <section className={cn('overflow-hidden rounded-xl border border-line bg-surface', className)}>
       <div
         className={cn(
-          'flex justify-between gap-3 border-b border-line px-4 py-3',
+          'flex shrink-0 justify-between gap-3 border-b border-line px-4 py-3',
           description ? 'items-start' : 'items-center',
         )}
       >

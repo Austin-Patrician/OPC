@@ -2289,6 +2289,32 @@ dialog::backdrop {
   }
 }
 
+dialog.sched-modal-dialog {
+  margin: auto;
+  padding: 0;
+  width: min(540px, calc(100vw - 2rem));
+  max-width: none;
+  max-height: min(92vh, 780px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  background: var(--surface);
+  color: var(--text-primary);
+  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
+}
+
+dialog.sched-modal-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.sched-modal-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(2px);
+}
+
 dialog.sched-drawer-dialog {
   border: 0;
   padding: 0;
