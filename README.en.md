@@ -156,7 +156,7 @@ pnpm test          # Run Vitest unit tests
 
 ## Where Things Stand
 
-Buddy is currently at **`v0.1.0`** and evolving quickly:
+Buddy is currently at evolving quickly:
 
 - Core everyday chat, background execution, deliverable previews, model/gateway setup, memory, schedules, messaging channels, and the Buddy desktop overlay are working and usable today.
 - A few practical notes: Buddy runs as an Electron desktop app and requires your own model provider API key or sign-in (or an account on the pre-configured **Wordless** preset). Signed/notarized installers across Windows/macOS and physical-host Linux sandboxing verification are still works in progress.
