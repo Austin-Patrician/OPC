@@ -390,8 +390,8 @@ export function SettingsShell() {
   })();
 
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-1 bg-panel select-none">
-      <aside className="flex w-[15rem] shrink-0 flex-col border-r border-line bg-sidebar">
+    <div className="buddy-settings-shell flex h-full min-h-0 min-w-0 flex-1 bg-panel select-none">
+      <aside className="buddy-settings-sidebar flex w-[15rem] shrink-0 flex-col border-r border-line bg-sidebar">
         <div className="shrink-0 px-4 pt-7 pb-3">
           <h1 className="text-xl font-bold tracking-tight text-ink">{t('settings.title')}</h1>
           <p className="mt-0.5 text-xs-plus text-ink-tertiary">{t('settings.subtitleShort')}</p>
@@ -426,9 +426,9 @@ export function SettingsShell() {
                   }}
                   aria-expanded={hasSubmenu ? open : undefined}
                   className={cn(
-                    'flex h-8 w-full items-center gap-2.5 rounded-md px-2 text-base transition-colors',
+                    'buddy-settings-nav-item flex h-8 w-full items-center gap-2.5 rounded-md px-2 text-base transition-colors',
                     !hasSubmenu && inGroup
-                      ? 'bg-surface-active font-medium text-ink'
+                      ? 'buddy-settings-nav-active bg-surface-active font-medium text-ink'
                       : inGroup
                         ? 'font-medium text-ink hover:bg-ink/5'
                         : 'text-ink-secondary hover:bg-ink/5',
@@ -476,9 +476,9 @@ export function SettingsShell() {
                           aria-current={entry.id === page ? 'page' : undefined}
                           title={entry.label}
                           className={cn(
-                            'flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm-plus transition-colors',
+                            'buddy-settings-nav-item flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm-plus transition-colors',
                             entry.id === page
-                              ? 'bg-surface-active font-medium text-ink'
+                              ? 'buddy-settings-nav-active bg-surface-active font-medium text-ink'
                               : 'text-ink-tertiary hover:bg-ink/5 hover:text-ink',
                           )}
                         >
@@ -512,7 +512,7 @@ export function SettingsShell() {
         </div> */}
       </aside>
 
-      <main className="h-full min-h-0 min-w-0 flex-1 overflow-y-scroll [scrollbar-gutter:stable]">
+      <main className="buddy-settings-main h-full min-h-0 min-w-0 flex-1 overflow-y-scroll [scrollbar-gutter:stable]">
         <div className="mx-auto max-w-[55rem] px-8 pt-11 pb-10">
           <Suspense fallback={null}>{content}</Suspense>
         </div>

@@ -117,6 +117,86 @@
   border-color: color-mix(in oklab, var(--festival-composer-border) 72%, transparent);
 }
 
+/* ── Settings page seasonal backdrop, translucent sub-sidebar & frosted cards ── */
+[data-festival]:not([data-festival='none']):not([data-bg='custom']) .buddy-settings-shell {
+  background: transparent;
+}
+
+[data-festival]:not([data-festival='none']):not([data-bg='custom']) .buddy-settings-sidebar {
+  background: linear-gradient(
+    180deg var(--in-oklab),
+    transparent 0%,
+    color-mix(in oklab, var(--festival-composer-surface) 58%, transparent) 12%,
+    color-mix(in oklab, var(--festival-composer-surface) 74%, transparent) 100%
+  );
+  border-right-color: var(--festival-rail-border);
+  backdrop-filter: blur(10px) saturate(1.12);
+}
+
+[data-festival]:not([data-festival='none']):not([data-bg='custom']) .buddy-settings-nav-item:hover {
+  background: color-mix(in oklab, var(--festival-composer-surface) 64%, transparent);
+}
+
+[data-festival]:not([data-festival='none']):not([data-bg='custom']) .buddy-settings-nav-active {
+  background: color-mix(in oklab, var(--festival-composer-surface) 92%, transparent);
+  color: var(--festival-badge-text);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--festival-composer-border) 56%, transparent),
+    0 1px 6px -2px color-mix(in oklab, var(--festival-accent) 16%, transparent);
+}
+
+[data-festival]:not([data-festival='none']) .buddy-settings-main {
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 22px, #000 100%);
+  mask-image: linear-gradient(180deg, transparent 0%, #000 22px, #000 100%);
+}
+
+[data-festival]:not([data-festival='none']):not([data-bg='custom']) .buddy-settings-section {
+  background: color-mix(in oklab, var(--festival-composer-surface) 88%, transparent);
+  border-color: color-mix(in oklab, var(--festival-composer-border) 48%, var(--border));
+  backdrop-filter: blur(12px) saturate(1.1);
+  box-shadow:
+    inset 0 1px 0 var(--festival-composer-highlight),
+    0 4px 18px -8px color-mix(in oklab, var(--festival-accent) 14%, transparent);
+}
+
+[data-theme='dark'][data-festival]:not([data-festival='none']):not([data-bg='custom'])
+  .buddy-settings-section {
+  background: color-mix(in oklab, var(--festival-composer-surface) 86%, transparent);
+  border-color: color-mix(in oklab, var(--festival-composer-border) 50%, var(--border));
+  box-shadow:
+    inset 0 1px 0 var(--festival-composer-highlight),
+    0 8px 24px -10px rgba(0, 0, 0, 0.44);
+}
+
+[data-festival]:not([data-festival='none']):not([data-bg='custom']) .buddy-settings-section-head {
+  border-bottom-color: color-mix(in oklab, var(--festival-composer-border) 32%, var(--border));
+  background: linear-gradient(
+    180deg var(--in-oklab),
+    color-mix(in oklab, var(--festival-accent-soft) 42%, transparent) 0%,
+    transparent 100%
+  );
+}
+
+[data-festival]:not([data-festival='none']):not([data-bg='custom'])
+  .buddy-settings-section
+  .bg-sidebar {
+  background: color-mix(in oklab, var(--festival-accent-soft) 24%, transparent);
+  border-right-color: color-mix(in oklab, var(--festival-composer-border) 32%, var(--border));
+}
+
+[data-bg='custom'][data-festival]:not([data-festival='none']) .buddy-settings-shell {
+  background: color-mix(in oklab, var(--festival-composer-surface) 84%, transparent);
+}
+
+[data-bg='custom'][data-festival]:not([data-festival='none']) .buddy-settings-sidebar {
+  background: color-mix(in oklab, var(--festival-composer-surface) 88%, transparent);
+  border-right-color: var(--festival-rail-border);
+}
+
+[data-bg='custom'][data-festival]:not([data-festival='none']) .buddy-settings-section {
+  border-color: color-mix(in oklab, var(--festival-composer-border) 50%, var(--border));
+}
+
 /* ── Composer card spacing, tactile substrate & luxury elevation ─────────────── */
 [data-festival]:not([data-festival='none']) .buddy-composer-wrap {
   padding-top: 16px;

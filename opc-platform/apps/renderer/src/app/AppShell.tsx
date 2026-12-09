@@ -31,6 +31,7 @@ export function AppShell() {
   const location = useLocation();
   const navigate = useNavigate();
   const isChat = location.pathname.startsWith('/chat') || location.pathname === '/';
+  const isSettings = location.pathname.startsWith('/settings');
   const [searchOpen, setSearchOpen] = useState(false);
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [chatActivity, setChatActivity] = useState<AssistantActivity>();
@@ -175,11 +176,15 @@ export function AppShell() {
     <div className="buddy-viewport relative isolate flex h-full w-full overflow-hidden">
       <BackgroundLayer
         background={background}
-        isOpaqueRoute={!isChat && !location.pathname.startsWith('/settings')}
+        isOpaqueRoute={!isChat && !isSettings}
       />
       <div className="buddy-desktop relative z-10 flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden">
         <div className="buddy-layout relative flex min-h-0 flex-1 overflow-hidden">
-          <FestivalAmbientLayer festivalTheme={festivalTheme} activeRouteIsChat={isChat} />
+          <FestivalAmbientLayer
+            festivalTheme={festivalTheme}
+            activeRouteIsChat={isChat}
+            hasTransparentCanvas={isChat || isSettings}
+          />
           <NavRail />
           <div className="buddy-main relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             <TitleBar

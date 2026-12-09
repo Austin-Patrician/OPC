@@ -9,6 +9,8 @@ import {
 interface FestivalAmbientLayerProps {
   festivalTheme: FestivalThemeId;
   activeRouteIsChat: boolean;
+  /** True on routes whose background becomes transparent in festival mode (Chat & Settings). */
+  hasTransparentCanvas?: boolean;
 }
 
 interface Particle {
@@ -482,7 +484,9 @@ function drawParticle(
 export const FestivalAmbientLayer = memo(function FestivalAmbientLayer({
   festivalTheme,
   activeRouteIsChat,
+  hasTransparentCanvas,
 }: FestivalAmbientLayerProps) {
+  const usesTransparentStage = hasTransparentCanvas ?? activeRouteIsChat;
   const uid = useId().replace(/:/g, '');
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -622,14 +626,14 @@ export const FestivalAmbientLayer = memo(function FestivalAmbientLayer({
         <SideFlankContinuity festivalTheme={festivalTheme} uid={uid} />
       </div>
 
-      {/* Layer 2: Margin-weighted drifting particles — z-0 behind Chat text, z-[19] edge-masked on opaque pages */}
+      {/* Layer 2: Margin-weighted drifting particles — z-0 behind transparent stages (Chat & Settings), z-[19] edge-masked on opaque pages */}
       <div
         ref={containerRef}
         aria-hidden="true"
         data-festival-particles={festivalTheme}
         className={[
           'festival-ambient-particles pointer-events-none absolute inset-0 overflow-hidden',
-          activeRouteIsChat ? 'z-0' : 'festival-margin-particle-mask z-[19]',
+          usesTransparentStage ? 'z-0' : 'festival-margin-particle-mask z-[19]',
         ].join(' ')}
       >
         <canvas ref={canvasRef} className="absolute inset-0 size-full" />
@@ -645,8 +649,8 @@ export const FestivalAmbientLayer = memo(function FestivalAmbientLayer({
         <UniversalCeilingCrown festivalTheme={festivalTheme} uid={uid} />
       </div>
 
-      {/* Subtle vertical edge hairline connecting top ceiling downward along the far right bezel on non-chat pages */}
-      {!activeRouteIsChat ? (
+      {/* Subtle vertical edge hairline connecting top ceiling downward along the far right bezel on opaque pages */}
+      {!usesTransparentStage ? (
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-y-0 right-0 z-[19] w-[36px] overflow-hidden max-lg:hidden"

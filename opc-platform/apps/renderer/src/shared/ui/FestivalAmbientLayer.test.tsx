@@ -31,9 +31,18 @@ describe('FestivalAmbientLayer universal ceiling, vertical continuity, and margi
     expect(chatHtml).toContain('festival-canvas-veil');
     expect(settingsHtml).toContain('festival-canvas-veil');
 
-    // Particle canvas renders at z-0 behind Chat and edge-masked at z-[19] on non-chat pages
+    // Particle canvas renders at z-0 behind transparent stages (Chat & Settings) and edge-masked at z-[19] on opaque pages
+    const transparentSettingsHtml = renderToStaticMarkup(
+      <FestivalAmbientLayer
+        festivalTheme="spring-festival"
+        activeRouteIsChat={false}
+        hasTransparentCanvas
+      />,
+    );
     expect(chatHtml).toContain('data-festival-particles="spring-festival"');
     expect(chatHtml).not.toContain('festival-margin-particle-mask');
+    expect(transparentSettingsHtml).toContain('data-festival-particles="spring-festival"');
+    expect(transparentSettingsHtml).not.toContain('festival-margin-particle-mask');
     expect(settingsHtml).toContain('data-festival-particles="spring-festival"');
     expect(settingsHtml).toContain('festival-margin-particle-mask');
   });
