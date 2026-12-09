@@ -20,6 +20,8 @@ import { openDocPreview } from '@/shared/model/docPreviewStore';
 import { assistantName } from '@/entities/company/model/options';
 import { useCompanyProfile } from '@/entities/company/model/useCompany';
 import { emitBuddySignal, subscribeBuddySignal } from '@/shared/ui/buddyEvents';
+import { useResolvedFestivalTheme } from '@/shared/theme/useResolvedFestivalTheme';
+import { ComposerFestivalSurface } from './ComposerFestivalSurface';
 import { appendShortcutHint } from '@/shared/shortcuts/matcher';
 import { subscribeShortcutCommand } from '@/shared/shortcuts/shortcutEvents';
 import { useEffectiveShortcuts } from '@/shared/shortcuts/useShortcuts';
@@ -52,6 +54,8 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
   const [dragging, setDragging] = useState(false);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [sendBurstNonce, setSendBurstNonce] = useState(0);
+  const festivalTheme = useResolvedFestivalTheme();
   const lastTypingSignalRef = useRef(0);
   const textRef = useRef('');
   textRef.current = text;
@@ -290,6 +294,9 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
     }
     onSend(value, [], attachments);
     emitBuddySignal({ kind: 'sent' });
+    if (festivalTheme !== 'none') {
+      setSendBurstNonce((count) => count + 1);
+    }
     setText('');
     setAttachments([]);
     resetHistory();
@@ -393,7 +400,7 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
 
   return (
     <div className="buddy-composer-wrap shrink-0 px-6 pt-1 pb-5">
-      {attachments.length > 0 ? <AttachmentTray attachments={attachments} onRemove={(id) => setAttachments((current) => current.filter((item) => item.id !== id))} /> : null}
+      {attachments.length > 0 ? <AttachmentTray attachments={attachments} withExtraMargin={festivalTheme !== 'none'} onRemove={(id) => setAttachments((current) => current.filter((item) => item.id !== id))} /> : null}
       {attachmentError ? <div className="buddy-attachment-error mx-auto mb-2 w-full max-w-[760px]" role="status">{attachmentError}</div> : null}
       <div
         className={`buddy-composer-bar mx-auto flex w-full max-w-[760px] flex-col rounded-[20px] ${dragging ? 'buddy-composer-dragging' : ''}`}
@@ -417,6 +424,7 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
           void addFiles(files);
         }}
       >
+        <ComposerFestivalSurface festivalTheme={festivalTheme} sendBurstNonce={sendBurstNonce} />
         {dragging ? <div className="buddy-composer-drop-hint" aria-hidden="true"><Paperclip size={15} />松开即可添加附件</div> : null}
         <input ref={fileInputRef} type="file" multiple hidden onChange={(event) => { void addFiles([...event.target.files ?? []]); event.currentTarget.value = ''; }} />
         <textarea
@@ -445,9 +453,9 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
           autoFocus
           placeholder={inputPlaceholder}
           aria-label={inputPlaceholder}
-          className="buddy-composer-input w-full min-w-0 resize-none bg-transparent px-4 pt-3.5 pb-1.5 text-[14.5px] leading-[1.55] outline-none"
+          className="buddy-composer-input relative z-10 w-full min-w-0 resize-none bg-transparent px-4 pt-3.5 pb-1.5 text-[14.5px] leading-[1.55] outline-none"
         />
-        <div className="flex items-center justify-between gap-2 px-2.5 pt-1 pb-2.5">
+        <div className="relative z-10 flex items-center justify-between gap-2 px-2.5 pt-1 pb-2.5">
           <div className="flex items-center gap-1">
             <button
               type="button"
@@ -552,9 +560,9 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
   );
 });
 
-function AttachmentTray({ attachments, onRemove }: { attachments: readonly ChatAttachmentRef[]; onRemove: (id: string) => void }) {
+function AttachmentTray({ attachments, withExtraMargin = false, onRemove }: { attachments: readonly ChatAttachmentRef[]; withExtraMargin?: boolean; onRemove: (id: string) => void }) {
   return (
-    <div className="buddy-attachment-tray mx-auto mb-2 w-full max-w-[760px]" aria-label={`已选择 ${attachments.length} 个附件`}>
+    <div className={`buddy-attachment-tray mx-auto ${withExtraMargin ? 'mb-4' : 'mb-2'} w-full max-w-[760px]`} aria-label={`已选择 ${attachments.length} 个附件`}>
       <div className="buddy-attachment-tray-head">
         <span className="buddy-attachment-tray-label">附件</span>
         <span className="buddy-attachment-tray-count">{attachments.length}/20</span>

@@ -12,6 +12,7 @@ import {
   type BuddyVisualState,
 } from '@opc/shared/buddyActions';
 import type { AssistantActivityPhase } from '@opc/shared/ipc';
+import type { FestivalThemeId } from '@opc/shared/themePresets';
 import type { BuddySizeId } from '@/shared/theme/types';
 
 export interface BuddyBubble {
@@ -47,6 +48,100 @@ export const AMBIENT_BUBBLE_KEYS = [
   'buddy.bubble.ambient2',
   'buddy.bubble.ambient3',
 ] as const;
+
+const FESTIVAL_POKE_BUBBLE_KEYS: Partial<Record<FestivalThemeId, readonly string[]>> = {
+  christmas: ['buddy.bubble.festival.christmas.poke1', 'buddy.bubble.festival.christmas.poke2'],
+  'new-year': ['buddy.bubble.festival.newYear.poke1', 'buddy.bubble.festival.newYear.poke2'],
+  'spring-festival': [
+    'buddy.bubble.festival.springFestival.poke1',
+    'buddy.bubble.festival.springFestival.poke2',
+  ],
+  'spring-equinox': [
+    'buddy.bubble.festival.springEquinox.poke1',
+    'buddy.bubble.festival.springEquinox.poke2',
+  ],
+  'dragon-boat': [
+    'buddy.bubble.festival.dragonBoat.poke1',
+    'buddy.bubble.festival.dragonBoat.poke2',
+  ],
+  'summer-solstice': [
+    'buddy.bubble.festival.summerSolstice.poke1',
+    'buddy.bubble.festival.summerSolstice.poke2',
+  ],
+  'mid-autumn': [
+    'buddy.bubble.festival.midAutumn.poke1',
+    'buddy.bubble.festival.midAutumn.poke2',
+  ],
+  'autumn-equinox': [
+    'buddy.bubble.festival.autumnEquinox.poke1',
+    'buddy.bubble.festival.autumnEquinox.poke2',
+  ],
+  'winter-solstice': [
+    'buddy.bubble.festival.winterSolstice.poke1',
+    'buddy.bubble.festival.winterSolstice.poke2',
+  ],
+  'world-cup': ['buddy.bubble.festival.worldCup.poke1', 'buddy.bubble.festival.worldCup.poke2'],
+};
+
+const FESTIVAL_AMBIENT_BUBBLE_KEYS: Partial<Record<FestivalThemeId, readonly string[]>> = {
+  christmas: ['buddy.bubble.festival.christmas.ambient1'],
+  'new-year': ['buddy.bubble.festival.newYear.ambient1'],
+  'spring-festival': ['buddy.bubble.festival.springFestival.ambient1'],
+  'spring-equinox': ['buddy.bubble.festival.springEquinox.ambient1'],
+  'dragon-boat': ['buddy.bubble.festival.dragonBoat.ambient1'],
+  'summer-solstice': ['buddy.bubble.festival.summerSolstice.ambient1'],
+  'mid-autumn': ['buddy.bubble.festival.midAutumn.ambient1'],
+  'autumn-equinox': ['buddy.bubble.festival.autumnEquinox.ambient1'],
+  'winter-solstice': ['buddy.bubble.festival.winterSolstice.ambient1'],
+  'world-cup': ['buddy.bubble.festival.worldCup.ambient1'],
+};
+
+export function pickBuddyBubbleKey(
+  kind: 'poke' | 'ambient',
+  festivalTheme: FestivalThemeId = 'none',
+  random = Math.random,
+): string {
+  const base = kind === 'poke' ? POKE_BUBBLE_KEYS : AMBIENT_BUBBLE_KEYS;
+  const extra =
+    festivalTheme === 'none'
+      ? undefined
+      : (kind === 'poke'
+          ? FESTIVAL_POKE_BUBBLE_KEYS[festivalTheme]
+          : FESTIVAL_AMBIENT_BUBBLE_KEYS[festivalTheme]);
+  if (extra && extra.length > 0 && random() < 0.6) {
+    return extra[Math.floor(random() * extra.length)]!;
+  }
+  return base[Math.floor(random() * base.length)]!;
+}
+
+export function getFestivalSparkleGlyphs(
+  festivalTheme: FestivalThemeId = 'none',
+): readonly [string, string, string] {
+  switch (festivalTheme) {
+    case 'christmas':
+      return ['❄', '✦', '❄'];
+    case 'new-year':
+      return ['✦', '★', '✧'];
+    case 'spring-festival':
+      return ['✦', '福', '✧'];
+    case 'spring-equinox':
+      return ['🌸', '✦', '🌿'];
+    case 'dragon-boat':
+      return ['🍃', '✦', '✧'];
+    case 'summer-solstice':
+      return ['🪷', '✦', '💧'];
+    case 'mid-autumn':
+      return ['🌕', '✦', '✨'];
+    case 'autumn-equinox':
+      return ['🍁', '✦', '🍂'];
+    case 'winter-solstice':
+      return ['❄', '✿', '✦'];
+    case 'world-cup':
+      return ['⚽', '★', '✦'];
+    default:
+      return ['✦', '✦', '✧'];
+  }
+}
 
 export function resolveBuddyClip({
   flustered,

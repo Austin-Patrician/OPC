@@ -1,5 +1,9 @@
-import { fontSizePercent } from '@opc/shared/themePresets';
-import type { AppearancePrefs, ResolvedTheme, ThemeMode } from './types';
+import {
+  DEFAULT_FESTIVAL_THEME,
+  fontSizePercent,
+  resolveActiveFestivalTheme,
+} from '@opc/shared/themePresets';
+import type { AppearancePrefs, FestivalThemeId, ResolvedTheme, ThemeMode } from './types';
 
 export { fontSizePercent };
 
@@ -13,6 +17,18 @@ export interface ApplyThemeOptions {
   /** Element that owns the tokens; defaults to <html>. */
   root?: HTMLElement;
   prefersDark?: boolean;
+  /** Optional clock override for deterministic festival date resolution. */
+  now?: Date;
+}
+
+/**
+ * Resolves the concrete `FestivalThemeId` from appearance preferences.
+ */
+export function resolveAppearanceFestival(
+  prefs: Pick<AppearancePrefs, 'festivalTheme'>,
+  now: Date = new Date(),
+): FestivalThemeId {
+  return resolveActiveFestivalTheme(prefs.festivalTheme ?? DEFAULT_FESTIVAL_THEME, now).id;
 }
 
 /**
@@ -22,10 +38,11 @@ export interface ApplyThemeOptions {
  */
 export function applyTheme(
   prefs: AppearancePrefs,
-  { root, prefersDark = false }: ApplyThemeOptions = {},
+  { root, prefersDark = false, now }: ApplyThemeOptions = {},
 ): ResolvedTheme {
   const target = root ?? document.documentElement;
   const theme = resolveTheme(prefs.themeMode, prefersDark);
+  const festival = resolveAppearanceFestival(prefs, now);
   const hasActiveBg = prefs.background.kind === 'custom' && Boolean(prefs.background.asset);
   const scrimOpacity = Math.min(0.7, Math.max(0, prefs.background.scrimOpacity));
   const blurPx = Math.min(12, Math.max(0, Math.round(prefs.background.blurPx)));
@@ -40,6 +57,7 @@ export function applyTheme(
   target.dataset.font = prefs.fontFamilyId;
   target.dataset.bg = hasActiveBg ? 'custom' : 'none';
   target.dataset.bgSurface = cardPct <= 1 ? 'transparent' : 'card';
+  target.dataset.festival = festival;
   target.style.fontSize = `${fontSizePercent(prefs.fontScale)}%`;
   target.style.setProperty('--wallpaper-scrim-opacity', scrimOpacity.toFixed(2));
   target.style.setProperty('--wallpaper-blur', `${blurPx}px`);

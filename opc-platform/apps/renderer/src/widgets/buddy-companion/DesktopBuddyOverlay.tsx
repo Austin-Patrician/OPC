@@ -17,12 +17,12 @@ import { BuddyMark } from '@/shared/ui/BuddyMark';
 import { BuddyStatusBubble } from './BuddyStatusBubble';
 import { translateBuddy } from './buddyI18n';
 import {
-  AMBIENT_BUBBLE_KEYS,
   buildLiveStatusBubble,
   BUSY_PHASES,
+  getFestivalSparkleGlyphs,
   isCelebrationOverridden,
   NEXT_SIZE,
-  POKE_BUBBLE_KEYS,
+  pickBuddyBubbleKey,
   resolveDisplayedBuddyBubble,
   shouldCelebratePhaseTransition,
   SIZE_PIXELS,
@@ -77,6 +77,7 @@ export function DesktopBuddyOverlay() {
   const phase: AssistantActivityPhase = state?.activity?.phase ?? 'idle';
   const locale = state?.locale;
   const theme = state?.theme;
+  const festivalTheme = state?.festivalTheme ?? 'none';
   const bubblesEnabled = state?.bubbles ?? true;
   const isOnChatPage = state?.isOnChatPage ?? true;
   const runningWorkerCount = Object.keys(activeThreads).length;
@@ -197,12 +198,13 @@ export function DesktopBuddyOverlay() {
     };
   }, [bridge]);
 
-  // Keep theme and language attributes in lockstep with the main window.
+  // Keep theme, festival, and language attributes in lockstep with the main window.
   useEffect(() => {
     if (!theme || !locale) return;
     document.documentElement.dataset.theme = theme;
+    document.documentElement.dataset.festival = festivalTheme;
     document.documentElement.lang = locale;
-  }, [theme, locale]);
+  }, [theme, festivalTheme, locale]);
 
   const clearCelebration = useCallback(() => {
     if (celebrateTimerRef.current !== null) {
@@ -453,12 +455,12 @@ export function DesktopBuddyOverlay() {
       const now = Date.now();
       if (now - lastAmbientAtRef.current < 180_000) return;
       lastAmbientAtRef.current = now;
-      const key = AMBIENT_BUBBLE_KEYS[Math.floor(Math.random() * AMBIENT_BUBBLE_KEYS.length)]!;
+      const key = pickBuddyBubbleKey('ambient', festivalTheme);
       showBubble({ text: t(key) }, 3400);
     }, 60_000);
 
     return () => window.clearTimeout(timer);
-  }, [state?.enabled, state?.bubbles, isPeek, dragging, resolvedClip, showBubble, t]);
+  }, [state?.enabled, state?.bubbles, festivalTheme, isPeek, dragging, resolvedClip, showBubble, t]);
 
   // Dynamic pixel hit-testing so transparent regions remain completely click-through.
   useEffect(() => {
@@ -588,13 +590,13 @@ export function DesktopBuddyOverlay() {
     setReplayNonce((n) => n + 1);
     const key = wasSleeping
       ? 'buddy.bubble.wakeFromSleep'
-      : POKE_BUBBLE_KEYS[Math.floor(Math.random() * POKE_BUBBLE_KEYS.length)]!;
+      : pickBuddyBubbleKey('poke', festivalTheme);
     showBubble({ text: t(key) }, 3200);
     pokeTimerRef.current = window.setTimeout(() => {
       pokeTimerRef.current = null;
       setPoked(false);
     }, 3500);
-  }, [bridge, hideControls, isPeek, revealControls, showBubble, sleeping, state, t]);
+  }, [bridge, festivalTheme, hideControls, isPeek, revealControls, showBubble, sleeping, state, t]);
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || isPeek) return;
@@ -683,6 +685,7 @@ export function DesktopBuddyOverlay() {
     hoverBubble: hoverStatusBubble,
   });
   const showSparkles = !isPeek && (poked || (celebrating && !rawLiveBubble));
+  const [sparkleA, sparkleB, sparkleC] = getFestivalSparkleGlyphs(festivalTheme);
 
   return (
     <div
@@ -719,9 +722,9 @@ export function DesktopBuddyOverlay() {
 
         {showSparkles ? (
           <span className="buddy-companion-sparkles pointer-events-none" aria-hidden>
-            <span className="buddy-sparkle buddy-sparkle-a">✦</span>
-            <span className="buddy-sparkle buddy-sparkle-b">✦</span>
-            <span className="buddy-sparkle buddy-sparkle-c">✧</span>
+            <span className="buddy-sparkle buddy-sparkle-a">{sparkleA}</span>
+            <span className="buddy-sparkle buddy-sparkle-b">{sparkleB}</span>
+            <span className="buddy-sparkle buddy-sparkle-c">{sparkleC}</span>
           </span>
         ) : null}
 

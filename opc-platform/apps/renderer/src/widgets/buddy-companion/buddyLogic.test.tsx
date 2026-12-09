@@ -4,7 +4,9 @@ import { resolveBuddyVisualState } from '@opc/shared/buddyActions';
 import { translateBuddy } from './buddyI18n';
 import {
   buildLiveStatusBubble,
+  getFestivalSparkleGlyphs,
   isCelebrationOverridden,
+  pickBuddyBubbleKey,
   resolveBuddyClip,
   resolveDisplayedBuddyBubble,
   shouldCelebratePhaseTransition,
@@ -192,5 +194,17 @@ describe('buddyLogic & BuddyStatusBubble', () => {
     );
     expect(html).not.toContain('python');
     expect(html).not.toContain('extract.py');
+  });
+
+  it('picks festival-specific buddy bubbles and sparkle glyphs when a festival theme is active', () => {
+    expect(pickBuddyBubbleKey('poke', 'christmas', () => 0.1)).toBe(
+      'buddy.bubble.festival.christmas.poke1',
+    );
+    expect(pickBuddyBubbleKey('ambient', 'spring-festival', () => 0.1)).toBe(
+      'buddy.bubble.festival.springFestival.ambient1',
+    );
+    expect(pickBuddyBubbleKey('poke', 'none', () => 0.1)).toBe('buddy.bubble.poke1');
+    expect(getFestivalSparkleGlyphs('christmas')).toEqual(['❄', '✦', '❄']);
+    expect(getFestivalSparkleGlyphs('world-cup')).toEqual(['⚽', '★', '✦']);
   });
 });

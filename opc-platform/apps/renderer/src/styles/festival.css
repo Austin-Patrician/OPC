@@ -1,0 +1,808 @@
+/*
+ * Festival atmospheric & physical material styling.
+ * - Seamlessly unifies TitleBar + top ceiling across EVERY workspace page from y = 0.
+ * - Crafts tactile composer materials, full-span top-edge crowns, and specular focus sheen.
+ * - All spatial motion opts in via `@media (prefers-reduced-motion: no-preference)`
+ *   and animates only compositor properties (`transform` / `opacity`).
+ */
+
+/* ── Seamless header & unified chat sky (eliminates separate white header seam) ── */
+.festival-sky-wash {
+  background: var(--festival-sky-wash);
+}
+
+.festival-canvas-veil {
+  background: var(--festival-canvas-veil);
+}
+
+.festival-floor-glow {
+  background: var(--festival-floor-glow);
+}
+
+/* Soft outer-margin & top-sky mask for gentle particles rendered over opaque non-chat pages */
+.festival-margin-particle-mask {
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.85) 0%,
+    rgba(0, 0, 0, 0.35) 14%,
+    rgba(0, 0, 0, 0.06) 28%,
+    rgba(0, 0, 0, 0.06) 72%,
+    rgba(0, 0, 0, 0.35) 86%,
+    rgba(0, 0, 0, 0.85) 100%
+  );
+  mask-image: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.85) 0%,
+    rgba(0, 0, 0, 0.35) 14%,
+    rgba(0, 0, 0, 0.06) 28%,
+    rgba(0, 0, 0, 0.06) 72%,
+    rgba(0, 0, 0, 0.35) 86%,
+    rgba(0, 0, 0, 0.85) 100%
+  );
+}
+
+.festival-side-breeze {
+  transform-origin: bottom center;
+}
+
+[data-festival]:not([data-festival='none']) .buddy-titlebar {
+  background: transparent;
+}
+
+[data-festival]:not([data-festival='none']) .buddy-chat {
+  background: transparent;
+}
+
+[data-festival]:not([data-festival='none']) .buddy-stream-fade {
+  display: none;
+}
+
+[data-festival]:not([data-festival='none']) .buddy-stream-wrap {
+  -webkit-mask-image: linear-gradient(
+    180deg,
+    transparent 0%,
+    #000 18px,
+    #000 calc(100% - 24px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    180deg,
+    transparent 0%,
+    #000 18px,
+    #000 calc(100% - 24px),
+    transparent 100%
+  );
+}
+
+[data-festival]:not([data-festival='none']):not([data-bg='custom']) .buddy-orb-capsule {
+  border: 1px solid var(--festival-orb-border);
+  background: var(--festival-orb-bg);
+  backdrop-filter: blur(10px) saturate(1.15);
+  box-shadow: 0 1px 6px rgba(15, 23, 42, 0.04);
+}
+
+[data-theme='dark'][data-festival]:not([data-festival='none']):not([data-bg='custom'])
+  .buddy-orb-capsule {
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.24);
+}
+
+/* Seamless translucent festival NavRail router sidebar (top feathered to reveal continuous ceiling) */
+[data-festival]:not([data-festival='none']):not([data-bg='custom']) .buddy-rail {
+  background: var(--festival-rail-bg);
+  border-right-color: var(--festival-rail-border);
+}
+
+[data-festival]:not([data-festival='none']):not([data-bg='custom']) .buddy-rail-button:hover,
+[data-festival]:not([data-festival='none']):not([data-bg='custom']) .buddy-rail-button:focus-visible {
+  background: color-mix(in oklab, var(--festival-composer-surface) 74%, transparent);
+  border-color: color-mix(in oklab, var(--festival-composer-border) 42%, transparent);
+  color: var(--text-primary);
+}
+
+[data-festival]:not([data-festival='none']):not([data-bg='custom']) .buddy-rail-button-active {
+  color: var(--festival-badge-text);
+  background: color-mix(in oklab, var(--festival-composer-surface) 90%, transparent);
+  border-color: color-mix(in oklab, var(--festival-composer-border) 74%, var(--border));
+  backdrop-filter: blur(8px) saturate(1.15);
+  box-shadow:
+    inset 0 1px 0 var(--festival-composer-highlight),
+    0 2px 10px -2px color-mix(in oklab, var(--festival-accent) 18%, transparent);
+}
+
+[data-festival]:not([data-festival='none']) .buddy-brand-ring {
+  border-color: var(--festival-accent);
+}
+
+[data-bg='custom'][data-festival]:not([data-festival='none']) .buddy-rail-button-active {
+  border-color: color-mix(in oklab, var(--festival-composer-border) 72%, transparent);
+}
+
+/* ── Composer card spacing, tactile substrate & luxury elevation ─────────────── */
+[data-festival]:not([data-festival='none']) .buddy-composer-wrap {
+  padding-top: 16px;
+}
+
+[data-festival]:not([data-festival='none']) .buddy-composer-bar:not(.buddy-composer-dragging) {
+  border-color: var(--festival-composer-border);
+  background: var(--festival-composer-surface);
+  box-shadow:
+    inset 0 1px 0 var(--festival-composer-highlight),
+    inset 0 0 20px var(--festival-composer-inset),
+    var(--festival-composer-shadow);
+}
+
+[data-festival]:not([data-festival='none']) .buddy-composer-bar:not(.buddy-composer-dragging):focus-within {
+  border-color: var(--festival-composer-focus-border);
+  background: var(--festival-composer-surface);
+  box-shadow:
+    inset 0 1px 0 var(--festival-composer-highlight),
+    inset 0 0 26px var(--festival-composer-inset),
+    0 0 0 3px color-mix(in oklab, var(--festival-accent) 12%, transparent),
+    var(--festival-composer-focus-shadow);
+}
+
+[data-bg='custom'][data-festival]:not([data-festival='none']) .buddy-composer-bar:not(.buddy-composer-dragging) {
+  border-color: color-mix(in oklab, var(--festival-composer-border) 82%, transparent);
+  background: color-mix(
+    in oklab,
+    var(--festival-composer-surface) var(--wallpaper-composer-pct, 74%),
+    transparent
+  );
+}
+
+[data-bg='custom'][data-festival]:not([data-festival='none']) .buddy-composer-bar:not(.buddy-composer-dragging):focus-within {
+  background: color-mix(
+    in oklab,
+    var(--festival-composer-surface) calc(var(--wallpaper-composer-pct, 74%) + 8%),
+    transparent
+  );
+}
+
+.buddy-composer-crown {
+  filter: drop-shadow(0 2px 4px rgba(15, 23, 42, 0.08));
+}
+
+[data-theme='dark'] .buddy-composer-crown {
+  filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.34));
+}
+
+/* One-shot diagonal specular luster glide across inner composer surface on focus */
+.buddy-composer-focus-sheen {
+  opacity: 0;
+  transform: translate3d(-120%, 0, 0) skewX(-22deg);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--festival-composer-highlight) 50%,
+    transparent 100%
+  );
+}
+
+/* Christmas: frosted winter conservatory glass + melt-back on focus */
+.buddy-composer-frost-layer {
+  opacity: 0.96;
+  transition: opacity 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.buddy-composer-bar:focus-within .buddy-composer-frost-layer {
+  opacity: 0.42;
+}
+
+.buddy-composer-frost-haze {
+  background:
+    radial-gradient(120% 60% at 0% 100%, rgba(186, 230, 253, 0.44) 0%, transparent 56%),
+    radial-gradient(120% 60% at 100% 100%, rgba(186, 230, 253, 0.40) 0%, transparent 54%),
+    radial-gradient(96% 42% at 50% 0%, rgba(255, 255, 255, 0.72) 0%, transparent 62%),
+    linear-gradient(180deg var(--in-oklab), rgba(224, 242, 254, 0.28) 0%, transparent 34%, rgba(186, 230, 253, 0.16) 100%);
+}
+
+[data-theme='dark'] .buddy-composer-frost-haze {
+  background:
+    radial-gradient(120% 60% at 0% 100%, rgba(56, 189, 248, 0.18) 0%, transparent 56%),
+    radial-gradient(120% 60% at 100% 100%, rgba(56, 189, 248, 0.16) 0%, transparent 54%),
+    radial-gradient(96% 42% at 50% 0%, rgba(186, 230, 253, 0.16) 0%, transparent 62%),
+    linear-gradient(180deg var(--in-oklab), rgba(125, 211, 252, 0.10) 0%, transparent 34%, rgba(56, 189, 248, 0.08) 100%);
+}
+
+.buddy-composer-flake {
+  position: absolute;
+  top: -6px;
+  border-radius: 9999px;
+  background: radial-gradient(circle at 35% 35%, #ffffff 0%, #dbeafe 70%, rgba(191, 219, 254, 0) 100%);
+  box-shadow: 0 0 4px rgba(186, 230, 253, 0.78);
+  opacity: 0;
+}
+
+/* New Year: champagne satin bevel + double-hairline luxury invitation inlay */
+.buddy-composer-newyear-sheen {
+  background:
+    linear-gradient(180deg var(--in-oklab), rgba(254, 243, 199, 0.52) 0%, transparent 30%),
+    radial-gradient(92% 62% at 100% 0%, rgba(251, 191, 36, 0.18) 0%, transparent 60%),
+    radial-gradient(80% 55% at 0% 100%, rgba(191, 219, 254, 0.14) 0%, transparent 56%);
+}
+
+[data-theme='dark'] .buddy-composer-newyear-sheen {
+  background:
+    linear-gradient(180deg var(--in-oklab), rgba(251, 191, 36, 0.16) 0%, transparent 30%),
+    radial-gradient(92% 62% at 100% 0%, rgba(245, 158, 11, 0.15) 0%, transparent 60%),
+    radial-gradient(80% 55% at 0% 100%, rgba(59, 130, 246, 0.12) 0%, transparent 56%);
+}
+
+.buddy-composer-newyear-inlay {
+  border: 1px solid rgba(217, 150, 28, 0.18);
+  box-shadow: inset 0 0 0 1px rgba(254, 243, 199, 0.45);
+}
+
+[data-theme='dark'] .buddy-composer-newyear-inlay {
+  border-color: rgba(251, 191, 36, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(251, 191, 36, 0.06);
+}
+
+/* Spring Festival: warm gold-flecked Xuan paper glow */
+.buddy-composer-spring-glow {
+  background:
+    linear-gradient(180deg var(--in-oklab), rgba(254, 226, 226, 0.30) 0%, transparent 28%),
+    radial-gradient(92% 58% at 0% 0%, rgba(254, 202, 202, 0.28) 0%, transparent 58%),
+    radial-gradient(100% 62% at 100% 100%, rgba(253, 224, 71, 0.18) 0%, transparent 58%);
+}
+
+[data-theme='dark'] .buddy-composer-spring-glow {
+  background:
+    linear-gradient(180deg var(--in-oklab), rgba(185, 28, 28, 0.16) 0%, transparent 28%),
+    radial-gradient(92% 58% at 0% 0%, rgba(220, 38, 38, 0.18) 0%, transparent 58%),
+    radial-gradient(100% 62% at 100% 100%, rgba(245, 158, 11, 0.14) 0%, transparent 58%);
+}
+
+/* Dragon Boat: Song Dynasty celadon bamboo mist */
+.buddy-composer-dragon-mist {
+  background:
+    linear-gradient(180deg var(--in-oklab), rgba(209, 250, 229, 0.32) 0%, transparent 28%),
+    radial-gradient(92% 58% at 0% 0%, rgba(134, 239, 172, 0.24) 0%, transparent 56%),
+    radial-gradient(100% 62% at 100% 100%, rgba(20, 184, 166, 0.14) 0%, transparent 58%);
+}
+
+[data-theme='dark'] .buddy-composer-dragon-mist {
+  background:
+    linear-gradient(180deg var(--in-oklab), rgba(16, 185, 129, 0.14) 0%, transparent 28%),
+    radial-gradient(92% 58% at 0% 0%, rgba(34, 197, 94, 0.14) 0%, transparent 56%),
+    radial-gradient(100% 62% at 100% 100%, rgba(20, 184, 166, 0.12) 0%, transparent 58%);
+}
+
+/* World Cup: mowed pitch stripes + dual stadium floodlight cones */
+.buddy-composer-worldcup-pitch {
+  opacity: 0.62;
+  background-image: repeating-linear-gradient(
+    -38deg,
+    rgba(16, 185, 129, 0.045) 0 18px,
+    transparent 0 36px
+  );
+}
+
+.buddy-composer-worldcup-lights {
+  background:
+    radial-gradient(48% 92% at 14% 0%, rgba(254, 240, 138, 0.22) 0%, transparent 66%),
+    radial-gradient(48% 92% at 86% 0%, rgba(254, 240, 138, 0.20) 0%, transparent 66%);
+}
+
+[data-theme='dark'] .buddy-composer-worldcup-lights {
+  background:
+    radial-gradient(48% 92% at 14% 0%, rgba(250, 204, 21, 0.15) 0%, transparent 66%),
+    radial-gradient(48% 92% at 86% 0%, rgba(52, 211, 153, 0.15) 0%, transparent 66%);
+}
+
+/* Spring Equinox: sakura silk sheen & fresh willow mist */
+.buddy-composer-equinox-glow {
+  background:
+    linear-gradient(180deg var(--in-oklab), rgba(252, 231, 243, 0.34) 0%, transparent 28%),
+    radial-gradient(92% 58% at 0% 0%, rgba(251, 207, 232, 0.28) 0%, transparent 56%),
+    radial-gradient(100% 62% at 100% 100%, rgba(217, 249, 157, 0.20) 0%, transparent 58%);
+}
+
+[data-theme='dark'] .buddy-composer-equinox-glow {
+  background:
+    linear-gradient(180deg var(--in-oklab), rgba(244, 114, 182, 0.15) 0%, transparent 28%),
+    radial-gradient(92% 58% at 0% 0%, rgba(219, 77, 123, 0.16) 0%, transparent 56%),
+    radial-gradient(100% 62% at 100% 100%, rgba(163, 230, 53, 0.10) 0%, transparent 58%);
+}
+
+/* Summer Solstice: cool ice-crackle celadon porcelain water shimmer */
+.buddy-composer-solstice-glow {
+  background:
+    linear-gradient(180deg var(--in-oklab), rgba(207, 250, 254, 0.36) 0%, transparent 30%),
+    radial-gradient(92% 58% at 0% 0%, rgba(165, 243, 252, 0.26) 0%, transparent 56%),
+    radial-gradient(100% 62% at 100% 100%, rgba(254, 205, 211, 0.18) 0%, transparent 58%);
+}
+
+[data-theme='dark'] .buddy-composer-solstice-glow {
+  background:
+    linear-gradient(180deg var(--in-oklab), rgba(34, 211, 238, 0.14) 0%, transparent 30%),
+    radial-gradient(92% 58% at 0% 0%, rgba(6, 182, 212, 0.16) 0%, transparent 56%),
+    radial-gradient(100% 62% at 100% 100%, rgba(251, 113, 133, 0.12) 0%, transparent 58%);
+}
+
+/* Mid-Autumn: moonlit indigo silk with warm full-moon center luster */
+.buddy-composer-midautumn-glow {
+  background:
+    radial-gradient(64% 80% at 50% 0%, rgba(254, 240, 138, 0.24) 0%, transparent 62%),
+    radial-gradient(92% 58% at 0% 100%, rgba(199, 210, 254, 0.26) 0%, transparent 58%),
+    linear-gradient(180deg var(--in-oklab), rgba(224, 231, 255, 0.30) 0%, transparent 32%);
+}
+
+[data-theme='dark'] .buddy-composer-midautumn-glow {
+  background:
+    radial-gradient(64% 80% at 50% 0%, rgba(253, 224, 71, 0.16) 0%, transparent 62%),
+    radial-gradient(92% 58% at 0% 100%, rgba(99, 102, 241, 0.18) 0%, transparent 58%),
+    linear-gradient(180deg var(--in-oklab), rgba(99, 102, 241, 0.14) 0%, transparent 32%);
+}
+
+/* Autumn Equinox: warm harvest parchment & persimmon-ginkgo sunlight */
+.buddy-composer-autumn-glow {
+  background:
+    linear-gradient(180deg var(--in-oklab), rgba(255, 237, 213, 0.36) 0%, transparent 28%),
+    radial-gradient(92% 58% at 0% 0%, rgba(254, 215, 170, 0.28) 0%, transparent 56%),
+    radial-gradient(100% 62% at 100% 100%, rgba(254, 240, 138, 0.22) 0%, transparent 58%);
+}
+
+[data-theme='dark'] .buddy-composer-autumn-glow {
+  background:
+    linear-gradient(180deg var(--in-oklab), rgba(251, 146, 60, 0.15) 0%, transparent 28%),
+    radial-gradient(92% 58% at 0% 0%, rgba(234, 88, 12, 0.16) 0%, transparent 56%),
+    radial-gradient(100% 62% at 100% 100%, rgba(234, 179, 8, 0.14) 0%, transparent 58%);
+}
+
+/* Winter Solstice: ink-frost paper mist & soft lower-right hearth glow */
+.buddy-composer-winter-glow {
+  background:
+    linear-gradient(180deg var(--in-oklab), rgba(226, 232, 240, 0.38) 0%, transparent 30%),
+    radial-gradient(92% 58% at 0% 0%, rgba(203, 213, 225, 0.28) 0%, transparent 56%),
+    radial-gradient(92% 60% at 100% 100%, rgba(254, 215, 170, 0.20) 0%, transparent 58%);
+}
+
+[data-theme='dark'] .buddy-composer-winter-glow {
+  background:
+    linear-gradient(180deg var(--in-oklab), rgba(148, 163, 184, 0.14) 0%, transparent 30%),
+    radial-gradient(92% 58% at 0% 0%, rgba(148, 163, 184, 0.14) 0%, transparent 56%),
+    radial-gradient(92% 60% at 100% 100%, rgba(245, 158, 11, 0.12) 0%, transparent 58%);
+}
+
+/* Send burst micro-particles */
+.buddy-composer-send-burst {
+  width: 28px;
+  height: 28px;
+}
+
+.buddy-composer-burst-item {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--festival-accent);
+  opacity: 0;
+}
+
+/* Welcome stage & status badge seasonal harmony */
+[data-festival]:not([data-festival='none']) .buddy-welcome-halo {
+  background: var(--festival-glow);
+}
+
+[data-festival]:not([data-festival='none']) .buddy-online-badge {
+  border-color: var(--festival-badge-border);
+  background: var(--festival-badge-bg);
+  color: var(--festival-badge-text);
+}
+
+[data-festival]:not([data-festival='none']) .buddy-companion-bubble {
+  border-color: var(--festival-composer-border);
+  box-shadow:
+    inset 0 1px 0 var(--festival-composer-highlight),
+    0 8px 20px rgba(32, 24, 18, 0.10);
+}
+
+[data-festival]:not([data-festival='none']) .buddy-sparkle {
+  color: var(--festival-accent);
+  text-shadow: 0 2px 6px var(--festival-glow);
+}
+
+/* ── Settings theme preview swatches (syncs with [data-theme='dark']) ─────── */
+.festival-preview-stage {
+  border-color: var(--border);
+  background: var(--surface-muted);
+}
+.festival-preview-card {
+  border-color: var(--border);
+  background: var(--surface);
+}
+.festival-preview-stage[data-preview='christmas'] {
+  border-color: rgba(125, 196, 248, 0.65);
+  background: linear-gradient(180deg var(--in-oklab), #e8f5ff 0%, #f5fbff 100%);
+}
+.festival-preview-stage[data-preview='christmas'] .festival-preview-card {
+  border-color: rgba(125, 196, 248, 0.72);
+  background: #ffffff;
+}
+[data-theme='dark'] .festival-preview-stage[data-preview='christmas'] {
+  border-color: rgba(56, 189, 248, 0.36);
+  background: linear-gradient(180deg var(--in-oklab), #0d2438 0%, #111c27 100%);
+}
+[data-theme='dark'] .festival-preview-stage[data-preview='christmas'] .festival-preview-card {
+  border-color: rgba(125, 211, 252, 0.36);
+  background: #142231;
+}
+
+.festival-preview-stage[data-preview='new-year'] {
+  border-color: rgba(217, 150, 28, 0.52);
+  background: linear-gradient(180deg var(--in-oklab), #fef7df 0%, #fffdf6 100%);
+}
+.festival-preview-stage[data-preview='new-year'] .festival-preview-card {
+  border-color: rgba(217, 150, 28, 0.55);
+  background: #fffdf7;
+}
+[data-theme='dark'] .festival-preview-stage[data-preview='new-year'] {
+  border-color: rgba(251, 191, 36, 0.36);
+  background: linear-gradient(180deg var(--in-oklab), #1e2340 0%, #1c1914 100%);
+}
+[data-theme='dark'] .festival-preview-stage[data-preview='new-year'] .festival-preview-card {
+  border-color: rgba(251, 191, 36, 0.38);
+  background: #231e16;
+}
+
+.festival-preview-stage[data-preview='spring-festival'] {
+  border-color: rgba(220, 38, 38, 0.42);
+  background: linear-gradient(180deg var(--in-oklab), #fdecec 0%, #fffaf5 100%);
+}
+.festival-preview-stage[data-preview='spring-festival'] .festival-preview-card {
+  border-color: rgba(212, 74, 64, 0.46);
+  background: #fffaf5;
+}
+[data-theme='dark'] .festival-preview-stage[data-preview='spring-festival'] {
+  border-color: rgba(248, 113, 113, 0.36);
+  background: linear-gradient(180deg var(--in-oklab), #351418 0%, #1f1416 100%);
+}
+[data-theme='dark'] .festival-preview-stage[data-preview='spring-festival'] .festival-preview-card {
+  border-color: rgba(248, 113, 113, 0.36);
+  background: #261619;
+}
+
+.festival-preview-stage[data-preview='dragon-boat'] {
+  border-color: rgba(34, 168, 102, 0.45);
+  background: linear-gradient(180deg var(--in-oklab), #e7faef 0%, #f7fdf9 100%);
+}
+.festival-preview-stage[data-preview='dragon-boat'] .festival-preview-card {
+  border-color: rgba(34, 168, 102, 0.48);
+  background: #f7fdf9;
+}
+[data-theme='dark'] .festival-preview-stage[data-preview='dragon-boat'] {
+  border-color: rgba(74, 222, 128, 0.34);
+  background: linear-gradient(180deg var(--in-oklab), #0c2c20 0%, #121e18 100%);
+}
+[data-theme='dark'] .festival-preview-stage[data-preview='dragon-boat'] .festival-preview-card {
+  border-color: rgba(74, 222, 128, 0.34);
+  background: #14241c;
+}
+
+.festival-preview-stage[data-preview='world-cup'] {
+  border-color: rgba(16, 185, 129, 0.48);
+  background: linear-gradient(180deg var(--in-oklab), #e6fbf2 0%, #f7fcf9 100%);
+}
+.festival-preview-stage[data-preview='world-cup'] .festival-preview-card {
+  border-color: rgba(16, 185, 129, 0.52);
+  background: #f7fcf9;
+}
+[data-theme='dark'] .festival-preview-stage[data-preview='world-cup'] {
+  border-color: rgba(52, 211, 153, 0.36);
+  background: linear-gradient(180deg var(--in-oklab), #092c22 0%, #121d1a 100%);
+}
+[data-theme='dark'] .festival-preview-stage[data-preview='world-cup'] .festival-preview-card {
+  border-color: rgba(52, 211, 153, 0.36);
+  background: #13251f;
+}
+
+.festival-preview-stage[data-preview='spring-equinox'] {
+  border-color: rgba(219, 108, 146, 0.45);
+  background: linear-gradient(180deg var(--in-oklab), #fce7f3 0%, #fffafc 100%);
+}
+.festival-preview-stage[data-preview='spring-equinox'] .festival-preview-card {
+  border-color: rgba(219, 108, 146, 0.48);
+  background: #fffafc;
+}
+[data-theme='dark'] .festival-preview-stage[data-preview='spring-equinox'] {
+  border-color: rgba(249, 168, 212, 0.34);
+  background: linear-gradient(180deg var(--in-oklab), #351627 0%, #1d151b 100%);
+}
+[data-theme='dark'] .festival-preview-stage[data-preview='spring-equinox'] .festival-preview-card {
+  border-color: rgba(249, 168, 212, 0.34);
+  background: #251722;
+}
+
+.festival-preview-stage[data-preview='summer-solstice'] {
+  border-color: rgba(14, 159, 188, 0.46);
+  background: linear-gradient(180deg var(--in-oklab), #cffafe 0%, #f5fcfd 100%);
+}
+.festival-preview-stage[data-preview='summer-solstice'] .festival-preview-card {
+  border-color: rgba(14, 159, 188, 0.48);
+  background: #f5fcfd;
+}
+[data-theme='dark'] .festival-preview-stage[data-preview='summer-solstice'] {
+  border-color: rgba(34, 211, 238, 0.34);
+  background: linear-gradient(180deg var(--in-oklab), #092c38 0%, #0f1c22 100%);
+}
+[data-theme='dark'] .festival-preview-stage[data-preview='summer-solstice'] .festival-preview-card {
+  border-color: rgba(34, 211, 238, 0.34);
+  background: #12242c;
+}
+
+.festival-preview-stage[data-preview='mid-autumn'] {
+  border-color: rgba(99, 102, 241, 0.44);
+  background: linear-gradient(180deg var(--in-oklab), #e0e7ff 0%, #f8f9ff 100%);
+}
+.festival-preview-stage[data-preview='mid-autumn'] .festival-preview-card {
+  border-color: rgba(99, 102, 241, 0.46);
+  background: #f8f9ff;
+}
+[data-theme='dark'] .festival-preview-stage[data-preview='mid-autumn'] {
+  border-color: rgba(165, 180, 252, 0.36);
+  background: linear-gradient(180deg var(--in-oklab), #1b1d42 0%, #131526 100%);
+}
+[data-theme='dark'] .festival-preview-stage[data-preview='mid-autumn'] .festival-preview-card {
+  border-color: rgba(165, 180, 252, 0.36);
+  background: #1a1c33;
+}
+
+.festival-preview-stage[data-preview='autumn-equinox'] {
+  border-color: rgba(217, 108, 44, 0.46);
+  background: linear-gradient(180deg var(--in-oklab), #ffedd5 0%, #fffaf3 100%);
+}
+.festival-preview-stage[data-preview='autumn-equinox'] .festival-preview-card {
+  border-color: rgba(217, 108, 44, 0.50);
+  background: #fffaf3;
+}
+[data-theme='dark'] .festival-preview-stage[data-preview='autumn-equinox'] {
+  border-color: rgba(251, 146, 60, 0.36);
+  background: linear-gradient(180deg var(--in-oklab), #3a1c0e 0%, #1f1612 100%);
+}
+[data-theme='dark'] .festival-preview-stage[data-preview='autumn-equinox'] .festival-preview-card {
+  border-color: rgba(251, 146, 60, 0.36);
+  background: #271a14;
+}
+
+.festival-preview-stage[data-preview='winter-solstice'] {
+  border-color: rgba(148, 163, 184, 0.54);
+  background: linear-gradient(180deg var(--in-oklab), #e2e8f0 0%, #faf9fb 100%);
+}
+.festival-preview-stage[data-preview='winter-solstice'] .festival-preview-card {
+  border-color: rgba(148, 163, 184, 0.58);
+  background: #faf9fb;
+}
+[data-theme='dark'] .festival-preview-stage[data-preview='winter-solstice'] {
+  border-color: rgba(148, 163, 184, 0.34);
+  background: linear-gradient(180deg var(--in-oklab), #23202b 0%, #171419 100%);
+}
+[data-theme='dark'] .festival-preview-stage[data-preview='winter-solstice'] .festival-preview-card {
+  border-color: rgba(251, 113, 133, 0.34);
+  background: #1f1a22;
+}
+
+/* Exact physical pivot origins for swaying pendulums & spinning emblems */
+.festival-corner-ornament {
+  transform-origin: top center;
+}
+
+.buddy-composer-lantern-pendulum {
+  transform-origin: 89px 8px;
+}
+
+.buddy-composer-sachet-pendulum {
+  transform-origin: 93px 10px;
+}
+
+.buddy-composer-seasonal-pendulum {
+  transform-origin: 92px 10px;
+}
+
+.buddy-composer-ornament-pulse {
+  transform-origin: 120px 11.5px;
+}
+
+.buddy-composer-ball-spin {
+  transform-origin: 29px 14px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .buddy-composer-bar:focus-within .buddy-composer-focus-sheen {
+    animation: festival-composer-sheen 760ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+  }
+
+  .buddy-composer-flake {
+    animation: festival-composer-snow var(--flake-duration, 5s) linear var(--flake-delay, 0s) infinite;
+  }
+
+  .buddy-composer-fairy-glow,
+  .festival-ceiling-twinkle {
+    animation: festival-soft-glint 4.4s ease-in-out infinite;
+  }
+
+  .buddy-composer-ornament-sway {
+    transition: transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .buddy-composer-bar:focus-within .buddy-composer-ornament-sway {
+    animation: festival-ornament-sway 2.8s ease-in-out 1;
+  }
+
+  .buddy-composer-ornament-pulse {
+    transition: transform 340ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .buddy-composer-bar:focus-within .buddy-composer-ornament-pulse {
+    transform: scale(1.12) rotate(12deg);
+  }
+
+  .buddy-composer-ball-spin {
+    transition: transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .buddy-composer-bar:focus-within .buddy-composer-ball-spin {
+    transform: rotate(45deg);
+  }
+
+  .buddy-composer-burst-item-1 {
+    animation: festival-send-burst-a 560ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  .buddy-composer-burst-item-2 {
+    animation: festival-send-burst-b 580ms cubic-bezier(0.16, 1, 0.3, 1) 40ms forwards;
+  }
+
+  .buddy-composer-burst-item-3 {
+    animation: festival-send-burst-c 540ms cubic-bezier(0.16, 1, 0.3, 1) 70ms forwards;
+  }
+
+  .buddy-composer-burst-item-4 {
+    animation: festival-send-burst-d 600ms cubic-bezier(0.16, 1, 0.3, 1) 20ms forwards;
+  }
+
+  .festival-corner-sway {
+    animation: festival-corner-gentle 5.4s ease-in-out infinite;
+  }
+
+  .festival-corner-sway-alt {
+    animation: festival-corner-gentle 6.2s ease-in-out -1.8s infinite;
+  }
+
+  .festival-side-breeze {
+    animation: festival-side-sway 8.4s ease-in-out infinite;
+  }
+}
+
+/* Forced Colors Mode (Windows High Contrast): keep crisp system borders visible */
+@media (forced-colors: active) {
+  [data-festival]:not([data-festival='none']) .buddy-composer-bar {
+    border: 1px solid CanvasText;
+  }
+  [data-festival]:not([data-festival='none']) .buddy-composer-bar:focus-within {
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+  }
+}
+
+@keyframes festival-composer-sheen {
+  0% {
+    opacity: 0;
+    transform: translate3d(-110%, 0, 0) skewX(-22deg);
+  }
+  30% {
+    opacity: 0.24;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(420%, 0, 0) skewX(-22deg);
+  }
+}
+
+@keyframes festival-composer-snow {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.75);
+  }
+  20% {
+    opacity: 0.92;
+  }
+  78% {
+    opacity: 0.78;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--flake-drift, 6px), 24px, 0) scale(0.45);
+  }
+}
+
+@keyframes festival-soft-glint {
+  0%,
+  100% {
+    opacity: 0.96;
+  }
+  50% {
+    opacity: 0.68;
+  }
+}
+
+@keyframes festival-ornament-sway {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  22% {
+    transform: rotate(6.5deg);
+  }
+  52% {
+    transform: rotate(-4.8deg);
+  }
+  76% {
+    transform: rotate(2.6deg);
+  }
+}
+
+@keyframes festival-corner-gentle {
+  0%,
+  100% {
+    transform: rotate(-1.5deg);
+  }
+  50% {
+    transform: rotate(1.7deg);
+  }
+}
+
+@keyframes festival-side-sway {
+  0%,
+  100% {
+    rotate: -0.9deg;
+  }
+  50% {
+    rotate: 1.1deg;
+  }
+}
+
+@keyframes festival-send-burst-a {
+  0% {
+    opacity: 0.95;
+    transform: translate3d(-50%, -50%, 0) scale(0.6);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-22px, -32px, 0) scale(1.05);
+  }
+}
+
+@keyframes festival-send-burst-b {
+  0% {
+    opacity: 0.95;
+    transform: translate3d(-50%, -50%, 0) scale(0.6);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(6px, -36px, 0) scale(1.1);
+  }
+}
+
+@keyframes festival-send-burst-c {
+  0% {
+    opacity: 0.95;
+    transform: translate3d(-50%, -50%, 0) scale(0.55);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-8px, -24px, 0) scale(0.95);
+  }
+}
+
+@keyframes festival-send-burst-d {
+  0% {
+    opacity: 0.95;
+    transform: translate3d(-50%, -50%, 0) scale(0.6);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(18px, -26px, 0) scale(0.95);
+  }
+}

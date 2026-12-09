@@ -349,6 +349,24 @@
     "buddyResetPos": "默认位置与唤醒",
     "buddyResetPosHint": "将拖走或贴边探头收纳的 Buddy 放回右下角默认位置。",
     "buddyResetPosAction": "回到右下角",
+    "festival": "节日氛围主题",
+    "festivalDesc": "为所有页面的顶部天光檐饰与对话输入框带来专属节日材质、雕饰与沉浸氛围。",
+    "festival.auto": "智能跟随节日",
+    "festival.autoShort": "自动应景",
+    "festival.none": "经典原生",
+    "festival.christmas": "圣诞暖冬",
+    "festival.newYear": "元旦迎新",
+    "festival.springFestival": "新春佳节",
+    "festival.springEquinox": "春分花朝",
+    "festival.dragonBoat": "端午安康",
+    "festival.summerSolstice": "夏至荷风",
+    "festival.midAutumn": "中秋望月",
+    "festival.autumnEquinox": "秋分桂染",
+    "festival.winterSolstice": "冬至暖梅",
+    "festival.worldCup": "燃情世界杯",
+    "festival.autoMatched": "当前自动匹配：{{name}}",
+    "festival.autoIdle": "当前非节日窗口 · 保持经典原生（{{hint}}）",
+    "festival.autoRuleHint": "二分二至节气与春节 / 端午 / 中秋 / 圣诞 / 元旦等期间自动开启",
     "language": "语言",
     "language.zh-CN": "简体中文",
     "language.en-US": "English",
@@ -3149,7 +3167,59 @@
       "poke4": "今天也要元气满满~",
       "ambient1": "随时叫我哦~",
       "ambient2": "我在这儿陪着你呢",
-      "ambient3": "有什么想法都可以丢给我"
+      "ambient3": "有什么想法都可以丢给我",
+      "festival": {
+        "christmas": {
+          "poke1": "雪夜水晶球里暖呼呼的，随时陪你 ❄️",
+          "poke2": "叮叮当~ 今天有圣诞小惊喜吗 🎄",
+          "ambient1": "窗外雪花慢飘，一起专注完成今天的事 ❄️"
+        },
+        "newYear": {
+          "poke1": "新年好呀！星光已就位，一起冲新目标 ✨",
+          "poke2": "香槟焰火点亮啦，随时开启新计划 🎉",
+          "ambient1": "新岁启封，有什么灵感尽管交给我 🎆"
+        },
+        "springFestival": {
+          "poke1": "恭喜发财，今天也要元气满满呀 🧧",
+          "poke2": "梅开祥云至，小熊向你拜年啦 🏮",
+          "ambient1": "宫灯映暖岁，随时喊我帮你搭把手 🧧"
+        },
+        "dragonBoat": {
+          "poke1": "端午安康！记得吃颗香喷喷的粽子 🎋",
+          "poke2": "竹影清风伴，祝你诸事顺遂~",
+          "ambient1": "淡淡竹叶香，陪你静心处理工作 🍃"
+        },
+        "worldCup": {
+          "poke1": "哨声响起！今天看好哪支球队呀 ⚽",
+          "poke2": "全力冲刺，拿下今天的目标金杯 🏆",
+          "ambient1": "绿茵场外随时待命，一起加油 ⚽"
+        },
+        "springEquinox": {
+          "poke1": "春分昼夜平，花开燕归来啦 🌸",
+          "poke2": "微风拂新柳，一起种下今天的好想法 🌿",
+          "ambient1": "樱杏微雨暖，慢悠悠陪你把事做好 🌸"
+        },
+        "summerSolstice": {
+          "poke1": "夏至白昼最长，荷风清凉陪着你 🪷",
+          "poke2": "碧塘流萤起，记得多喝水避暑呀 💧",
+          "ambient1": "青瓷映荷露，安静清爽地处理任务 🪷"
+        },
+        "midAutumn": {
+          "poke1": "中秋快乐！今晚一起赏满月吃月饼 🌕",
+          "poke2": "桂香满月夜，小熊祝你人月两团圆 ✨",
+          "ambient1": "明月清风伴案头，随时喊我帮忙 🌕"
+        },
+        "autumnEquinox": {
+          "poke1": "秋分枫叶红，银杏铺满金色小路 🍁",
+          "poke2": "秋高气爽好时节，收获满满好灵感 🍂",
+          "ambient1": "暖秋微风轻拂，陪你稳稳收尾每件事 🍁"
+        },
+        "winterSolstice": {
+          "poke1": "冬至大如年！记得吃碗热腾腾的饺子或汤圆 ❄️",
+          "poke2": "踏雪寻寒梅，围炉暖暖地陪着你~",
+          "ambient1": "九九消寒始，窗外寒梅暗香浮 ❄️"
+        }
+      }
     }
   },
   "schedules": {

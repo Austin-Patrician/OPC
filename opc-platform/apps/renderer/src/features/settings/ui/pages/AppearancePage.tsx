@@ -1,14 +1,22 @@
 import { useState, type DragEvent } from 'react';
-import { Check, Film, ImagePlus, RefreshCw, Trash2 } from 'lucide-react';
+import { CalendarHeart, Check, Film, ImagePlus, RefreshCw, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { WallpaperAsset } from '@opc/shared/domain';
 import { LOCALES, type Locale } from '@/shared/i18n/types';
 import { useUiPrefs } from '@/shared/prefs/useUiPrefs';
-import { FONT_FAMILIES, FONT_SCALES } from '@/shared/theme/presets';
+import {
+  FESTIVAL_THEME_PRESETS,
+  FONT_FAMILIES,
+  FONT_SCALES,
+  getFestivalThemePreset,
+} from '@/shared/theme/presets';
+import { useResolvedFestivalMatch } from '@/shared/theme/useResolvedFestivalTheme';
 import {
   MAX_WALLPAPER_IMAGE_MB,
   MAX_WALLPAPER_VIDEO_MB,
   type BuddySizeId,
+  type FestivalThemeId,
+  type FestivalThemeSelection,
   type FontFamilyId,
   type FontScaleId,
   type ThemeMode,
@@ -68,10 +76,225 @@ export function ThemePreview({ mode }: { mode: ThemeMode }) {
   );
 }
 
+/** Miniature composer-inspired preview card showcasing each theme's full-span top edge craft. */
+function FestivalThemePreview({
+  selection,
+  activeResolvedId,
+}: {
+  selection: FestivalThemeSelection;
+  activeResolvedId: FestivalThemeId;
+}) {
+  const effectiveId = selection === 'auto' ? activeResolvedId : selection;
+
+  const accentDot: Record<FestivalThemeId, string> = {
+    none: 'bg-accent/70',
+    christmas: 'bg-[#dc2626]',
+    'new-year': 'bg-[#f59e0b]',
+    'spring-festival': 'bg-[#cf2e2e]',
+    'spring-equinox': 'bg-[#db4d7b]',
+    'dragon-boat': 'bg-[#16a34a]',
+    'summer-solstice': 'bg-[#0891b2]',
+    'mid-autumn': 'bg-[#4338ca]',
+    'autumn-equinox': 'bg-[#c2410c]',
+    'winter-solstice': 'bg-[#9f1239]',
+    'world-cup': 'bg-[#eab308]',
+  };
+
+  return (
+    <div
+      data-preview={effectiveId}
+      className="festival-preview-stage relative flex h-[56px] items-center justify-center overflow-hidden rounded-lg border px-2 pt-2.5 pb-1.5"
+    >
+      {/* Subtle sky rim accent matching the unified header atmosphere */}
+      {effectiveId === 'world-cup' ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-[#059669] via-[#facc15] to-[#059669]"
+        />
+      ) : effectiveId === 'spring-festival' ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-[#dc2626] via-[#f59e0b] to-[#dc2626]"
+        />
+      ) : effectiveId === 'new-year' ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-[1.5px] bg-gradient-to-r from-[#f59e0b]/70 via-[#fde68a] to-[#f59e0b]/70"
+        />
+      ) : effectiveId === 'spring-equinox' ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-[1.5px] bg-gradient-to-r from-[#db4d7b]/75 via-[#84cc16]/75 to-[#db4d7b]/75"
+        />
+      ) : effectiveId === 'summer-solstice' ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-[#0891b2] via-[#22d3ee] to-[#fb7185]"
+        />
+      ) : effectiveId === 'mid-autumn' ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-[#4338ca] via-[#fde047] to-[#4338ca]"
+        />
+      ) : effectiveId === 'autumn-equinox' ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-[#c2410c] via-[#eab308] to-[#c2410c]"
+        />
+      ) : effectiveId === 'winter-solstice' ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-[1.5px] bg-gradient-to-r from-[#64748b]/75 via-[#be123c]/80 to-[#64748b]/75"
+        />
+      ) : null}
+
+      {/* Miniature composer bar with each theme's full-span top-edge silhouette */}
+      <div className="festival-preview-card relative flex h-[30px] w-full items-center justify-between rounded-[9px] border px-2 shadow-xs">
+        {effectiveId === 'christmas' ? (
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 110 14"
+            className="pointer-events-none absolute -top-[5px] inset-x-[1px] h-[12px] w-[calc(100%-2px)]"
+            preserveAspectRatio="none"
+          >
+            <path
+              d="M0 9 C14 3, 30 6, 48 4 C66 2, 86 6, 110 7 L110 11 C88 12, 64 9, 44 11 C24 12, 10 10, 0 11 Z"
+              fill="#ffffff"
+            />
+            <circle cx="14" cy="7" r="2" fill="#dc2626" />
+            <circle cx="54" cy="6.5" r="1.4" fill="#fbbf24" />
+            <path d="M90 10 L93 10 L91.5 14 Z" fill="#7dd3fc" />
+          </svg>
+        ) : effectiveId === 'new-year' ? (
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 110 14"
+            className="pointer-events-none absolute -top-[6px] inset-x-[3px] h-[12px] w-[calc(100%-6px)]"
+            fill="none"
+          >
+            <rect x="0" y="5" width="110" height="2" rx="1" fill="#f59e0b" />
+            <rect x="34" y="3.5" width="42" height="3" fill="#1e3a8a" stroke="#fde68a" strokeWidth="0.6" />
+            <path d="M55 0.5 L56.8 4.2 L60.5 5.5 L56.8 6.8 L55 10.5 L53.2 6.8 L49.5 5.5 L53.2 4.2 Z" fill="#fef08a" />
+          </svg>
+        ) : effectiveId === 'spring-festival' ? (
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 110 16"
+            className="pointer-events-none absolute -top-[5px] inset-x-[3px] h-[14px] w-[calc(100%-6px)]"
+            fill="none"
+          >
+            <rect x="0" y="4" width="110" height="2.6" rx="1" fill="#b91c1c" stroke="#fbbf24" strokeWidth="0.7" />
+            <circle cx="20" cy="4.5" r="2.2" fill="#ef4444" />
+            <circle cx="20" cy="4.5" r="0.8" fill="#fef08a" />
+            <ellipse cx="94" cy="10" rx="3.4" ry="3" fill="#dc2626" stroke="#fbbf24" strokeWidth="0.7" />
+            <line x1="94" y1="13" x2="94" y2="16" stroke="#dc2626" strokeWidth="1" />
+          </svg>
+        ) : effectiveId === 'dragon-boat' ? (
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 110 15"
+            className="pointer-events-none absolute -top-[6px] inset-x-[2px] h-[14px] w-[calc(100%-4px)]"
+            fill="none"
+          >
+            <path d="M2 7 C36 5, 74 8, 108 6" stroke="#16a34a" strokeWidth="2" strokeLinecap="round" />
+            <path d="M4 8 C14 2, 28 2, 40 6 C28 9, 14 9, 4 8 Z" fill="#22c55e" />
+            <path d="M58 6 C68 2, 80 2, 92 6 C80 9, 68 9, 58 6 Z" fill="#10b981" />
+            <path d="M96 7 L100 11 L96 14.5 L92 11 Z" fill="#15803d" stroke="#fde047" strokeWidth="0.7" />
+          </svg>
+        ) : effectiveId === 'world-cup' ? (
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 110 14"
+            className="pointer-events-none absolute -top-[6px] inset-x-[3px] h-[12px] w-[calc(100%-6px)]"
+            fill="none"
+          >
+            <rect x="0" y="5" width="110" height="2.4" rx="1.2" fill="#064e3b" />
+            <rect x="0" y="5.6" width="110" height="1.2" fill="#facc15" />
+            <path d="M40 6.5 H70 L66 3.5 H44 Z" fill="#065f46" stroke="#fde047" strokeWidth="0.6" />
+            <path d="M52 1.5 H58 L57 6 H53 Z" fill="#facc15" />
+          </svg>
+        ) : effectiveId === 'spring-equinox' ? (
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 110 15"
+            className="pointer-events-none absolute -top-[6px] inset-x-[2px] h-[14px] w-[calc(100%-4px)]"
+            fill="none"
+          >
+            <path d="M2 7 C36 5, 74 8, 108 6" stroke="#db4d7b" strokeWidth="1.8" strokeLinecap="round" />
+            <path d="M8 7 C18 3, 28 3, 36 6 C26 9, 16 9, 8 7 Z" fill="#84cc16" />
+            <circle cx="24" cy="5.5" r="2.4" fill="#f472b6" />
+            <circle cx="24" cy="5.5" r="0.8" fill="#fef08a" />
+            <path d="M46 6 C51 2, 55 3, 56 5 C58 3, 62 2, 66 6 C61 7, 51 7, 46 6 Z" fill="#334155" />
+            <circle cx="92" cy="7.5" r="2.2" fill="#f472b6" />
+          </svg>
+        ) : effectiveId === 'summer-solstice' ? (
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 110 15"
+            className="pointer-events-none absolute -top-[6px] inset-x-[2px] h-[14px] w-[calc(100%-4px)]"
+            fill="none"
+          >
+            <path d="M2 7 Q28 4.5 55 7 T108 7" stroke="#0891b2" strokeWidth="2" strokeLinecap="round" />
+            <path d="M16 7 C12 3, 18 1, 22 3 C26 1, 32 3, 28 7 Z" fill="#fb7185" />
+            <path d="M46 6 L64 6" stroke="#67e8f9" strokeWidth="2" strokeLinecap="round" />
+            <circle cx="55" cy="5" r="1.5" fill="#fb7185" />
+            <circle cx="94" cy="8.5" r="2.2" fill="#bef264" stroke="#06b6d4" strokeWidth="0.7" />
+          </svg>
+        ) : effectiveId === 'mid-autumn' ? (
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 110 16"
+            className="pointer-events-none absolute -top-[6px] inset-x-[3px] h-[14px] w-[calc(100%-6px)]"
+            fill="none"
+          >
+            <rect x="0" y="5" width="110" height="2.4" rx="1.2" fill="#4338ca" />
+            <circle cx="55" cy="6" r="4.2" fill="#fde047" stroke="#fef9c3" strokeWidth="0.6" />
+            <path d="M12 6 C18 3, 26 3, 30 6" stroke="#fde68a" strokeWidth="1" strokeLinecap="round" />
+            <circle cx="94" cy="10.5" r="2.6" fill="#facc15" stroke="#4338ca" strokeWidth="0.6" />
+          </svg>
+        ) : effectiveId === 'autumn-equinox' ? (
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 110 15"
+            className="pointer-events-none absolute -top-[6px] inset-x-[2px] h-[14px] w-[calc(100%-4px)]"
+            fill="none"
+          >
+            <path d="M2 7 C36 5, 74 8, 108 6" stroke="#c2410c" strokeWidth="1.9" strokeLinecap="round" />
+            <path d="M12 8 C12 3, 20 2, 24 6 C28 3, 34 5, 28 8 Z" fill="#eab308" />
+            <circle cx="55" cy="6" r="2.8" fill="#ea580c" stroke="#fef08a" strokeWidth="0.7" />
+            <ellipse cx="94" cy="9.5" rx="3" ry="2.4" fill="#ea580c" />
+          </svg>
+        ) : effectiveId === 'winter-solstice' ? (
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 110 15"
+            className="pointer-events-none absolute -top-[6px] inset-x-[2px] h-[14px] w-[calc(100%-4px)]"
+            fill="none"
+          >
+            <path d="M2 7 L36 5.5 L72 7.5 L108 6" stroke="#475569" strokeWidth="1.9" strokeLinecap="round" />
+            <circle cx="22" cy="6" r="2.4" fill="#be123c" />
+            <circle cx="55" cy="6" r="3" fill="#be123c" stroke="#fde047" strokeWidth="0.7" />
+            <circle cx="94" cy="8.5" r="2.2" fill="#9f1239" stroke="#fde047" strokeWidth="0.6" />
+          </svg>
+        ) : null}
+
+        <div className="flex items-center gap-1">
+          {selection === 'auto' ? <CalendarHeart className="size-3 text-ink-tertiary" /> : null}
+          <span className="h-1.5 w-8 rounded-full bg-ink-quaternary/45" />
+        </div>
+        <span className={cn('size-2.5 rounded-full', accentDot[effectiveId])} />
+      </div>
+    </div>
+  );
+}
+
 /** Settings → 通用 → 外观与语言 */
 export function AppearancePage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const prefs = useUiPrefs();
+  const festivalMatch = useResolvedFestivalMatch();
+  const matchedPreset = getFestivalThemePreset(festivalMatch.id);
+  const isZh = i18n.resolvedLanguage !== 'en-US';
   const [importing, setImporting] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
@@ -236,6 +459,82 @@ export function AppearancePage() {
               ))}
             </SelectField>
           </Row>
+        </Section>
+
+        <Section
+          title={t('settings.festival')}
+          description={t('settings.festivalDesc')}
+        >
+          <div className="grid grid-cols-2 gap-3 px-4 py-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+            {(
+              [
+                { selection: 'auto' as const, label: t('settings.festival.auto') },
+                ...FESTIVAL_THEME_PRESETS.map((preset) => ({
+                  selection: preset.id as FestivalThemeSelection,
+                  label: t(preset.labelKey),
+                })),
+              ] as const
+            ).map((item) => {
+              const active = prefs.festivalTheme === item.selection;
+              return (
+                <button
+                  key={item.selection}
+                  type="button"
+                  onClick={() => prefs.setFestivalTheme(item.selection)}
+                  aria-pressed={active}
+                  className="group cursor-pointer text-left"
+                >
+                  <div
+                    className={cn(
+                      'rounded-[10px] p-1 transition-shadow',
+                      active
+                        ? 'ring-2 ring-accent'
+                        : 'ring-1 ring-transparent group-hover:ring-line-strong',
+                    )}
+                  >
+                    <FestivalThemePreview
+                      selection={item.selection}
+                      activeResolvedId={festivalMatch.id}
+                    />
+                  </div>
+                  <div className="mt-1.5 flex items-center gap-1.5 text-xs">
+                    <span
+                      className={cn(
+                        'flex size-3.5 shrink-0 items-center justify-center rounded-full',
+                        active ? 'bg-accent text-white' : 'border border-line-strong',
+                      )}
+                    >
+                      {active ? <Check className="size-2.5" strokeWidth={3} /> : null}
+                    </span>
+                    <span
+                      className={cn(
+                        'truncate',
+                        active ? 'font-medium text-ink' : 'text-ink-secondary',
+                      )}
+                    >
+                      {item.label}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="border-t border-line bg-surface-muted/35 px-4 py-2.5 text-xs text-ink-tertiary">
+            {prefs.festivalTheme === 'auto'
+              ? festivalMatch.id !== 'none'
+                ? t('settings.festival.autoMatched', {
+                    name: isZh ? matchedPreset.labelZh : matchedPreset.labelEn,
+                  })
+                : t('settings.festival.autoIdle', {
+                    hint: t('settings.festival.autoRuleHint'),
+                  })
+              : `${t(getFestivalThemePreset(prefs.festivalTheme).labelKey)} · ${
+                  isZh
+                    ? getFestivalThemePreset(prefs.festivalTheme).windowZh
+                    : getFestivalThemePreset(prefs.festivalTheme).windowEn
+                }`}
+          </div>
         </Section>
 
         <Section title={t('settings.language')}>

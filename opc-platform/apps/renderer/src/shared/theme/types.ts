@@ -1,7 +1,21 @@
 import type { WallpaperAsset } from '@opc/shared/domain';
-import type { FontFamilyId, FontScaleId, ResolvedTheme, ThemeMode } from '@opc/shared/themePresets';
+import type {
+  FestivalThemeId,
+  FestivalThemeSelection,
+  FontFamilyId,
+  FontScaleId,
+  ResolvedTheme,
+  ThemeMode,
+} from '@opc/shared/themePresets';
 
-export type { FontFamilyId, FontScaleId, ResolvedTheme, ThemeMode };
+export type {
+  FestivalThemeId,
+  FestivalThemeSelection,
+  FontFamilyId,
+  FontScaleId,
+  ResolvedTheme,
+  ThemeMode,
+};
 
 export type BackgroundKind = 'none' | 'custom';
 
@@ -62,4 +76,5 @@ export interface AppearancePrefs {
   fontFamilyId: FontFamilyId;
   fontScale: FontScaleId;
   background: BackgroundPref;
+  festivalTheme?: FestivalThemeSelection;
 }

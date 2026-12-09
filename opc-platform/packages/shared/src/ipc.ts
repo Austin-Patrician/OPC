@@ -2,6 +2,7 @@ import type {
   ShortcutSettingsPatch,
   ShortcutSnapshot,
 } from "./shortcuts";
+import type { FestivalThemeId } from "./themePresets";
 import type {
   Agent,
   BillingSettings,
@@ -1704,6 +1705,7 @@ export interface BuddyOverlayState {
   isOnChatPage: boolean;
   activity?: AssistantActivity;
   theme: "light" | "dark";
+  festivalTheme?: FestivalThemeId;
   locale: string;
 }
 

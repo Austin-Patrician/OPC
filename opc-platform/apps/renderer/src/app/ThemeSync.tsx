@@ -3,6 +3,7 @@ import i18n from '@/shared/i18n';
 import { useUiPrefs } from '@/shared/prefs/useUiPrefs';
 import { applyTheme } from '@/shared/theme/applyTheme';
 import { ensureFontLoaded } from '@/shared/theme/fontLoader';
+import { useFestivalDayTick } from '@/shared/theme/useResolvedFestivalTheme';
 
 const DARK_QUERY = '(prefers-color-scheme: dark)';
 
@@ -15,9 +16,11 @@ export function ThemeSync() {
   const fontFamilyId = useUiPrefs((state) => state.fontFamilyId);
   const fontScale = useUiPrefs((state) => state.fontScale);
   const background = useUiPrefs((state) => state.background);
+  const festivalTheme = useUiPrefs((state) => state.festivalTheme);
   const setBackground = useUiPrefs((state) => state.setBackground);
   const updateBackground = useUiPrefs((state) => state.updateBackground);
   const locale = useUiPrefs((state) => state.locale);
+  const festivalDayKey = useFestivalDayTick(festivalTheme === 'auto');
 
   const [prefersDark, setPrefersDark] = useState(
     () => typeof window !== 'undefined' && window.matchMedia(DARK_QUERY).matches,
@@ -55,8 +58,11 @@ export function ThemeSync() {
 
   useEffect(() => {
     void ensureFontLoaded(fontFamilyId);
-    applyTheme({ themeMode, fontFamilyId, fontScale, background }, { prefersDark });
-  }, [themeMode, fontFamilyId, fontScale, background, prefersDark]);
+    applyTheme(
+      { themeMode, fontFamilyId, fontScale, background, festivalTheme },
+      { prefersDark },
+    );
+  }, [themeMode, fontFamilyId, fontScale, background, festivalTheme, festivalDayKey, prefersDark]);
 
   useEffect(() => {
     document.documentElement.lang = locale;

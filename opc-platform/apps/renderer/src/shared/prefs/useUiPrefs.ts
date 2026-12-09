@@ -1,12 +1,17 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import type { Locale } from '@/shared/i18n/types';
-import { DEFAULT_FONT_SCALE } from '@/shared/theme/presets';
+import {
+  DEFAULT_FESTIVAL_THEME,
+  DEFAULT_FONT_SCALE,
+  sanitizeFestivalThemeSelection,
+} from '@/shared/theme/presets';
 import {
   DEFAULT_BACKGROUND_PREF,
   type AppearancePrefs,
   type BackgroundPref,
   type BuddyCompanionPref,
+  type FestivalThemeSelection,
 } from '@/shared/theme/types';
 
 export const UI_PREFS_STORAGE_KEY = 'opc.ui.v1';
@@ -58,12 +63,14 @@ function sanitizeBackgroundPref(raw: unknown): BackgroundPref {
 
 export interface UiPrefsState extends AppearancePrefs {
   locale: Locale;
+  festivalTheme: FestivalThemeSelection;
   buddyCompanion: BuddyCompanionPref;
   setThemeMode: (mode: AppearancePrefs['themeMode']) => void;
   setFontFamily: (id: AppearancePrefs['fontFamilyId']) => void;
   setFontScale: (id: AppearancePrefs['fontScale']) => void;
   setBackground: (background: BackgroundPref) => void;
   updateBackground: (patch: Partial<BackgroundPref>) => void;
+  setFestivalTheme: (festivalTheme: FestivalThemeSelection) => void;
   setLocale: (locale: Locale) => void;
   updateBuddyCompanion: (patch: Partial<BuddyCompanionPref>) => void;
   resetBuddyPosition: () => void;
@@ -81,6 +88,7 @@ export const useUiPrefs = create<UiPrefsState>()(
       fontFamilyId: 'inter',
       fontScale: DEFAULT_FONT_SCALE,
       background: DEFAULT_BACKGROUND_PREF,
+      festivalTheme: DEFAULT_FESTIVAL_THEME,
       locale: 'zh-CN',
       buddyCompanion: DEFAULT_BUDDY_COMPANION,
 
@@ -92,6 +100,8 @@ export const useUiPrefs = create<UiPrefsState>()(
         set((state) => ({
           background: sanitizeBackgroundPref({ ...state.background, ...patch }),
         })),
+      setFestivalTheme: (festivalTheme) =>
+        set({ festivalTheme: sanitizeFestivalThemeSelection(festivalTheme) }),
       setLocale: (locale) => set({ locale }),
       updateBuddyCompanion: (patch) =>
         set((state) => ({
@@ -113,19 +123,29 @@ export const useUiPrefs = create<UiPrefsState>()(
           fontFamilyId: 'inter',
           fontScale: DEFAULT_FONT_SCALE,
           background: DEFAULT_BACKGROUND_PREF,
+          festivalTheme: DEFAULT_FESTIVAL_THEME,
           buddyCompanion: DEFAULT_BUDDY_COMPANION,
         }),
     }),
     {
       name: UI_PREFS_STORAGE_KEY,
-      version: 4,
+      version: 5,
       storage: createJSONStorage(() => localStorage),
       // Functions are re-created on boot; persist data only (zero Base64 blobs).
-      partialize: ({ themeMode, fontFamilyId, fontScale, background, locale, buddyCompanion }) => ({
+      partialize: ({
+        themeMode,
+        fontFamilyId,
+        fontScale,
+        background,
+        festivalTheme,
+        locale,
+        buddyCompanion,
+      }) => ({
         themeMode,
         fontFamilyId,
         fontScale,
         background: sanitizeBackgroundPref(background),
+        festivalTheme: sanitizeFestivalThemeSelection(festivalTheme),
         locale,
         buddyCompanion,
       }),
@@ -145,11 +165,16 @@ export const useUiPrefs = create<UiPrefsState>()(
                 peekSide: undefined,
               }
             : state.buddyCompanion;
+        const nextFestival =
+          version < 5
+            ? DEFAULT_FESTIVAL_THEME
+            : sanitizeFestivalThemeSelection(state.festivalTheme);
         return {
           ...state,
           ...(nextFont ? { fontFamilyId: nextFont } : {}),
           ...(nextBuddy ? { buddyCompanion: nextBuddy } : {}),
           background: nextBg,
+          festivalTheme: nextFestival,
         };
       },
       merge: (persisted, current) => {
@@ -158,6 +183,7 @@ export const useUiPrefs = create<UiPrefsState>()(
           ...current,
           ...stored,
           background: sanitizeBackgroundPref(stored.background),
+          festivalTheme: sanitizeFestivalThemeSelection(stored.festivalTheme),
           buddyCompanion: {
             ...DEFAULT_BUDDY_COMPANION,
             ...(stored.buddyCompanion ?? {}),
@@ -173,4 +199,5 @@ export const selectAppearance = (state: UiPrefsState): AppearancePrefs => ({
   fontFamilyId: state.fontFamilyId,
   fontScale: state.fontScale,
   background: state.background,
+  festivalTheme: state.festivalTheme,
 });

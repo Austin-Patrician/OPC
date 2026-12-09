@@ -4,7 +4,9 @@ import type { AssistantActivity, BuddyOverlayState, RemoteBrowserTakeoverView } 
 import { useCompanySync } from '@/entities/company/model/useCompany';
 import { useBillingSync } from '@/entities/billing/model/useBilling';
 import { BackgroundLayer } from '@/shared/ui/BackgroundLayer';
+import { FestivalAmbientLayer } from '@/shared/ui/FestivalAmbientLayer';
 import { useUiPrefs } from '@/shared/prefs/useUiPrefs';
+import { useResolvedFestivalTheme } from '@/shared/theme/useResolvedFestivalTheme';
 import { subscribeBuddySignal } from '@/shared/ui/buddyEvents';
 import { NavRail } from '@/widgets/nav-rail/NavRail';
 import { TitleBar } from '@/widgets/title-bar/TitleBar';
@@ -45,6 +47,7 @@ export function AppShell() {
   const background = useUiPrefs((state) => state.background);
   const themeMode = useUiPrefs((state) => state.themeMode);
   const locale = useUiPrefs((state) => state.locale);
+  const festivalTheme = useResolvedFestivalTheme();
   const buddyCompanion = useUiPrefs((state) => state.buddyCompanion);
   const updateBuddyCompanion = useUiPrefs((state) => state.updateBuddyCompanion);
   const [prefersDark, setPrefersDark] = useState(
@@ -82,10 +85,11 @@ export function AppShell() {
       isOnChatPage: isChat,
       ...(chatActivity ? { activity: chatActivity } : {}),
       theme: resolvedTheme,
+      festivalTheme,
       locale,
     };
     void bridge.syncState(payload);
-  }, [buddyCompanion, chatActivity, isChat, locale, resolvedTheme, welcomeVisible]);
+  }, [buddyCompanion, chatActivity, festivalTheme, isChat, locale, resolvedTheme, welcomeVisible]);
 
   useEffect(() => {
     if (!useDesktopBuddyOverlay) return undefined;
@@ -175,6 +179,7 @@ export function AppShell() {
       />
       <div className="buddy-desktop relative z-10 flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden">
         <div className="buddy-layout relative flex min-h-0 flex-1 overflow-hidden">
+          <FestivalAmbientLayer festivalTheme={festivalTheme} activeRouteIsChat={isChat} />
           <NavRail />
           <div className="buddy-main relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             <TitleBar
@@ -202,7 +207,7 @@ export function AppShell() {
                 </button>
               </div>
             ) : null}
-            <div className="relative flex min-h-0 flex-1 overflow-hidden">
+            <div className="relative z-10 flex min-h-0 flex-1 overflow-hidden">
               <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
                 <div
                   aria-hidden={!isChat}

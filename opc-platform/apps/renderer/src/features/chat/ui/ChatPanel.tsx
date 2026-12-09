@@ -20,6 +20,8 @@ import {
 } from '../lib/searchHighlight';
 import { assistantName } from '@/entities/company/model/options';
 import { useCompanyProfile } from '@/entities/company/model/useCompany';
+import { getFestivalThemePreset } from '@/shared/theme/presets';
+import { useResolvedFestivalTheme } from '@/shared/theme/useResolvedFestivalTheme';
 import { BuddyMark } from '@/shared/ui/BuddyMark';
 import { subscribeShortcutCommand } from '@/shared/shortcuts/shortcutEvents';
 import type { ChatAttachmentRef } from '@opc/shared/domain';
@@ -374,6 +376,8 @@ export function ChatPanel({
 function WelcomeCanvas({ onSend }: { onSend: (text: string) => void }) {
   const { t } = useTranslation();
   const profile = useCompanyProfile();
+  const festivalTheme = useResolvedFestivalTheme();
+  const festivalPreset = festivalTheme !== 'none' ? getFestivalThemePreset(festivalTheme) : null;
   const currentAssistantName = assistantName(profile, t('company.assistantFallback'));
   return (
     <div className="buddy-welcome min-h-0 flex-1 overflow-y-auto px-6">
@@ -384,7 +388,13 @@ function WelcomeCanvas({ onSend }: { onSend: (text: string) => void }) {
         </div>
         <div className="buddy-online-badge inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium">
           <span className="size-1.5 rounded-full bg-success" />
-          {t('chat.welcome.online')}
+          <span>{t('chat.welcome.online')}</span>
+          {festivalPreset ? (
+            <>
+              <span aria-hidden className="opacity-45">·</span>
+              <span>{t(festivalPreset.labelKey)}</span>
+            </>
+          ) : null}
         </div>
         <h1 className="buddy-welcome-title mt-3 text-[22px] font-bold tracking-tight">
           {t('chat.welcome.title', { name: currentAssistantName })}

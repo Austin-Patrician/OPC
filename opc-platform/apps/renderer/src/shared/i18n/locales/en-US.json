@@ -349,6 +349,24 @@
     "buddyResetPos": "Default spot & wake",
     "buddyResetPosHint": "Return Buddy to the bottom-right corner or pop back out from edge peek mode.",
     "buddyResetPosAction": "Reset to corner",
+    "festival": "Seasonal & Festival Theme",
+    "festivalDesc": "Brings bespoke full-width top ceiling crowns across every page and collector-grade sculpted composer surfaces.",
+    "festival.auto": "Smart Festival Auto",
+    "festival.autoShort": "Auto",
+    "festival.none": "Classic",
+    "festival.christmas": "Christmas Snow",
+    "festival.newYear": "New Year",
+    "festival.springFestival": "Spring Festival",
+    "festival.springEquinox": "Spring Equinox",
+    "festival.dragonBoat": "Dragon Boat",
+    "festival.summerSolstice": "Summer Solstice",
+    "festival.midAutumn": "Mid-Autumn",
+    "festival.autumnEquinox": "Autumn Equinox",
+    "festival.winterSolstice": "Winter Solstice",
+    "festival.worldCup": "World Cup",
+    "festival.autoMatched": "Auto active: {{name}}",
+    "festival.autoIdle": "Outside festival window · Classic mode ({{hint}})",
+    "festival.autoRuleHint": "Auto-activates for Equinoxes, Solstices, Mid-Autumn, Spring Festival, Dragon Boat, Christmas & New Year",
     "language": "Language",
     "language.zh-CN": "简体中文",
     "language.en-US": "English",
@@ -3149,7 +3167,59 @@
       "poke4": "Let's make today awesome~",
       "ambient1": "Ping me anytime~",
       "ambient2": "Keeping you company",
-      "ambient3": "Drop an idea whenever you're ready"
+      "ambient3": "Drop an idea whenever you're ready",
+      "festival": {
+        "christmas": {
+          "poke1": "Snowy twilight vibes—cozy and ready whenever you are ❄️",
+          "poke2": "Jingle bells~ Wishing you a warm holiday 🎄",
+          "ambient1": "Soft snow outside, calm focus inside ❄️"
+        },
+        "newYear": {
+          "poke1": "Happy New Year! Starlight ready—let’s kick off something great ✨",
+          "poke2": "Midnight sparks lit—ready for your next big plan 🎉",
+          "ambient1": "Fresh year, fresh energy—ping me anytime 🎆"
+        },
+        "springFestival": {
+          "poke1": "Happy Spring Festival! Wishing you good fortune 🧧",
+          "poke2": "Plum blossoms & glowing lanterns—wishing you a joyful year 🏮",
+          "ambient1": "Lanterns glowing warm—here whenever you need me 🧧"
+        },
+        "dragonBoat": {
+          "poke1": "Happy Dragon Boat Festival! Time for a zongzi 🎋",
+          "poke2": "Misty bamboo breeze—wishing you smooth sailing~",
+          "ambient1": "Fresh bamboo breeze while we work 🍃"
+        },
+        "worldCup": {
+          "poke1": "Kickoff time! Who are you cheering for today? ⚽",
+          "poke2": "Full sprint toward today’s championship cup 🏆",
+          "ambient1": "Pitch-side and ready for the next play ⚽"
+        },
+        "springEquinox": {
+          "poke1": "Happy Spring Equinox! Swallows & blossoms have arrived 🌸",
+          "poke2": "Fresh willow breeze—let’s plant great ideas today 🌿",
+          "ambient1": "Soft petals drifting by while we work 🌸"
+        },
+        "summerSolstice": {
+          "poke1": "Longest day of the year—cool lotus breeze by your side 🪷",
+          "poke2": "Midsummer fireflies are out! Stay hydrated and cool 💧",
+          "ambient1": "Quiet lotus-pond calm while we get things done 🪷"
+        },
+        "midAutumn": {
+          "poke1": "Happy Mid-Autumn Festival! Wishing you a radiant full moon 🌕",
+          "poke2": "Osmanthus blossoms & moonlight—cheers to reunion ✨",
+          "ambient1": "Serene moonlight over your desk—ping me anytime 🌕"
+        },
+        "autumnEquinox": {
+          "poke1": "Happy Autumn Equinox! Golden ginkgo & maple season 🍁",
+          "poke2": "Crisp harvest air—let’s gather great momentum 🍂",
+          "ambient1": "Warm autumn hues keeping your workspace cozy 🍁"
+        },
+        "winterSolstice": {
+          "poke1": "Happy Winter Solstice! Stay warm with dumplings or tangyuan ❄️",
+          "poke2": "Winter plum blossoms in the snow—cozy hearth vibes~",
+          "ambient1": "Quiet winter ink & plum blossoms while we focus ❄️"
+        }
+      }
     }
   },
   "schedules": {

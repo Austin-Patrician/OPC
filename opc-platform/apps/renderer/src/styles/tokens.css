@@ -198,3 +198,699 @@
     -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
     'Microsoft YaHei', system-ui, sans-serif;
 }
+
+/*
+ * Progressive perceptual color interpolation helper for CSS gradients.
+ * Falls back cleanly on pre-2024 engines when the token remains empty.
+ */
+:root {
+  --in-oklab: ;
+}
+
+@supports (background: linear-gradient(in oklab, white, black)) {
+  :root {
+    --in-oklab: in oklab;
+  }
+}
+
+/*
+ * Festival atmospheric & physical material tokens — tailored per festival across
+ * both light and dark schemes while preserving WCAG AA text & control contrast.
+ */
+:root {
+  --festival-accent: var(--accent);
+  --festival-accent-soft: var(--accent-soft);
+  --festival-glow: var(--accent-soft);
+  --festival-composer-surface: var(--surface);
+  --festival-composer-border: var(--border);
+  --festival-composer-focus-border: var(--border-strong);
+  --festival-composer-inset: transparent;
+  --festival-composer-highlight: transparent;
+  --festival-composer-shadow: var(--shadow-composer);
+  --festival-composer-focus-shadow: var(--shadow-composer-focus);
+  --festival-sky-wash: none;
+  --festival-canvas-veil: none;
+  --festival-floor-glow: none;
+  --festival-orb-bg: transparent;
+  --festival-orb-border: transparent;
+  --festival-rail-bg: transparent;
+  --festival-rail-border: var(--border);
+  --festival-badge-bg: var(--surface-muted);
+  --festival-badge-border: var(--border);
+  --festival-badge-text: var(--accent-text);
+}
+
+[data-festival='christmas'] {
+  --festival-accent: #c93b3b;
+  --festival-accent-soft: rgba(56, 189, 248, 0.14);
+  --festival-glow: rgba(125, 211, 252, 0.28);
+  --festival-composer-surface: #f9fdff;
+  --festival-composer-border: rgba(125, 196, 248, 0.72);
+  --festival-composer-focus-border: rgba(56, 152, 236, 0.88);
+  --festival-composer-inset: rgba(186, 230, 253, 0.34);
+  --festival-composer-highlight: rgba(255, 255, 255, 0.96);
+  --festival-composer-shadow:
+    0 10px 30px -12px rgba(14, 116, 194, 0.16),
+    0 2px 8px rgba(15, 23, 42, 0.05);
+  --festival-composer-focus-shadow:
+    0 14px 36px -10px rgba(14, 116, 194, 0.22),
+    0 3px 10px rgba(15, 23, 42, 0.06);
+  --festival-sky-wash:
+    radial-gradient(58% 72% at 14% 0%, rgba(147, 197, 253, 0.28) 0%, transparent 66%),
+    radial-gradient(48% 64% at 86% 0%, rgba(186, 230, 253, 0.24) 0%, transparent 64%),
+    linear-gradient(180deg var(--in-oklab), rgba(186, 230, 253, 0.34) 0%, rgba(224, 242, 254, 0.08) 42%, transparent 100%);
+  --festival-canvas-veil:
+    radial-gradient(34% 68% at 0% 48%, rgba(186, 230, 253, 0.24) 0%, transparent 72%),
+    radial-gradient(34% 68% at 100% 52%, rgba(186, 230, 253, 0.22) 0%, transparent 72%),
+    linear-gradient(180deg var(--in-oklab), rgba(224, 242, 254, 0.14) 0%, rgba(240, 249, 255, 0.06) 50%, rgba(224, 242, 254, 0.16) 100%);
+  --festival-floor-glow: radial-gradient(68% 95% at 50% 100%, rgba(186, 230, 253, 0.28) 0%, transparent 72%);
+  --festival-orb-bg: rgba(255, 255, 255, 0.68);
+  --festival-orb-border: rgba(147, 197, 253, 0.44);
+  --festival-rail-bg: linear-gradient(180deg var(--in-oklab), transparent 0%, rgba(224, 242, 254, 0.34) 14%, rgba(240, 249, 255, 0.42) 55%, rgba(224, 242, 254, 0.36) 100%);
+  --festival-rail-border: rgba(147, 197, 253, 0.38);
+  --festival-badge-bg: rgba(240, 249, 255, 0.92);
+  --festival-badge-border: rgba(147, 197, 253, 0.68);
+  --festival-badge-text: #0369a1;
+}
+[data-theme='dark'][data-festival='christmas'] {
+  --festival-accent: #f87171;
+  --festival-accent-soft: rgba(56, 189, 248, 0.16);
+  --festival-glow: rgba(56, 189, 248, 0.24);
+  --festival-composer-surface: #141e29;
+  --festival-composer-border: rgba(147, 197, 253, 0.34);
+  --festival-composer-focus-border: rgba(125, 211, 252, 0.58);
+  --festival-composer-inset: rgba(56, 189, 248, 0.14);
+  --festival-composer-highlight: rgba(224, 242, 254, 0.22);
+  --festival-composer-shadow:
+    0 12px 34px -10px rgba(2, 132, 199, 0.26),
+    0 3px 12px rgba(0, 0, 0, 0.38);
+  --festival-composer-focus-shadow:
+    0 16px 40px -10px rgba(56, 189, 248, 0.32),
+    0 4px 16px rgba(0, 0, 0, 0.45);
+  --festival-sky-wash:
+    radial-gradient(58% 72% at 14% 0%, rgba(56, 189, 248, 0.16) 0%, transparent 64%),
+    radial-gradient(48% 64% at 86% 0%, rgba(251, 191, 36, 0.08) 0%, transparent 62%),
+    linear-gradient(180deg var(--in-oklab), rgba(56, 189, 248, 0.16) 0%, rgba(56, 189, 248, 0.04) 42%, transparent 100%);
+  --festival-canvas-veil:
+    radial-gradient(34% 68% at 0% 48%, rgba(56, 189, 248, 0.10) 0%, transparent 72%),
+    radial-gradient(34% 68% at 100% 52%, rgba(56, 189, 248, 0.09) 0%, transparent 72%),
+    linear-gradient(180deg var(--in-oklab), rgba(14, 42, 71, 0.16) 0%, rgba(14, 34, 56, 0.05) 50%, rgba(14, 42, 71, 0.14) 100%);
+  --festival-floor-glow: radial-gradient(68% 95% at 50% 100%, rgba(56, 189, 248, 0.15) 0%, transparent 72%);
+  --festival-orb-bg: rgba(18, 30, 44, 0.64);
+  --festival-orb-border: rgba(125, 211, 252, 0.24);
+  --festival-rail-bg: linear-gradient(180deg var(--in-oklab), transparent 0%, rgba(12, 28, 44, 0.42) 14%, rgba(16, 26, 38, 0.52) 55%, rgba(12, 28, 44, 0.44) 100%);
+  --festival-rail-border: rgba(125, 211, 252, 0.18);
+  --festival-badge-bg: rgba(12, 74, 110, 0.42);
+  --festival-badge-border: rgba(125, 211, 252, 0.32);
+  --festival-badge-text: #7dd3fc;
+}
+
+[data-festival='new-year'] {
+  --festival-accent: #d97706;
+  --festival-accent-soft: rgba(245, 158, 11, 0.14);
+  --festival-glow: rgba(251, 191, 36, 0.26);
+  --festival-composer-surface: #fffdf7;
+  --festival-composer-border: rgba(217, 150, 28, 0.56);
+  --festival-composer-focus-border: rgba(180, 108, 10, 0.80);
+  --festival-composer-inset: rgba(253, 230, 138, 0.24);
+  --festival-composer-highlight: rgba(254, 249, 195, 0.92);
+  --festival-composer-shadow:
+    0 10px 30px -12px rgba(180, 112, 9, 0.16),
+    0 2px 8px rgba(15, 23, 42, 0.05);
+  --festival-composer-focus-shadow:
+    0 14px 36px -10px rgba(217, 119, 6, 0.24),
+    0 3px 10px rgba(15, 23, 42, 0.06);
+  --festival-sky-wash:
+    radial-gradient(56% 72% at 14% 0%, rgba(253, 224, 71, 0.22) 0%, transparent 66%),
+    radial-gradient(48% 64% at 86% 0%, rgba(147, 197, 253, 0.18) 0%, transparent 64%),
+    linear-gradient(180deg var(--in-oklab), rgba(254, 243, 199, 0.34) 0%, rgba(255, 251, 235, 0.08) 42%, transparent 100%);
+  --festival-canvas-veil:
+    radial-gradient(34% 68% at 0% 46%, rgba(253, 230, 138, 0.20) 0%, transparent 72%),
+    radial-gradient(34% 68% at 100% 54%, rgba(191, 219, 254, 0.18) 0%, transparent 72%),
+    linear-gradient(180deg var(--in-oklab), rgba(254, 243, 199, 0.12) 0%, rgba(255, 251, 235, 0.05) 50%, rgba(254, 243, 199, 0.15) 100%);
+  --festival-floor-glow: radial-gradient(66% 95% at 50% 100%, rgba(253, 230, 138, 0.26) 0%, transparent 72%);
+  --festival-orb-bg: rgba(255, 253, 247, 0.72);
+  --festival-orb-border: rgba(245, 158, 11, 0.36);
+  --festival-rail-bg: linear-gradient(180deg var(--in-oklab), transparent 0%, rgba(254, 243, 199, 0.28) 14%, rgba(255, 251, 235, 0.40) 55%, rgba(254, 243, 199, 0.32) 100%);
+  --festival-rail-border: rgba(217, 150, 28, 0.30);
+  --festival-badge-bg: rgba(255, 251, 235, 0.92);
+  --festival-badge-border: rgba(245, 158, 11, 0.45);
+  --festival-badge-text: #b45309;
+}
+[data-theme='dark'][data-festival='new-year'] {
+  --festival-accent: #fbbf24;
+  --festival-accent-soft: rgba(251, 191, 36, 0.16);
+  --festival-glow: rgba(251, 191, 36, 0.22);
+  --festival-composer-surface: #1c1914;
+  --festival-composer-border: rgba(251, 191, 36, 0.38);
+  --festival-composer-focus-border: rgba(253, 224, 71, 0.64);
+  --festival-composer-inset: rgba(245, 158, 11, 0.13);
+  --festival-composer-highlight: rgba(254, 240, 138, 0.24);
+  --festival-composer-shadow:
+    0 12px 34px -10px rgba(217, 119, 6, 0.24),
+    0 3px 12px rgba(0, 0, 0, 0.40);
+  --festival-composer-focus-shadow:
+    0 16px 40px -10px rgba(245, 158, 11, 0.30),
+    0 4px 16px rgba(0, 0, 0, 0.46);
+  --festival-sky-wash:
+    radial-gradient(56% 72% at 14% 0%, rgba(245, 158, 11, 0.15) 0%, transparent 64%),
+    radial-gradient(48% 64% at 86% 0%, rgba(59, 130, 246, 0.13) 0%, transparent 62%),
+    linear-gradient(180deg var(--in-oklab), rgba(251, 191, 36, 0.14) 0%, rgba(251, 191, 36, 0.03) 42%, transparent 100%);
+  --festival-canvas-veil:
+    radial-gradient(34% 68% at 0% 46%, rgba(245, 158, 11, 0.09) 0%, transparent 72%),
+    radial-gradient(34% 68% at 100% 54%, rgba(59, 130, 246, 0.09) 0%, transparent 72%),
+    linear-gradient(180deg var(--in-oklab), rgba(30, 34, 62, 0.16) 0%, rgba(24, 22, 18, 0.05) 50%, rgba(44, 32, 14, 0.14) 100%);
+  --festival-floor-glow: radial-gradient(66% 95% at 50% 100%, rgba(245, 158, 11, 0.14) 0%, transparent 72%);
+  --festival-orb-bg: rgba(28, 25, 20, 0.68);
+  --festival-orb-border: rgba(251, 191, 36, 0.24);
+  --festival-rail-bg: linear-gradient(180deg var(--in-oklab), transparent 0%, rgba(28, 25, 22, 0.44) 14%, rgba(24, 22, 18, 0.54) 55%, rgba(30, 25, 16, 0.46) 100%);
+  --festival-rail-border: rgba(251, 191, 36, 0.18);
+  --festival-badge-bg: rgba(120, 53, 15, 0.42);
+  --festival-badge-border: rgba(251, 191, 36, 0.30);
+  --festival-badge-text: #fcd34d;
+}
+
+[data-festival='spring-festival'] {
+  --festival-accent: #cf2e2e;
+  --festival-accent-soft: rgba(220, 38, 38, 0.11);
+  --festival-glow: rgba(239, 68, 68, 0.22);
+  --festival-composer-surface: #fffaf5;
+  --festival-composer-border: rgba(212, 74, 64, 0.44);
+  --festival-composer-focus-border: rgba(196, 38, 38, 0.72);
+  --festival-composer-inset: rgba(254, 215, 170, 0.26);
+  --festival-composer-highlight: rgba(254, 240, 138, 0.72);
+  --festival-composer-shadow:
+    0 10px 30px -12px rgba(185, 28, 28, 0.15),
+    0 2px 8px rgba(15, 23, 42, 0.05);
+  --festival-composer-focus-shadow:
+    0 14px 36px -10px rgba(207, 46, 46, 0.22),
+    0 3px 10px rgba(15, 23, 42, 0.06);
+  --festival-sky-wash:
+    radial-gradient(56% 72% at 14% 0%, rgba(254, 202, 202, 0.28) 0%, transparent 66%),
+    radial-gradient(48% 64% at 86% 0%, rgba(254, 240, 138, 0.20) 0%, transparent 64%),
+    linear-gradient(180deg var(--in-oklab), rgba(254, 226, 226, 0.32) 0%, rgba(255, 247, 237, 0.08) 42%, transparent 100%);
+  --festival-canvas-veil:
+    radial-gradient(34% 68% at 0% 48%, rgba(254, 202, 202, 0.20) 0%, transparent 72%),
+    radial-gradient(34% 68% at 100% 52%, rgba(254, 240, 138, 0.18) 0%, transparent 72%),
+    linear-gradient(180deg var(--in-oklab), rgba(254, 226, 226, 0.12) 0%, rgba(255, 250, 245, 0.05) 50%, rgba(254, 215, 170, 0.16) 100%);
+  --festival-floor-glow: radial-gradient(66% 95% at 50% 100%, rgba(254, 215, 170, 0.28) 0%, transparent 72%);
+  --festival-orb-bg: rgba(255, 250, 245, 0.74);
+  --festival-orb-border: rgba(220, 38, 38, 0.26);
+  --festival-rail-bg: linear-gradient(180deg var(--in-oklab), transparent 0%, rgba(254, 226, 226, 0.28) 14%, rgba(255, 248, 242, 0.42) 55%, rgba(254, 226, 226, 0.32) 100%);
+  --festival-rail-border: rgba(212, 74, 64, 0.26);
+  --festival-badge-bg: rgba(254, 242, 242, 0.94);
+  --festival-badge-border: rgba(239, 68, 68, 0.38);
+  --festival-badge-text: #b91c1c;
+}
+[data-theme='dark'][data-festival='spring-festival'] {
+  --festival-accent: #f87171;
+  --festival-accent-soft: rgba(239, 68, 68, 0.16);
+  --festival-glow: rgba(239, 68, 68, 0.24);
+  --festival-composer-surface: #201517;
+  --festival-composer-border: rgba(248, 113, 113, 0.36);
+  --festival-composer-focus-border: rgba(251, 191, 36, 0.58);
+  --festival-composer-inset: rgba(220, 38, 38, 0.14);
+  --festival-composer-highlight: rgba(251, 191, 36, 0.24);
+  --festival-composer-shadow:
+    0 12px 34px -10px rgba(185, 28, 28, 0.28),
+    0 3px 12px rgba(0, 0, 0, 0.40);
+  --festival-composer-focus-shadow:
+    0 16px 40px -10px rgba(220, 38, 38, 0.34),
+    0 4px 16px rgba(0, 0, 0, 0.48);
+  --festival-sky-wash:
+    radial-gradient(56% 72% at 14% 0%, rgba(220, 38, 38, 0.17) 0%, transparent 64%),
+    radial-gradient(48% 64% at 86% 0%, rgba(245, 158, 11, 0.11) 0%, transparent 62%),
+    linear-gradient(180deg var(--in-oklab), rgba(239, 68, 68, 0.15) 0%, rgba(239, 68, 68, 0.03) 42%, transparent 100%);
+  --festival-canvas-veil:
+    radial-gradient(34% 68% at 0% 48%, rgba(220, 38, 38, 0.10) 0%, transparent 72%),
+    radial-gradient(34% 68% at 100% 52%, rgba(245, 158, 11, 0.08) 0%, transparent 72%),
+    linear-gradient(180deg var(--in-oklab), rgba(64, 16, 18, 0.16) 0%, rgba(32, 16, 18, 0.05) 50%, rgba(56, 18, 18, 0.14) 100%);
+  --festival-floor-glow: radial-gradient(66% 95% at 50% 100%, rgba(220, 38, 38, 0.15) 0%, transparent 72%);
+  --festival-orb-bg: rgba(34, 20, 22, 0.68);
+  --festival-orb-border: rgba(248, 113, 113, 0.24);
+  --festival-rail-bg: linear-gradient(180deg var(--in-oklab), transparent 0%, rgba(40, 18, 20, 0.44) 14%, rgba(28, 18, 20, 0.54) 55%, rgba(38, 18, 20, 0.46) 100%);
+  --festival-rail-border: rgba(248, 113, 113, 0.18);
+  --festival-badge-bg: rgba(127, 29, 29, 0.45);
+  --festival-badge-border: rgba(248, 113, 113, 0.34);
+  --festival-badge-text: #fca5a5;
+}
+
+[data-festival='dragon-boat'] {
+  --festival-accent: #15803d;
+  --festival-accent-soft: rgba(22, 163, 74, 0.12);
+  --festival-glow: rgba(34, 197, 94, 0.22);
+  --festival-composer-surface: #f7fdf9;
+  --festival-composer-border: rgba(34, 168, 102, 0.46);
+  --festival-composer-focus-border: rgba(21, 128, 61, 0.72);
+  --festival-composer-inset: rgba(187, 247, 208, 0.28);
+  --festival-composer-highlight: rgba(236, 253, 245, 0.90);
+  --festival-composer-shadow:
+    0 10px 30px -12px rgba(21, 128, 61, 0.15),
+    0 2px 8px rgba(15, 23, 42, 0.05);
+  --festival-composer-focus-shadow:
+    0 14px 36px -10px rgba(22, 163, 74, 0.22),
+    0 3px 10px rgba(15, 23, 42, 0.06);
+  --festival-sky-wash:
+    radial-gradient(58% 72% at 14% 0%, rgba(167, 243, 208, 0.28) 0%, transparent 66%),
+    radial-gradient(48% 64% at 86% 0%, rgba(204, 251, 241, 0.22) 0%, transparent 64%),
+    linear-gradient(180deg var(--in-oklab), rgba(209, 250, 229, 0.32) 0%, rgba(240, 253, 244, 0.08) 42%, transparent 100%);
+  --festival-canvas-veil:
+    radial-gradient(34% 68% at 0% 48%, rgba(167, 243, 208, 0.22) 0%, transparent 72%),
+    radial-gradient(34% 68% at 100% 52%, rgba(204, 251, 241, 0.20) 0%, transparent 72%),
+    linear-gradient(180deg var(--in-oklab), rgba(209, 250, 229, 0.12) 0%, rgba(240, 253, 244, 0.05) 50%, rgba(167, 243, 208, 0.15) 100%);
+  --festival-floor-glow: radial-gradient(66% 95% at 50% 100%, rgba(167, 243, 208, 0.26) 0%, transparent 72%);
+  --festival-orb-bg: rgba(247, 253, 249, 0.74);
+  --festival-orb-border: rgba(34, 197, 94, 0.30);
+  --festival-rail-bg: linear-gradient(180deg var(--in-oklab), transparent 0%, rgba(209, 250, 229, 0.28) 14%, rgba(240, 253, 244, 0.42) 55%, rgba(209, 250, 229, 0.32) 100%);
+  --festival-rail-border: rgba(34, 168, 102, 0.28);
+  --festival-badge-bg: rgba(240, 253, 244, 0.94);
+  --festival-badge-border: rgba(34, 197, 94, 0.40);
+  --festival-badge-text: #15803d;
+}
+[data-theme='dark'][data-festival='dragon-boat'] {
+  --festival-accent: #4ade80;
+  --festival-accent-soft: rgba(74, 222, 128, 0.14);
+  --festival-glow: rgba(52, 211, 153, 0.22);
+  --festival-composer-surface: #121e18;
+  --festival-composer-border: rgba(74, 222, 128, 0.34);
+  --festival-composer-focus-border: rgba(110, 231, 183, 0.58);
+  --festival-composer-inset: rgba(16, 185, 129, 0.13);
+  --festival-composer-highlight: rgba(167, 243, 208, 0.22);
+  --festival-composer-shadow:
+    0 12px 34px -10px rgba(16, 185, 129, 0.22),
+    0 3px 12px rgba(0, 0, 0, 0.40);
+  --festival-composer-focus-shadow:
+    0 16px 40px -10px rgba(52, 211, 153, 0.28),
+    0 4px 16px rgba(0, 0, 0, 0.46);
+  --festival-sky-wash:
+    radial-gradient(58% 72% at 14% 0%, rgba(16, 185, 129, 0.16) 0%, transparent 64%),
+    radial-gradient(48% 64% at 86% 0%, rgba(20, 184, 166, 0.12) 0%, transparent 62%),
+    linear-gradient(180deg var(--in-oklab), rgba(52, 211, 153, 0.14) 0%, rgba(52, 211, 153, 0.03) 42%, transparent 100%);
+  --festival-canvas-veil:
+    radial-gradient(34% 68% at 0% 48%, rgba(16, 185, 129, 0.10) 0%, transparent 72%),
+    radial-gradient(34% 68% at 100% 52%, rgba(20, 184, 166, 0.09) 0%, transparent 72%),
+    linear-gradient(180deg var(--in-oklab), rgba(10, 44, 32, 0.16) 0%, rgba(12, 30, 24, 0.05) 50%, rgba(10, 44, 32, 0.14) 100%);
+  --festival-floor-glow: radial-gradient(66% 95% at 50% 100%, rgba(16, 185, 129, 0.14) 0%, transparent 72%);
+  --festival-orb-bg: rgba(18, 30, 24, 0.68);
+  --festival-orb-border: rgba(74, 222, 128, 0.22);
+  --festival-rail-bg: linear-gradient(180deg var(--in-oklab), transparent 0%, rgba(12, 34, 24, 0.44) 14%, rgba(16, 26, 22, 0.54) 55%, rgba(12, 34, 24, 0.46) 100%);
+  --festival-rail-border: rgba(74, 222, 128, 0.17);
+  --festival-badge-bg: rgba(6, 78, 59, 0.44);
+  --festival-badge-border: rgba(74, 222, 128, 0.30);
+  --festival-badge-text: #86efac;
+}
+
+[data-festival='world-cup'] {
+  --festival-accent: #059669;
+  --festival-accent-soft: rgba(16, 185, 129, 0.14);
+  --festival-glow: rgba(250, 204, 21, 0.24);
+  --festival-composer-surface: #f7fcf9;
+  --festival-composer-border: rgba(16, 185, 129, 0.52);
+  --festival-composer-focus-border: rgba(217, 162, 10, 0.78);
+  --festival-composer-inset: rgba(167, 243, 208, 0.24);
+  --festival-composer-highlight: rgba(254, 249, 195, 0.78);
+  --festival-composer-shadow:
+    0 10px 30px -12px rgba(5, 150, 105, 0.17),
+    0 2px 8px rgba(15, 23, 42, 0.05);
+  --festival-composer-focus-shadow:
+    0 14px 36px -10px rgba(234, 179, 8, 0.22),
+    0 3px 10px rgba(15, 23, 42, 0.06);
+  --festival-sky-wash:
+    radial-gradient(54% 72% at 14% 0%, rgba(254, 240, 138, 0.22) 0%, transparent 64%),
+    radial-gradient(54% 72% at 86% 0%, rgba(167, 243, 208, 0.26) 0%, transparent 64%),
+    linear-gradient(180deg var(--in-oklab), rgba(209, 250, 229, 0.32) 0%, rgba(236, 253, 245, 0.08) 42%, transparent 100%);
+  --festival-canvas-veil:
+    radial-gradient(34% 68% at 0% 48%, rgba(167, 243, 208, 0.20) 0%, transparent 72%),
+    radial-gradient(34% 68% at 100% 52%, rgba(254, 240, 138, 0.18) 0%, transparent 72%),
+    linear-gradient(180deg var(--in-oklab), rgba(209, 250, 229, 0.12) 0%, rgba(236, 253, 245, 0.04) 50%, rgba(167, 243, 208, 0.15) 100%);
+  --festival-floor-glow: radial-gradient(66% 95% at 50% 100%, rgba(167, 243, 208, 0.26) 0%, transparent 72%);
+  --festival-orb-bg: rgba(247, 252, 249, 0.74);
+  --festival-orb-border: rgba(16, 185, 129, 0.32);
+  --festival-rail-bg: linear-gradient(180deg var(--in-oklab), transparent 0%, rgba(209, 250, 229, 0.28) 14%, rgba(236, 253, 245, 0.40) 55%, rgba(209, 250, 229, 0.32) 100%);
+  --festival-rail-border: rgba(16, 185, 129, 0.30);
+  --festival-badge-bg: rgba(236, 253, 245, 0.94);
+  --festival-badge-border: rgba(16, 185, 129, 0.42);
+  --festival-badge-text: #047857;
+}
+[data-theme='dark'][data-festival='world-cup'] {
+  --festival-accent: #34d399;
+  --festival-accent-soft: rgba(52, 211, 153, 0.16);
+  --festival-glow: rgba(250, 204, 21, 0.22);
+  --festival-composer-surface: #121d1a;
+  --festival-composer-border: rgba(52, 211, 153, 0.36);
+  --festival-composer-focus-border: rgba(250, 204, 21, 0.62);
+  --festival-composer-inset: rgba(16, 185, 129, 0.14);
+  --festival-composer-highlight: rgba(254, 240, 138, 0.24);
+  --festival-composer-shadow:
+    0 12px 34px -10px rgba(5, 150, 105, 0.26),
+    0 3px 12px rgba(0, 0, 0, 0.40);
+  --festival-composer-focus-shadow:
+    0 16px 40px -10px rgba(250, 204, 21, 0.24),
+    0 4px 16px rgba(0, 0, 0, 0.46);
+  --festival-sky-wash:
+    radial-gradient(54% 72% at 14% 0%, rgba(250, 204, 21, 0.14) 0%, transparent 62%),
+    radial-gradient(54% 72% at 86% 0%, rgba(16, 185, 129, 0.17) 0%, transparent 62%),
+    linear-gradient(180deg var(--in-oklab), rgba(16, 185, 129, 0.15) 0%, rgba(16, 185, 129, 0.03) 42%, transparent 100%);
+  --festival-canvas-veil:
+    radial-gradient(34% 68% at 0% 48%, rgba(16, 185, 129, 0.10) 0%, transparent 72%),
+    radial-gradient(34% 68% at 100% 52%, rgba(250, 204, 21, 0.08) 0%, transparent 72%),
+    linear-gradient(180deg var(--in-oklab), rgba(6, 46, 36, 0.16) 0%, rgba(8, 30, 24, 0.05) 50%, rgba(6, 46, 36, 0.15) 100%);
+  --festival-floor-glow: radial-gradient(66% 95% at 50% 100%, rgba(16, 185, 129, 0.15) 0%, transparent 72%);
+  --festival-orb-bg: rgba(16, 29, 25, 0.68);
+  --festival-orb-border: rgba(52, 211, 153, 0.24);
+  --festival-rail-bg: linear-gradient(180deg var(--in-oklab), transparent 0%, rgba(10, 34, 26, 0.44) 14%, rgba(15, 25, 22, 0.54) 55%, rgba(10, 34, 26, 0.46) 100%);
+  --festival-rail-border: rgba(52, 211, 153, 0.18);
+  --festival-badge-bg: rgba(6, 95, 70, 0.44);
+  --festival-badge-border: rgba(250, 204, 21, 0.34);
+  --festival-badge-text: #6ee7b7;
+}
+
+/* 春分花朝 — Sakura-peach blossom & tender willow-jade silk */
+[data-festival='spring-equinox'] {
+  --festival-accent: #db4d7b;
+  --festival-accent-soft: rgba(219, 77, 123, 0.12);
+  --festival-glow: rgba(244, 114, 182, 0.22);
+  --festival-composer-surface: #fffafc;
+  --festival-composer-border: rgba(219, 108, 146, 0.46);
+  --festival-composer-focus-border: rgba(190, 24, 93, 0.72);
+  --festival-composer-inset: rgba(251, 207, 232, 0.28);
+  --festival-composer-highlight: rgba(255, 241, 247, 0.94);
+  --festival-composer-shadow:
+    0 10px 30px -12px rgba(190, 24, 93, 0.14),
+    0 2px 8px rgba(15, 23, 42, 0.05);
+  --festival-composer-focus-shadow:
+    0 14px 36px -10px rgba(219, 77, 123, 0.22),
+    0 3px 10px rgba(15, 23, 42, 0.06);
+  --festival-sky-wash:
+    radial-gradient(56% 72% at 14% 0%, rgba(251, 207, 232, 0.34) 0%, transparent 66%),
+    radial-gradient(48% 64% at 86% 0%, rgba(217, 249, 157, 0.24) 0%, transparent 64%),
+    linear-gradient(180deg var(--in-oklab), rgba(252, 231, 243, 0.36) 0%, rgba(255, 250, 252, 0.08) 42%, transparent 100%);
+  --festival-canvas-veil:
+    radial-gradient(34% 68% at 0% 48%, rgba(251, 207, 232, 0.24) 0%, transparent 72%),
+    radial-gradient(34% 68% at 100% 52%, rgba(217, 249, 157, 0.20) 0%, transparent 72%),
+    linear-gradient(180deg var(--in-oklab), rgba(252, 231, 243, 0.14) 0%, rgba(255, 250, 252, 0.05) 50%, rgba(251, 207, 232, 0.16) 100%);
+  --festival-floor-glow: radial-gradient(66% 95% at 50% 100%, rgba(251, 207, 232, 0.26) 0%, transparent 72%);
+  --festival-orb-bg: rgba(255, 250, 252, 0.76);
+  --festival-orb-border: rgba(244, 114, 182, 0.34);
+  --festival-rail-bg: linear-gradient(180deg var(--in-oklab), transparent 0%, rgba(252, 231, 243, 0.30) 14%, rgba(255, 246, 250, 0.42) 55%, rgba(236, 252, 203, 0.30) 100%);
+  --festival-rail-border: rgba(219, 108, 146, 0.28);
+  --festival-badge-bg: rgba(255, 241, 246, 0.94);
+  --festival-badge-border: rgba(244, 114, 182, 0.42);
+  --festival-badge-text: #9d174d;
+}
+[data-theme='dark'][data-festival='spring-equinox'] {
+  --festival-accent: #f9a8d4;
+  --festival-accent-soft: rgba(244, 114, 182, 0.16);
+  --festival-glow: rgba(244, 114, 182, 0.22);
+  --festival-composer-surface: #1d151b;
+  --festival-composer-border: rgba(249, 168, 212, 0.34);
+  --festival-composer-focus-border: rgba(244, 114, 182, 0.62);
+  --festival-composer-inset: rgba(219, 77, 123, 0.13);
+  --festival-composer-highlight: rgba(252, 231, 243, 0.22);
+  --festival-composer-shadow:
+    0 12px 34px -10px rgba(190, 24, 93, 0.24),
+    0 3px 12px rgba(0, 0, 0, 0.40);
+  --festival-composer-focus-shadow:
+    0 16px 40px -10px rgba(219, 77, 123, 0.30),
+    0 4px 16px rgba(0, 0, 0, 0.46);
+  --festival-sky-wash:
+    radial-gradient(56% 72% at 14% 0%, rgba(244, 114, 182, 0.16) 0%, transparent 64%),
+    radial-gradient(48% 64% at 86% 0%, rgba(163, 230, 53, 0.11) 0%, transparent 62%),
+    linear-gradient(180deg var(--in-oklab), rgba(244, 114, 182, 0.14) 0%, rgba(244, 114, 182, 0.03) 42%, transparent 100%);
+  --festival-canvas-veil:
+    radial-gradient(34% 68% at 0% 48%, rgba(244, 114, 182, 0.10) 0%, transparent 72%),
+    radial-gradient(34% 68% at 100% 52%, rgba(163, 230, 53, 0.08) 0%, transparent 72%),
+    linear-gradient(180deg var(--in-oklab), rgba(44, 18, 34, 0.16) 0%, rgba(28, 19, 25, 0.05) 50%, rgba(44, 18, 34, 0.14) 100%);
+  --festival-floor-glow: radial-gradient(66% 95% at 50% 100%, rgba(244, 114, 182, 0.14) 0%, transparent 72%);
+  --festival-orb-bg: rgba(29, 21, 27, 0.68);
+  --festival-orb-border: rgba(249, 168, 212, 0.24);
+  --festival-rail-bg: linear-gradient(180deg var(--in-oklab), transparent 0%, rgba(42, 20, 34, 0.44) 14%, rgba(28, 20, 26, 0.54) 55%, rgba(36, 22, 30, 0.46) 100%);
+  --festival-rail-border: rgba(249, 168, 212, 0.18);
+  --festival-badge-bg: rgba(131, 24, 67, 0.44);
+  --festival-badge-border: rgba(249, 168, 212, 0.32);
+  --festival-badge-text: #fbcfe8;
+}
+
+/* 夏至荷风 — Ice-crackle lotus cyan, coral petal & midsummer firefly glow */
+[data-festival='summer-solstice'] {
+  --festival-accent: #0891b2;
+  --festival-accent-soft: rgba(8, 145, 178, 0.12);
+  --festival-glow: rgba(34, 211, 238, 0.24);
+  --festival-composer-surface: #f5fcfd;
+  --festival-composer-border: rgba(14, 159, 188, 0.48);
+  --festival-composer-focus-border: rgba(8, 145, 178, 0.78);
+  --festival-composer-inset: rgba(165, 243, 252, 0.28);
+  --festival-composer-highlight: rgba(236, 254, 255, 0.94);
+  --festival-composer-shadow:
+    0 10px 30px -12px rgba(8, 145, 178, 0.16),
+    0 2px 8px rgba(15, 23, 42, 0.05);
+  --festival-composer-focus-shadow:
+    0 14px 36px -10px rgba(6, 182, 212, 0.24),
+    0 3px 10px rgba(15, 23, 42, 0.06);
+  --festival-sky-wash:
+    radial-gradient(56% 72% at 14% 0%, rgba(165, 243, 252, 0.34) 0%, transparent 66%),
+    radial-gradient(48% 64% at 86% 0%, rgba(254, 205, 211, 0.22) 0%, transparent 64%),
+    linear-gradient(180deg var(--in-oklab), rgba(207, 250, 254, 0.36) 0%, rgba(240, 253, 255, 0.08) 42%, transparent 100%);
+  --festival-canvas-veil:
+    radial-gradient(34% 68% at 0% 48%, rgba(165, 243, 252, 0.24) 0%, transparent 72%),
+    radial-gradient(34% 68% at 100% 52%, rgba(254, 205, 211, 0.18) 0%, transparent 72%),
+    linear-gradient(180deg var(--in-oklab), rgba(207, 250, 254, 0.14) 0%, rgba(245, 252, 253, 0.05) 50%, rgba(165, 243, 252, 0.16) 100%);
+  --festival-floor-glow: radial-gradient(66% 95% at 50% 100%, rgba(165, 243, 252, 0.28) 0%, transparent 72%);
+  --festival-orb-bg: rgba(245, 252, 253, 0.76);
+  --festival-orb-border: rgba(6, 182, 212, 0.32);
+  --festival-rail-bg: linear-gradient(180deg var(--in-oklab), transparent 0%, rgba(207, 250, 254, 0.30) 14%, rgba(236, 254, 255, 0.42) 55%, rgba(207, 250, 254, 0.32) 100%);
+  --festival-rail-border: rgba(14, 159, 188, 0.28);
+  --festival-badge-bg: rgba(236, 254, 255, 0.94);
+  --festival-badge-border: rgba(6, 182, 212, 0.42);
+  --festival-badge-text: #0e7490;
+}
+[data-theme='dark'][data-festival='summer-solstice'] {
+  --festival-accent: #22d3ee;
+  --festival-accent-soft: rgba(34, 211, 238, 0.15);
+  --festival-glow: rgba(34, 211, 238, 0.24);
+  --festival-composer-surface: #0f1c22;
+  --festival-composer-border: rgba(34, 211, 238, 0.34);
+  --festival-composer-focus-border: rgba(103, 232, 249, 0.62);
+  --festival-composer-inset: rgba(8, 145, 178, 0.14);
+  --festival-composer-highlight: rgba(165, 243, 252, 0.22);
+  --festival-composer-shadow:
+    0 12px 34px -10px rgba(8, 145, 178, 0.26),
+    0 3px 12px rgba(0, 0, 0, 0.40);
+  --festival-composer-focus-shadow:
+    0 16px 40px -10px rgba(34, 211, 238, 0.28),
+    0 4px 16px rgba(0, 0, 0, 0.46);
+  --festival-sky-wash:
+    radial-gradient(56% 72% at 14% 0%, rgba(6, 182, 212, 0.17) 0%, transparent 64%),
+    radial-gradient(48% 64% at 86% 0%, rgba(251, 113, 133, 0.12) 0%, transparent 62%),
+    linear-gradient(180deg var(--in-oklab), rgba(34, 211, 238, 0.14) 0%, rgba(34, 211, 238, 0.03) 42%, transparent 100%);
+  --festival-canvas-veil:
+    radial-gradient(34% 68% at 0% 48%, rgba(6, 182, 212, 0.11) 0%, transparent 72%),
+    radial-gradient(34% 68% at 100% 52%, rgba(251, 113, 133, 0.08) 0%, transparent 72%),
+    linear-gradient(180deg var(--in-oklab), rgba(8, 42, 54, 0.18) 0%, rgba(12, 28, 34, 0.05) 50%, rgba(8, 42, 54, 0.15) 100%);
+  --festival-floor-glow: radial-gradient(66% 95% at 50% 100%, rgba(6, 182, 212, 0.15) 0%, transparent 72%);
+  --festival-orb-bg: rgba(15, 28, 34, 0.68);
+  --festival-orb-border: rgba(34, 211, 238, 0.24);
+  --festival-rail-bg: linear-gradient(180deg var(--in-oklab), transparent 0%, rgba(10, 34, 44, 0.44) 14%, rgba(14, 24, 30, 0.54) 55%, rgba(10, 34, 44, 0.46) 100%);
+  --festival-rail-border: rgba(34, 211, 238, 0.18);
+  --festival-badge-bg: rgba(14, 116, 144, 0.42);
+  --festival-badge-border: rgba(34, 211, 238, 0.32);
+  --festival-badge-text: #a5f3fc;
+}
+
+/* 中秋望月 — Moonlit periwinkle-indigo pavilion & full-moon champagne gold */
+[data-festival='mid-autumn'] {
+  --festival-accent: #4338ca;
+  --festival-accent-soft: rgba(67, 56, 202, 0.12);
+  --festival-glow: rgba(250, 204, 21, 0.24);
+  --festival-composer-surface: #f8f9ff;
+  --festival-composer-border: rgba(99, 102, 241, 0.44);
+  --festival-composer-focus-border: rgba(67, 56, 202, 0.74);
+  --festival-composer-inset: rgba(254, 240, 138, 0.20);
+  --festival-composer-highlight: rgba(255, 251, 235, 0.90);
+  --festival-composer-shadow:
+    0 10px 30px -12px rgba(67, 56, 202, 0.16),
+    0 2px 8px rgba(15, 23, 42, 0.05);
+  --festival-composer-focus-shadow:
+    0 14px 36px -10px rgba(79, 70, 229, 0.22),
+    0 3px 10px rgba(15, 23, 42, 0.06);
+  --festival-sky-wash:
+    radial-gradient(56% 72% at 14% 0%, rgba(199, 210, 254, 0.34) 0%, transparent 66%),
+    radial-gradient(48% 64% at 86% 0%, rgba(254, 240, 138, 0.24) 0%, transparent 64%),
+    linear-gradient(180deg var(--in-oklab), rgba(224, 231, 255, 0.36) 0%, rgba(248, 249, 255, 0.08) 42%, transparent 100%);
+  --festival-canvas-veil:
+    radial-gradient(34% 68% at 0% 48%, rgba(199, 210, 254, 0.24) 0%, transparent 72%),
+    radial-gradient(34% 68% at 100% 52%, rgba(254, 240, 138, 0.20) 0%, transparent 72%),
+    linear-gradient(180deg var(--in-oklab), rgba(224, 231, 255, 0.14) 0%, rgba(248, 249, 255, 0.05) 50%, rgba(199, 210, 254, 0.16) 100%);
+  --festival-floor-glow: radial-gradient(66% 95% at 50% 100%, rgba(254, 240, 138, 0.26) 0%, transparent 72%);
+  --festival-orb-bg: rgba(248, 249, 255, 0.76);
+  --festival-orb-border: rgba(99, 102, 241, 0.32);
+  --festival-rail-bg: linear-gradient(180deg var(--in-oklab), transparent 0%, rgba(224, 231, 255, 0.32) 14%, rgba(242, 244, 255, 0.44) 55%, rgba(224, 231, 255, 0.34) 100%);
+  --festival-rail-border: rgba(99, 102, 241, 0.28);
+  --festival-badge-bg: rgba(238, 242, 255, 0.94);
+  --festival-badge-border: rgba(99, 102, 241, 0.40);
+  --festival-badge-text: #3730a3;
+}
+[data-theme='dark'][data-festival='mid-autumn'] {
+  --festival-accent: #a5b4fc;
+  --festival-accent-soft: rgba(129, 140, 248, 0.16);
+  --festival-glow: rgba(253, 224, 71, 0.24);
+  --festival-composer-surface: #131526;
+  --festival-composer-border: rgba(165, 180, 252, 0.34);
+  --festival-composer-focus-border: rgba(253, 224, 71, 0.58);
+  --festival-composer-inset: rgba(99, 102, 241, 0.14);
+  --festival-composer-highlight: rgba(254, 249, 195, 0.24);
+  --festival-composer-shadow:
+    0 12px 34px -10px rgba(49, 46, 129, 0.34),
+    0 3px 12px rgba(0, 0, 0, 0.44);
+  --festival-composer-focus-shadow:
+    0 16px 40px -10px rgba(234, 179, 8, 0.24),
+    0 4px 16px rgba(0, 0, 0, 0.48);
+  --festival-sky-wash:
+    radial-gradient(56% 72% at 14% 0%, rgba(99, 102, 241, 0.18) 0%, transparent 64%),
+    radial-gradient(48% 64% at 86% 0%, rgba(253, 224, 71, 0.15) 0%, transparent 62%),
+    linear-gradient(180deg var(--in-oklab), rgba(99, 102, 241, 0.16) 0%, rgba(99, 102, 241, 0.03) 42%, transparent 100%);
+  --festival-canvas-veil:
+    radial-gradient(34% 68% at 0% 48%, rgba(99, 102, 241, 0.11) 0%, transparent 72%),
+    radial-gradient(34% 68% at 100% 52%, rgba(253, 224, 71, 0.09) 0%, transparent 72%),
+    linear-gradient(180deg var(--in-oklab), rgba(24, 26, 58, 0.20) 0%, rgba(18, 20, 38, 0.06) 50%, rgba(24, 26, 58, 0.16) 100%);
+  --festival-floor-glow: radial-gradient(66% 95% at 50% 100%, rgba(253, 224, 71, 0.14) 0%, transparent 72%);
+  --festival-orb-bg: rgba(19, 21, 38, 0.70);
+  --festival-orb-border: rgba(165, 180, 252, 0.24);
+  --festival-rail-bg: linear-gradient(180deg var(--in-oklab), transparent 0%, rgba(22, 24, 48, 0.46) 14%, rgba(18, 20, 36, 0.56) 55%, rgba(24, 26, 48, 0.48) 100%);
+  --festival-rail-border: rgba(165, 180, 252, 0.20);
+  --festival-badge-bg: rgba(49, 46, 129, 0.50);
+  --festival-badge-border: rgba(253, 224, 71, 0.34);
+  --festival-badge-text: #fde68a;
+}
+
+/* 秋分桂染 — Maple terracotta, ginkgo harvest gold & warm linen parchment */
+[data-festival='autumn-equinox'] {
+  --festival-accent: #c2410c;
+  --festival-accent-soft: rgba(194, 65, 12, 0.12);
+  --festival-glow: rgba(249, 115, 22, 0.24);
+  --festival-composer-surface: #fffaf3;
+  --festival-composer-border: rgba(217, 108, 44, 0.48);
+  --festival-composer-focus-border: rgba(194, 65, 12, 0.76);
+  --festival-composer-inset: rgba(254, 215, 170, 0.28);
+  --festival-composer-highlight: rgba(255, 247, 237, 0.94);
+  --festival-composer-shadow:
+    0 10px 30px -12px rgba(194, 65, 12, 0.16),
+    0 2px 8px rgba(15, 23, 42, 0.05);
+  --festival-composer-focus-shadow:
+    0 14px 36px -10px rgba(234, 88, 12, 0.24),
+    0 3px 10px rgba(15, 23, 42, 0.06);
+  --festival-sky-wash:
+    radial-gradient(56% 72% at 14% 0%, rgba(254, 215, 170, 0.34) 0%, transparent 66%),
+    radial-gradient(48% 64% at 86% 0%, rgba(254, 240, 138, 0.26) 0%, transparent 64%),
+    linear-gradient(180deg var(--in-oklab), rgba(255, 237, 213, 0.36) 0%, rgba(255, 250, 243, 0.08) 42%, transparent 100%);
+  --festival-canvas-veil:
+    radial-gradient(34% 68% at 0% 48%, rgba(254, 215, 170, 0.24) 0%, transparent 72%),
+    radial-gradient(34% 68% at 100% 52%, rgba(253, 224, 71, 0.20) 0%, transparent 72%),
+    linear-gradient(180deg var(--in-oklab), rgba(255, 237, 213, 0.14) 0%, rgba(255, 250, 243, 0.05) 50%, rgba(254, 215, 170, 0.18) 100%);
+  --festival-floor-glow: radial-gradient(66% 95% at 50% 100%, rgba(254, 215, 170, 0.28) 0%, transparent 72%);
+  --festival-orb-bg: rgba(255, 250, 243, 0.76);
+  --festival-orb-border: rgba(234, 88, 12, 0.30);
+  --festival-rail-bg: linear-gradient(180deg var(--in-oklab), transparent 0%, rgba(255, 237, 213, 0.32) 14%, rgba(255, 248, 238, 0.44) 55%, rgba(254, 240, 138, 0.28) 100%);
+  --festival-rail-border: rgba(217, 108, 44, 0.28);
+  --festival-badge-bg: rgba(255, 247, 237, 0.94);
+  --festival-badge-border: rgba(234, 88, 12, 0.40);
+  --festival-badge-text: #9a3412;
+}
+[data-theme='dark'][data-festival='autumn-equinox'] {
+  --festival-accent: #fb923c;
+  --festival-accent-soft: rgba(251, 146, 60, 0.16);
+  --festival-glow: rgba(251, 146, 60, 0.22);
+  --festival-composer-surface: #1f1612;
+  --festival-composer-border: rgba(251, 146, 60, 0.36);
+  --festival-composer-focus-border: rgba(250, 204, 21, 0.60);
+  --festival-composer-inset: rgba(234, 88, 12, 0.14);
+  --festival-composer-highlight: rgba(254, 215, 170, 0.22);
+  --festival-composer-shadow:
+    0 12px 34px -10px rgba(194, 65, 12, 0.28),
+    0 3px 12px rgba(0, 0, 0, 0.40);
+  --festival-composer-focus-shadow:
+    0 16px 40px -10px rgba(234, 88, 12, 0.32),
+    0 4px 16px rgba(0, 0, 0, 0.46);
+  --festival-sky-wash:
+    radial-gradient(56% 72% at 14% 0%, rgba(234, 88, 12, 0.16) 0%, transparent 64%),
+    radial-gradient(48% 64% at 86% 0%, rgba(234, 179, 8, 0.14) 0%, transparent 62%),
+    linear-gradient(180deg var(--in-oklab), rgba(251, 146, 60, 0.14) 0%, rgba(251, 146, 60, 0.03) 42%, transparent 100%);
+  --festival-canvas-veil:
+    radial-gradient(34% 68% at 0% 48%, rgba(234, 88, 12, 0.10) 0%, transparent 72%),
+    radial-gradient(34% 68% at 100% 52%, rgba(234, 179, 8, 0.09) 0%, transparent 72%),
+    linear-gradient(180deg var(--in-oklab), rgba(46, 24, 14, 0.18) 0%, rgba(28, 20, 16, 0.05) 50%, rgba(46, 26, 14, 0.15) 100%);
+  --festival-floor-glow: radial-gradient(66% 95% at 50% 100%, rgba(234, 88, 12, 0.15) 0%, transparent 72%);
+  --festival-orb-bg: rgba(31, 22, 18, 0.68);
+  --festival-orb-border: rgba(251, 146, 60, 0.24);
+  --festival-rail-bg: linear-gradient(180deg var(--in-oklab), transparent 0%, rgba(42, 22, 14, 0.44) 14%, rgba(28, 20, 16, 0.54) 55%, rgba(40, 24, 14, 0.46) 100%);
+  --festival-rail-border: rgba(251, 146, 60, 0.18);
+  --festival-badge-bg: rgba(124, 45, 18, 0.46);
+  --festival-badge-border: rgba(251, 146, 60, 0.34);
+  --festival-badge-text: #fed7aa;
+}
+
+/* 冬至暖梅 — Chinese ink-slate, crimson winter plum & warm hearth ember */
+[data-festival='winter-solstice'] {
+  --festival-accent: #9f1239;
+  --festival-accent-soft: rgba(159, 18, 57, 0.11);
+  --festival-glow: rgba(225, 29, 72, 0.20);
+  --festival-composer-surface: #faf9fb;
+  --festival-composer-border: rgba(148, 163, 184, 0.56);
+  --festival-composer-focus-border: rgba(159, 18, 57, 0.70);
+  --festival-composer-inset: rgba(226, 232, 240, 0.32);
+  --festival-composer-highlight: rgba(255, 255, 255, 0.95);
+  --festival-composer-shadow:
+    0 10px 30px -12px rgba(71, 85, 105, 0.18),
+    0 2px 8px rgba(15, 23, 42, 0.05);
+  --festival-composer-focus-shadow:
+    0 14px 36px -10px rgba(159, 18, 57, 0.20),
+    0 3px 10px rgba(15, 23, 42, 0.06);
+  --festival-sky-wash:
+    radial-gradient(56% 72% at 14% 0%, rgba(203, 213, 225, 0.38) 0%, transparent 66%),
+    radial-gradient(48% 64% at 86% 0%, rgba(254, 205, 211, 0.24) 0%, transparent 64%),
+    linear-gradient(180deg var(--in-oklab), rgba(226, 232, 240, 0.38) 0%, rgba(250, 249, 251, 0.08) 42%, transparent 100%);
+  --festival-canvas-veil:
+    radial-gradient(34% 68% at 0% 48%, rgba(203, 213, 225, 0.24) 0%, transparent 72%),
+    radial-gradient(34% 68% at 100% 52%, rgba(254, 205, 211, 0.20) 0%, transparent 72%),
+    linear-gradient(180deg var(--in-oklab), rgba(226, 232, 240, 0.14) 0%, rgba(250, 249, 251, 0.05) 50%, rgba(253, 230, 138, 0.12) 100%);
+  --festival-floor-glow: radial-gradient(66% 95% at 50% 100%, rgba(254, 215, 170, 0.24) 0%, transparent 72%);
+  --festival-orb-bg: rgba(250, 249, 251, 0.76);
+  --festival-orb-border: rgba(159, 18, 57, 0.26);
+  --festival-rail-bg: linear-gradient(180deg var(--in-oklab), transparent 0%, rgba(226, 232, 240, 0.34) 14%, rgba(246, 245, 248, 0.46) 55%, rgba(254, 226, 226, 0.26) 100%);
+  --festival-rail-border: rgba(148, 163, 184, 0.34);
+  --festival-badge-bg: rgba(255, 241, 242, 0.94);
+  --festival-badge-border: rgba(190, 18, 60, 0.36);
+  --festival-badge-text: #881337;
+}
+[data-theme='dark'][data-festival='winter-solstice'] {
+  --festival-accent: #fb7185;
+  --festival-accent-soft: rgba(251, 113, 133, 0.16);
+  --festival-glow: rgba(251, 113, 133, 0.22);
+  --festival-composer-surface: #171419;
+  --festival-composer-border: rgba(148, 163, 184, 0.34);
+  --festival-composer-focus-border: rgba(251, 113, 133, 0.58);
+  --festival-composer-inset: rgba(159, 18, 57, 0.13);
+  --festival-composer-highlight: rgba(226, 232, 240, 0.20);
+  --festival-composer-shadow:
+    0 12px 34px -10px rgba(136, 19, 55, 0.24),
+    0 3px 12px rgba(0, 0, 0, 0.44);
+  --festival-composer-focus-shadow:
+    0 16px 40px -10px rgba(190, 18, 60, 0.28),
+    0 4px 16px rgba(0, 0, 0, 0.48);
+  --festival-sky-wash:
+    radial-gradient(56% 72% at 14% 0%, rgba(148, 163, 184, 0.16) 0%, transparent 64%),
+    radial-gradient(48% 64% at 86% 0%, rgba(225, 29, 72, 0.14) 0%, transparent 62%),
+    linear-gradient(180deg var(--in-oklab), rgba(148, 163, 184, 0.14) 0%, rgba(148, 163, 184, 0.03) 42%, transparent 100%);
+  --festival-canvas-veil:
+    radial-gradient(34% 68% at 0% 48%, rgba(148, 163, 184, 0.10) 0%, transparent 72%),
+    radial-gradient(34% 68% at 100% 52%, rgba(225, 29, 72, 0.09) 0%, transparent 72%),
+    linear-gradient(180deg var(--in-oklab), rgba(30, 32, 42, 0.18) 0%, rgba(22, 20, 26, 0.06) 50%, rgba(44, 22, 26, 0.15) 100%);
+  --festival-floor-glow: radial-gradient(66% 95% at 50% 100%, rgba(245, 158, 11, 0.12) 0%, transparent 72%);
+  --festival-orb-bg: rgba(23, 20, 25, 0.70);
+  --festival-orb-border: rgba(251, 113, 133, 0.24);
+  --festival-rail-bg: linear-gradient(180deg var(--in-oklab), transparent 0%, rgba(30, 26, 36, 0.46) 14%, rgba(22, 20, 26, 0.56) 55%, rgba(36, 20, 26, 0.48) 100%);
+  --festival-rail-border: rgba(148, 163, 184, 0.20);
+  --festival-badge-bg: rgba(136, 19, 55, 0.44);
+  --festival-badge-border: rgba(251, 113, 133, 0.34);
+  --festival-badge-text: #fecdd3;
+}

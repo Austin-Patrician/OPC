@@ -23,6 +23,9 @@
             mode === 'dark' ||
             (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
           document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+          if (prefs.festivalTheme && prefs.festivalTheme !== 'auto') {
+            document.documentElement.dataset.festival = prefs.festivalTheme;
+          }
           if (prefs.locale) document.documentElement.lang = prefs.locale;
         } catch (error) {
           /* ignore storage probe failures */

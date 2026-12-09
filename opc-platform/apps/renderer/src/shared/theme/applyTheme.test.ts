@@ -58,6 +58,7 @@ describe('applyTheme', () => {
     expect(root.dataset.font).toBe('mono');
     expect(root.dataset.bg).toBe('none');
     expect(root.dataset.bgSurface).toBe('card');
+    expect(root.dataset.festival).toBe('none');
     expect(root.style.fontSize).toBe('108%');
     expect(vars.get('--wallpaper-scrim-opacity')).toBe('0.20');
     expect(vars.get('--wallpaper-blur')).toBe('0px');
@@ -93,5 +94,17 @@ describe('applyTheme', () => {
     expect(vars.get('--wallpaper-card-pct')).toBe('0%');
     expect(vars.get('--wallpaper-user-bubble-pct')).toBe('38%');
     expect(vars.get('--wallpaper-drawer-pct')).toBe('66%');
+
+    applyTheme(
+      { ...base, festivalTheme: 'auto' },
+      { root, prefersDark: false, now: new Date(2026, 11, 25, 12, 0, 0) },
+    );
+    expect(root.dataset.festival).toBe('christmas');
+
+    applyTheme(
+      { ...base, festivalTheme: 'world-cup' },
+      { root, prefersDark: true, now: new Date(2026, 11, 25, 12, 0, 0) },
+    );
+    expect(root.dataset.festival).toBe('world-cup');
   });
 });
