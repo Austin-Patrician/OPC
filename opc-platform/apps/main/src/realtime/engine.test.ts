@@ -479,6 +479,7 @@ describe('RealtimeEngine, Adapters & DryRun', () => {
       repo,
       network: mockNet,
       activityThrottleMs: 10_000,
+      maxCheckHistory: 30,
     });
     cleanups.push(() => engine.stop());
 

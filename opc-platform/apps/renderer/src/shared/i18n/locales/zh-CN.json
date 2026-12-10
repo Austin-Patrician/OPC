@@ -3408,7 +3408,7 @@
     "previousSample": "前次对比",
     "checkHistory": "巡检记录",
     "triggerHistory": "最近触发记录",
-    "noChecksYetActive": "等待下一次巡检执行（仅保留本次运行最近 30 条）",
+    "noChecksYetActive": "等待下一次巡检执行（仅保留本次运行最近 100 条）",
     "noChecksYetPaused": "监听已暂停，恢复后会记录每次巡检结果",
     "checkOutcome": {
       "sampled": "正常采样",
@@ -3416,7 +3416,41 @@
       "not_modified": "未变更 (304)",
       "error": "执行失败"
     },
+    "historyFilter": {
+      "all": "全部",
+      "triggered": "仅触发",
+      "error": "仅异常",
+      "emptyFiltered": "当前筛选下暂无对应记录"
+    },
+    "historyStrip": {
+      "earlier": "较早",
+      "latest": "最近"
+    },
+    "historyPagination": {
+      "expandSmall": "展开查看全部 {{count}} 条记录",
+      "expandPaginated": "展开更早记录（共 {{count}} 条 · 分页）",
+      "collapseToLatest": "收起，仅看最新 {{count}} 条",
+      "rangeSummary": "第 {{start}}–{{end}} / {{total}} 条",
+      "prevPage": "上一页",
+      "nextPage": "下一页",
+      "expandRow": "展开采样详情",
+      "collapseRow": "收起采样详情"
+    },
     "ruleSummary": "触发条件",
+    "conditionStatus": {
+      "pending": "待检测",
+      "matched": "当前已命中",
+      "unmatched": "当前未命中",
+      "streak": "连续命中 {{current}}/{{target}}"
+    },
+    "currentSampleInline": "当前 {{value}}",
+    "policyTitle": "触发策略与响应",
+    "highUrgency": "高优先级",
+    "technicalDetails": "字段提取与原始规则",
+    "rawConditionExpr": "原始条件表达式",
+    "extractFieldsLabel": "提取字段",
+    "expandAll": "展开全部",
+    "collapseText": "收起",
     "callbackPrompt": "回调指令",
     "actions": {
       "pause": "暂停监听",

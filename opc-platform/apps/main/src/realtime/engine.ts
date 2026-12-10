@@ -30,7 +30,7 @@ import { renderRealtimeTemplate } from './validation';
 
 const MAX_SLEEP_SLICE_MS = 15 * 60_000;
 const DEFAULT_MAX_CONSECUTIVE_ERRORS = 5;
-const DEFAULT_MAX_CHECK_HISTORY = 30;
+const DEFAULT_MAX_CHECK_HISTORY = 100;
 const DEFAULT_ACTIVITY_THROTTLE_MS = 3_000;
 
 export interface RealtimeEngineDeps {
@@ -52,6 +52,7 @@ export interface RealtimeEngineDeps {
     text: string;
   }) => Promise<{ ok: boolean; error?: string }>;
   activityThrottleMs?: number;
+  maxCheckHistory?: number;
   now?: () => number;
 }
 
@@ -153,6 +154,7 @@ function buildTriggerCopy(
 
 export class RealtimeEngine {
   private readonly now: () => number;
+  private readonly maxCheckHistory: number;
   private readonly runners = new Map<string, FlowRunner>();
   private readonly checkHistory = new Map<string, RealtimeFlowCheckRecord[]>();
   private readonly checkCounts = new Map<string, number>();
@@ -165,6 +167,10 @@ export class RealtimeEngine {
 
   constructor(private readonly deps: RealtimeEngineDeps) {
     this.now = deps.now ?? Date.now;
+    this.maxCheckHistory = Math.max(
+      1,
+      Math.floor(deps.maxCheckHistory ?? DEFAULT_MAX_CHECK_HISTORY),
+    );
   }
 
   subscribeActivity(listener: () => void): () => void {
@@ -174,12 +180,12 @@ export class RealtimeEngine {
     };
   }
 
-  listChecks(flowId: string, limit = DEFAULT_MAX_CHECK_HISTORY): RealtimeFlowCheckRecord[] {
+  listChecks(flowId: string, limit = this.maxCheckHistory): RealtimeFlowCheckRecord[] {
     const records = this.checkHistory.get(flowId);
     if (!records || records.length === 0) return [];
     const bounded = Number.isFinite(limit)
-      ? Math.min(Math.max(1, Math.floor(limit)), DEFAULT_MAX_CHECK_HISTORY)
-      : DEFAULT_MAX_CHECK_HISTORY;
+      ? Math.min(Math.max(1, Math.floor(limit)), this.maxCheckHistory)
+      : this.maxCheckHistory;
     return records.slice(0, bounded);
   }
 
@@ -373,7 +379,7 @@ export class RealtimeEngine {
     const existing = this.checkHistory.get(entry.flowId) ?? [];
     const next = [{ id: crypto.randomUUID(), ...entry }, ...existing].slice(
       0,
-      DEFAULT_MAX_CHECK_HISTORY,
+      this.maxCheckHistory,
     );
     this.checkHistory.set(entry.flowId, next);
   }

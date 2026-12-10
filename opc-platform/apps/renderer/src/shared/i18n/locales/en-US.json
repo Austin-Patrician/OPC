@@ -3408,7 +3408,7 @@
     "previousSample": "Previous sample",
     "checkHistory": "Check log",
     "triggerHistory": "Trigger history",
-    "noChecksYetActive": "Waiting for next check (keeps latest 30 this session)",
+    "noChecksYetActive": "Waiting for next check (keeps latest 100 this session)",
     "noChecksYetPaused": "Watcher is paused; resume to record checks",
     "checkOutcome": {
       "sampled": "Sampled",
@@ -3416,7 +3416,41 @@
       "not_modified": "Not modified",
       "error": "Failed"
     },
+    "historyFilter": {
+      "all": "All",
+      "triggered": "Triggered",
+      "error": "Failed",
+      "emptyFiltered": "No matching records for this filter"
+    },
+    "historyStrip": {
+      "earlier": "Earlier",
+      "latest": "Latest"
+    },
+    "historyPagination": {
+      "expandSmall": "View all {{count}} records",
+      "expandPaginated": "Show older records ({{count}} total · paged)",
+      "collapseToLatest": "Collapse to latest {{count}}",
+      "rangeSummary": "{{start}}–{{end}} of {{total}}",
+      "prevPage": "Prev",
+      "nextPage": "Next",
+      "expandRow": "Show sample details",
+      "collapseRow": "Hide sample details"
+    },
     "ruleSummary": "Condition",
+    "conditionStatus": {
+      "pending": "Pending",
+      "matched": "Matched",
+      "unmatched": "Not met",
+      "streak": "Streak {{current}}/{{target}}"
+    },
+    "currentSampleInline": "Now {{value}}",
+    "policyTitle": "Policy & reaction",
+    "highUrgency": "High urgency",
+    "technicalDetails": "Field extraction & raw rule",
+    "rawConditionExpr": "Raw expression",
+    "extractFieldsLabel": "Extracted fields",
+    "expandAll": "Expand",
+    "collapseText": "Collapse",
     "callbackPrompt": "Callback instruction",
     "actions": {
       "pause": "Pause watcher",

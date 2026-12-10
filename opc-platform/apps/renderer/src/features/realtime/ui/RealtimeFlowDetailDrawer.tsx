@@ -13,13 +13,14 @@ import {
 import { useTranslation } from 'react-i18next';
 import type {
   RealtimeFlow,
-  RealtimeFlowCheckOutcome,
   RealtimeFlowCheckRecord,
   RealtimeFlowDryRunResult,
   RealtimeFlowTriggerRecord,
 } from '@opc/shared/domain';
 import { cn } from '@/shared/lib/cn';
+import { RealtimeConditionSection } from './RealtimeConditionSection';
 import { RealtimeSourceIcon } from './RealtimeFlowCard';
+import { RealtimeHistorySection } from './RealtimeHistorySection';
 import {
   formatIntervalShort,
   formatRelativeCheckedAt,
@@ -29,7 +30,6 @@ import {
   isAttentionOrErrorFlow,
   isFinishedFlow,
   POLL_INTERVAL_PRESETS_MS,
-  summarizeConditionExpr,
 } from '../lib/realtimeTemplates';
 
 interface RealtimeFlowDetailDrawerProps {
@@ -45,19 +45,6 @@ interface RealtimeFlowDetailDrawerProps {
   onUpdateInterval?: (flow: RealtimeFlow, intervalMs: number) => Promise<void>;
   onDelete: (flow: RealtimeFlow) => void;
   onDryRun: (flow: RealtimeFlow) => Promise<RealtimeFlowDryRunResult | null>;
-}
-
-function checkOutcomeBadgeClass(outcome: RealtimeFlowCheckOutcome): string {
-  switch (outcome) {
-    case 'triggered':
-      return 'border-success/30 bg-success/10 text-success';
-    case 'sampled':
-      return 'border-line/80 bg-surface-muted/65 text-ink-secondary';
-    case 'not_modified':
-      return 'border-line/70 bg-surface-muted/40 text-ink-tertiary';
-    case 'error':
-      return 'border-danger/35 bg-danger/10 text-danger';
-  }
 }
 
 /** Right-side frosted slide-over detail drawer for inspecting, testing, and managing a live watcher. */
@@ -76,16 +63,12 @@ export function RealtimeFlowDetailDrawer({
   onDryRun,
 }: RealtimeFlowDetailDrawerProps) {
   const { t } = useTranslation();
-  const isZh = locale.startsWith('zh');
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [probing, setProbing] = useState(false);
   const [probeResult, setProbeResult] = useState<RealtimeFlowDryRunResult | null>(null);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
   const [updatingInterval, setUpdatingInterval] = useState(false);
-  const [tabOverrideByFlow, setTabOverrideByFlow] = useState<
-    Record<string, 'checks' | 'triggers'>
-  >({});
 
   useEffect(() => {
     setConfirmDelete(false);
@@ -296,27 +279,8 @@ export function RealtimeFlowDetailDrawer({
               </div>
             ) : null}
 
-            {/* Condition + Callback Summary */}
-            <div className="mt-4 space-y-2.5 rounded-xl border border-line bg-surface px-4 py-3 text-xs">
-              <div>
-                <div className="text-3xs font-medium text-ink-quaternary">
-                  {t('realtime.ruleSummary')}
-                </div>
-                <div className="mt-1 font-mono text-xs text-ink">
-                  {summarizeConditionExpr(flow.spec.evaluate)}
-                </div>
-              </div>
-              {flow.spec.reaction.callbackInstruction ? (
-                <div className="border-t border-line/70 pt-2">
-                  <div className="text-3xs font-medium text-ink-quaternary">
-                    {t('realtime.callbackPrompt')}
-                  </div>
-                  <p className="mt-1 leading-relaxed text-ink-secondary">
-                    {flow.spec.reaction.callbackInstruction}
-                  </p>
-                </div>
-              ) : null}
-            </div>
+            {/* Structured Trigger Condition, Policy & Collapsible Technical Details */}
+            <RealtimeConditionSection flow={flow} locale={locale} />
 
             {/* Live Sample & Instant Dry-Run Probe */}
             <div className="mt-4 rounded-xl border border-line bg-surface px-4 py-3">
@@ -345,15 +309,21 @@ export function RealtimeFlowDetailDrawer({
 
               {flow.state.lastSample ? (
                 <div className="mt-2.5 flex flex-wrap gap-1.5">
-                  {Object.entries(flow.state.lastSample).map(([k, v]) => (
-                    <span
-                      key={k}
-                      className="rounded-md border border-line/70 bg-surface-muted/50 px-2 py-0.5 font-mono text-3xs text-ink-secondary"
-                    >
-                      <span className="text-ink-quaternary">{k}: </span>
-                      <span className="font-semibold text-ink">{formatSampleValue(v)}</span>
-                    </span>
-                  ))}
+                  {Object.entries(flow.state.lastSample).map(([k, v]) => {
+                    const fullText = formatSampleValue(v);
+                    return (
+                      <span
+                        key={k}
+                        title={`${k}: ${fullText}`}
+                        className="inline-flex max-w-full items-center gap-1 rounded-md border border-line/70 bg-surface-muted/50 px-2 py-0.5 font-mono text-3xs text-ink-secondary"
+                      >
+                        <span className="shrink-0 text-ink-quaternary">{k}:</span>
+                        <span className="truncate font-semibold text-ink tabular-nums">
+                          {formatSampleValue(v, { compact: true })}
+                        </span>
+                      </span>
+                    );
+                  })}
                 </div>
               ) : (
                 <p className="mt-2 text-2xs text-ink-quaternary">{t('realtime.waitingSample')}</p>
@@ -392,159 +362,12 @@ export function RealtimeFlowDetailDrawer({
             </div>
 
             {/* Execution & Trigger History */}
-            {(() => {
-              const activeHistoryTab =
-                tabOverrideByFlow[flow.id] ?? (triggers.length > 0 ? 'triggers' : 'checks');
-              return (
-                <div className="mt-5">
-                  <div className="mb-2.5 flex items-center justify-between gap-2">
-                    <div
-                      role="tablist"
-                      aria-label={t('realtime.checkHistory')}
-                      className="inline-flex items-center gap-1 rounded-full border border-line/75 bg-surface-muted/60 p-0.5"
-                    >
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={activeHistoryTab === 'checks'}
-                        onClick={() =>
-                          setTabOverrideByFlow((prev) => ({ ...prev, [flow.id]: 'checks' }))
-                        }
-                        className={cn(
-                          'inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-3xs transition',
-                          activeHistoryTab === 'checks'
-                            ? 'bg-surface font-medium text-ink shadow-xs'
-                            : 'text-ink-tertiary hover:text-ink',
-                        )}
-                      >
-                        <span>{t('realtime.checkHistory')}</span>
-                        <span className="font-mono text-[10px] text-ink-quaternary tabular-nums">
-                          {checks.length}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={activeHistoryTab === 'triggers'}
-                        onClick={() =>
-                          setTabOverrideByFlow((prev) => ({ ...prev, [flow.id]: 'triggers' }))
-                        }
-                        className={cn(
-                          'inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-3xs transition',
-                          activeHistoryTab === 'triggers'
-                            ? 'bg-surface font-medium text-ink shadow-xs'
-                            : 'text-ink-tertiary hover:text-ink',
-                        )}
-                      >
-                        <span>{t('realtime.triggerHistory')}</span>
-                        <span className="font-mono text-[10px] text-ink-quaternary tabular-nums">
-                          {triggers.length}
-                        </span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {activeHistoryTab === 'checks' ? (
-                    checks.length === 0 ? (
-                      <p className="rounded-xl border border-line/70 bg-surface/60 px-3.5 py-3 text-xs text-ink-quaternary">
-                        {flow.status === 'paused'
-                          ? t('realtime.noChecksYetPaused')
-                          : t('realtime.noChecksYetActive')}
-                      </p>
-                    ) : (
-                      <ul className="space-y-2">
-                        {checks.map((item) => (
-                          <li
-                            key={item.id}
-                            className="rounded-xl border border-line/75 bg-surface/85 px-3.5 py-2 text-xs"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-1.5">
-                                <span
-                                  className={cn(
-                                    'inline-flex items-center rounded-full border px-2 py-0.5 text-[10.5px] font-medium',
-                                    checkOutcomeBadgeClass(item.outcome),
-                                  )}
-                                >
-                                  {t(`realtime.checkOutcome.${item.outcome}`)}
-                                </span>
-                                {item.latencyMs !== undefined ? (
-                                  <span className="font-mono text-3xs text-ink-quaternary tabular-nums">
-                                    {item.latencyMs}ms
-                                  </span>
-                                ) : null}
-                              </div>
-                              <span className="font-mono text-3xs text-ink-quaternary tabular-nums">
-                                {new Date(item.checkedAt).toLocaleTimeString(locale, {
-                                  hour12: false,
-                                })}
-                              </span>
-                            </div>
-
-                            {item.error ? (
-                              <p className="mt-1.5 text-2xs break-all text-danger">{item.error}</p>
-                            ) : item.sample ? (
-                              <div className="mt-1.5 flex flex-wrap gap-1">
-                                {Object.entries(item.sample)
-                                  .slice(0, 4)
-                                  .map(([k, v]) => (
-                                    <span
-                                      key={k}
-                                      className="rounded-md border border-line/60 bg-surface-muted/45 px-1.5 py-0.5 font-mono text-3xs text-ink-secondary"
-                                    >
-                                      <span className="text-ink-quaternary">{k}: </span>
-                                      <span className="font-medium text-ink">
-                                        {formatSampleValue(v)}
-                                      </span>
-                                    </span>
-                                  ))}
-                              </div>
-                            ) : null}
-
-                            {item.reasons && item.reasons.length > 0 ? (
-                              <p className="mt-1 text-3xs text-success">
-                                {item.reasons.join('；')}
-                              </p>
-                            ) : null}
-                          </li>
-                        ))}
-                      </ul>
-                    )
-                  ) : triggers.length === 0 ? (
-                    <p className="rounded-xl border border-line/70 bg-surface/60 px-3.5 py-3 text-xs text-ink-quaternary">
-                      {t('realtime.noTriggersYet')}
-                    </p>
-                  ) : (
-                    <ul className="space-y-2">
-                      {triggers.map((item) => (
-                        <li
-                          key={item.id}
-                          className="rounded-xl border border-line/75 bg-surface/85 px-3.5 py-2.5 text-xs"
-                        >
-                          <div className="flex items-center justify-between gap-2 text-3xs text-ink-quaternary">
-                            <span className="tabular-nums">
-                              {new Date(item.triggeredAt).toLocaleString(locale)}
-                            </span>
-                            <span>
-                              {item.deliveredFast
-                                ? isZh
-                                  ? '已直推提醒'
-                                  : 'Fast alerted'
-                                : item.eventId
-                                  ? isZh
-                                    ? '已回调分析'
-                                    : 'Routed'
-                                  : '—'}
-                            </span>
-                          </div>
-                          <p className="mt-1 text-xs text-ink">{item.summary}</p>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              );
-            })()}
+            <RealtimeHistorySection
+              flow={flow}
+              checks={checks}
+              triggers={triggers}
+              locale={locale}
+            />
           </div>
 
           {/* Drawer Footer Actions */}

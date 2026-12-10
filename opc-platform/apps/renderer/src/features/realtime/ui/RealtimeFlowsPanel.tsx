@@ -22,6 +22,8 @@ import { RealtimeFlowCard } from './RealtimeFlowCard';
 import { RealtimeFlowDetailDrawer } from './RealtimeFlowDetailDrawer';
 import { RealtimeFlowDialog } from './RealtimeFlowDialog';
 
+const DETAIL_HISTORY_LIMIT = 100;
+
 const FILTER_OPTIONS: readonly { id: RealtimeFilter; labelKey: string }[] = [
   { id: 'all', labelKey: 'realtime.filters.all' },
   { id: 'active', labelKey: 'realtime.filters.active' },
@@ -115,8 +117,9 @@ export function RealtimeFlowsPanel({
     if (!detailFlowId || !window.opc?.router) return;
     let cancelled = false;
     void Promise.all([
-      window.opc.router.listRealtimeFlowTriggers(detailFlowId, 30),
-      window.opc.router.listRealtimeFlowChecks?.(detailFlowId, 30) ?? Promise.resolve([]),
+      window.opc.router.listRealtimeFlowTriggers(detailFlowId, DETAIL_HISTORY_LIMIT),
+      window.opc.router.listRealtimeFlowChecks?.(detailFlowId, DETAIL_HISTORY_LIMIT) ??
+        Promise.resolve([]),
     ])
       .then(([triggerRows, checkRows]) => {
         if (cancelled) return;

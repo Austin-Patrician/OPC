@@ -13,6 +13,7 @@ import { RealtimeFlowCard } from './RealtimeFlowCard';
 import { RealtimeFlowDetailDrawer } from './RealtimeFlowDetailDrawer';
 import { RealtimeFlowDialog } from './RealtimeFlowDialog';
 import { RealtimeFlowsPanel } from './RealtimeFlowsPanel';
+import { paginateHistoryItems } from './RealtimeHistorySection';
 
 describe('RealtimeFlowsPanel & serene Live Watchers UI', () => {
   it('renders accessible tablist inside SchedulesView while keeping Schedules default UI intact', () => {
@@ -344,5 +345,161 @@ describe('RealtimeFlowsPanel & serene Live Watchers UI', () => {
     expect(html).toContain('>0.3333<');
     expect(html).not.toContain('>53.099999999998545<');
     expect(html).toContain('max-w-[220px]');
+  });
+
+  it('renders structured condition tree, policy chips, and folds high-frequency check/trigger history to latest 5 with pagination', () => {
+    const nowMs = 1_700_000_060_000;
+    const flow: RealtimeFlow = {
+      id: 'flow-paged',
+      title: 'High Frequency Price Watch',
+      status: 'active',
+      spec: {
+        source: { kind: 'http', url: 'https://api.example.com/quote', intervalMs: 5_000 },
+        extract: {
+          fields: [
+            { name: 'price', kind: 'json_path', path: '$.price', coerce: 'number' },
+            { name: 'status', kind: 'meta', prop: 'status' },
+          ],
+        },
+        evaluate: {
+          op: 'all',
+          conditions: [
+            { op: 'cross_below', field: 'price', threshold: 100 },
+            { op: 'eq', field: 'status', value: 200 },
+          ],
+        },
+        policy: {
+          triggerMode: 'edge',
+          consecutiveMatches: 2,
+          cooldownMs: 60_000,
+        },
+        reaction: {
+          mode: 'notify_and_analyze',
+          urgency: 'high',
+          callbackInstruction: '分析下跌原因并提示风险。',
+        },
+      },
+      state: {
+        lastSample: { price: 101.2, status: 200 },
+        prevSample: { price: 102 },
+        isConditionMet: false,
+        consecutiveMatches: 1,
+        lastCheckedAt: nowMs - 2_000,
+        lastTriggeredAt: null,
+        consecutiveErrors: 0,
+        lastError: null,
+      },
+      triggerCount: 0,
+      checkCount: 16,
+      createdAt: nowMs - 600_000,
+      updatedAt: nowMs - 2_000,
+    };
+
+    const manyChecks: RealtimeFlowCheckRecord[] = Array.from({ length: 16 }, (_, idx) => ({
+      id: `chk-${idx + 1}`,
+      flowId: flow.id,
+      checkedAt: nowMs - idx * 5_000,
+      outcome: idx === 0 ? 'error' : idx === 2 ? 'triggered' : 'sampled',
+      latencyMs: 40 + idx,
+      sample: idx === 0 ? null : { price: 101.2 + idx * 0.1, status: 200 },
+      matched: idx === 2,
+      ...(idx === 0 ? { error: 'Timeout talking to upstream' } : {}),
+      ...(idx === 2 ? { reasons: ['price 下穿 100'] } : {}),
+    }));
+
+    const drawerHtml = renderToStaticMarkup(
+      <I18nextProvider i18n={i18n.cloneInstance({ lng: 'zh-CN' })}>
+        <RealtimeFlowDetailDrawer
+          flow={flow}
+          triggers={[]}
+          checks={manyChecks}
+          webhookBaseUrl={null}
+          nowMs={nowMs}
+          locale="zh-CN"
+          onClose={() => undefined}
+          onEdit={() => undefined}
+          onTogglePause={() => undefined}
+          onDelete={() => undefined}
+          onDryRun={async () => null}
+        />
+      </I18nextProvider>,
+    );
+
+    // Structured condition tree + live match + policy summary
+    expect(drawerHtml).toContain('需同时满足以下全部条件');
+    expect(drawerHtml).toContain('下穿阈值 (≤)');
+    expect(drawerHtml).toContain('当前 101.2');
+    expect(drawerHtml).toContain('连续命中 1/2');
+    expect(drawerHtml).toContain('连续 2 次确认');
+    expect(drawerHtml).toContain('冷却 1分钟');
+    expect(drawerHtml).toContain('高优先级');
+    expect(drawerHtml).toContain('字段提取与原始规则');
+
+    // Only latest 5 checks rendered by default; items #6..#16 are folded behind pagination expand
+    expect(drawerHtml).toContain('40ms');
+    expect(drawerHtml).toContain('44ms');
+    expect(drawerHtml).not.toContain('45ms');
+    expect(drawerHtml).not.toContain('55ms');
+    expect(drawerHtml).toContain('展开更早记录（共 16 条 · 分页）');
+    expect(drawerHtml).toContain('仅触发');
+    expect(drawerHtml).toContain('仅异常');
+    expect(drawerHtml).toContain('Timeout talking to upstream');
+    expect(drawerHtml).toContain('price 下穿 100');
+
+    // Trigger history also folds > 5 items
+    const manyTriggers: RealtimeFlowTriggerRecord[] = Array.from({ length: 12 }, (_, idx) => ({
+      id: `tr-${idx + 1}`,
+      flowId: flow.id,
+      triggeredAt: nowMs - idx * 30_000,
+      eventId: `evt-${idx + 1}`,
+      summary: `trigger-marker-${idx + 1}`,
+      sample: { price: 99 - idx },
+      prevSample: { price: 101 },
+      matchedReasons: ['price <= 100'],
+      deliveredFast: true,
+      triage: 'accepted',
+    }));
+
+    const triggerDrawerHtml = renderToStaticMarkup(
+      <I18nextProvider i18n={i18n.cloneInstance({ lng: 'zh-CN' })}>
+        <RealtimeFlowDetailDrawer
+          flow={flow}
+          triggers={manyTriggers}
+          checks={manyChecks}
+          webhookBaseUrl={null}
+          nowMs={nowMs}
+          locale="zh-CN"
+          onClose={() => undefined}
+          onEdit={() => undefined}
+          onTogglePause={() => undefined}
+          onDelete={() => undefined}
+          onDryRun={async () => null}
+        />
+      </I18nextProvider>,
+    );
+    expect(triggerDrawerHtml).toContain('trigger-marker-1');
+    expect(triggerDrawerHtml).toContain('trigger-marker-5');
+    expect(triggerDrawerHtml).not.toContain('trigger-marker-6');
+    expect(triggerDrawerHtml).toContain('展开更早记录（共 12 条 · 分页）');
+
+    // Pure pagination slicing & page clamping
+    const collapsed = paginateHistoryItems(manyChecks, false, 1);
+    expect(collapsed.visible).toHaveLength(5);
+    expect(collapsed.isPaginated).toBe(false);
+
+    const page2 = paginateHistoryItems(manyChecks, true, 2);
+    expect(page2.isPaginated).toBe(true);
+    expect(page2.totalPages).toBe(2);
+    expect(page2.safePage).toBe(2);
+    expect(page2.startIndex).toBe(11);
+    expect(page2.endIndex).toBe(16);
+    expect(page2.visible).toHaveLength(6);
+
+    const clamped = paginateHistoryItems(manyChecks, true, 99);
+    expect(clamped.safePage).toBe(2);
+
+    const smallExpanded = paginateHistoryItems(manyChecks.slice(0, 8), true, 1);
+    expect(smallExpanded.isPaginated).toBe(false);
+    expect(smallExpanded.visible).toHaveLength(8);
   });
 });
