@@ -1035,6 +1035,7 @@ const MessageRow = memo(function MessageRow({
         </div>
         <div
           data-message-body="true"
+          data-translatable={isStreaming ? undefined : 'true'}
           className={
             containsActionCard
               ? 'w-full min-w-0 max-w-full overflow-hidden text-[15px] leading-[1.72] break-words text-ink'
@@ -1102,6 +1103,7 @@ const UserMessageText = memo(function UserMessageText({
         <div
           ref={contentRef}
           data-message-body="true"
+          data-translatable="true"
           className={`min-w-0 w-full max-w-[42em] whitespace-pre-wrap [overflow-wrap:anywhere] ${isLong && !expanded ? 'max-h-48 overflow-hidden' : ''}`}
         >
           <RichText text={text} />

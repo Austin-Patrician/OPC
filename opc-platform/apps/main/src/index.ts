@@ -37,6 +37,7 @@ import { VideoService } from './models/videoService';
 import { ModelConfigService } from './models/modelConfigService';
 import { DecisionService } from './models/decisionService';
 import { SpeechService } from './models/speechService';
+import { TranslationService } from './models/translationService';
 import { MAX_CHAT_ATTACHMENTS_PER_MESSAGE, type SubtaskDraft, type WallpaperPowerState, type Worker, type WorkThread } from '@opc/shared/domain';
 import { IPC } from '@opc/shared/ipc';
 import { CompanyService } from './company/companyService';
@@ -670,6 +671,7 @@ async function bootstrap(): Promise<void> {
   const videoService = new VideoService(modelConfig, networkClient, usage, () => billingSettings.get().pricingMode);
   const speechService = new SpeechService(modelConfig, networkClient, usage);
   const decisionService = new DecisionService(modelConfig, usage, () => billingSettings.get().pricingMode);
+  const translationService = new TranslationService(modelConfig, usage, () => billingSettings.get().pricingMode);
 
   const memoryReflector = new MemoryReflector({
     store: memoryStore,
@@ -1497,6 +1499,7 @@ async function bootstrap(): Promise<void> {
     models: modelConfig,
     speech: speechService,
     decisions: decisionService,
+    translation: translationService,
     facts,
     memoryStore,
     memoryIndex,

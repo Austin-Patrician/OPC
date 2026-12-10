@@ -1092,11 +1092,20 @@ export const WORDLESS_SITE_URL = 'https://newapi.20250230.xyz';
  * write from the renderer — the kind of bug nobody notices until a setting
  * refuses to stick.
  */
-export type ModelRole = 'llm' | 'router' | 'image' | 'video' | 'asr' | 'tts' | 'decision';
+export type ModelRole =
+  | 'llm'
+  | 'router'
+  | 'translation'
+  | 'image'
+  | 'video'
+  | 'asr'
+  | 'tts'
+  | 'decision';
 
 export const MODEL_ROLES: readonly ModelRole[] = [
   'llm',
   'router',
+  'translation',
   'image',
   'video',
   'asr',
@@ -1117,6 +1126,11 @@ export interface ModelDefaults {
    * need the strong one. `null` = follow `llm` (the historical behaviour).
    */
   router: ModelRef | null;
+  /**
+   * Dedicated chat model for selection/context translation.
+   * `null` = auto-follow (`router` -> `llm` -> first enabled chat model).
+   */
+  translation: ModelRef | null;
   image: ModelRef | null;
   video: ModelRef | null;
   /** Speech recognition (microphone input). */
@@ -2759,7 +2773,75 @@ export interface AppUpdateSnapshot {
   error?: string;
 }
 
+/** ── Translation (Selection & Context Translation) ────────────────────── */
 
+export const TRANSLATE_MAX_CHARS = 2_000;
 
+export const TRANSLATE_LANGUAGES = [
+  { code: 'zh-CN', label: '简体中文', englishName: 'Simplified Chinese' },
+  { code: 'zh-TW', label: '繁體中文', englishName: 'Traditional Chinese' },
+  { code: 'en', label: 'English', englishName: 'English' },
+  { code: 'ja', label: '日本語', englishName: 'Japanese' },
+  { code: 'ko', label: '한국어', englishName: 'Korean' },
+  { code: 'fr', label: 'Français', englishName: 'French' },
+  { code: 'de', label: 'Deutsch', englishName: 'German' },
+  { code: 'es', label: 'Español', englishName: 'Spanish' },
+  { code: 'pt', label: 'Português', englishName: 'Portuguese' },
+  { code: 'ru', label: 'Русский', englishName: 'Russian' },
+  { code: 'it', label: 'Italiano', englishName: 'Italian' },
+  { code: 'ar', label: 'العربية', englishName: 'Arabic' },
+  { code: 'vi', label: 'Tiếng Việt', englishName: 'Vietnamese' },
+  { code: 'th', label: 'ไทย', englishName: 'Thai' },
+] as const;
 
+export type TranslateTargetLanguage = (typeof TRANSLATE_LANGUAGES)[number]['code'];
+
+export function isTranslateTargetLanguage(value: unknown): value is TranslateTargetLanguage {
+  return typeof value === 'string' && TRANSLATE_LANGUAGES.some((item) => item.code === value);
+}
+
+/** Counts Unicode code points so surrogate pairs (emoji / CJK ext) are counted accurately. */
+export function countTranslateChars(text: string): number {
+  return Array.from(text).length;
+}
+
+/** Slices text at a Unicode code-point boundary so surrogate pairs are never torn in half. */
+export function sliceTranslateChars(text: string, maxChars = TRANSLATE_MAX_CHARS): string {
+  return Array.from(text).slice(0, maxChars).join('');
+}
+
+export interface TranslateTextInput {
+  requestId: string;
+  text: string;
+  targetLanguage: TranslateTargetLanguage;
+  sourceLanguage?: string;
+  /** Optional explicit override; omitted uses `defaults.translation` -> fallback chain. */
+  providerId?: string;
+  modelId?: string;
+}
+
+export interface TranslateStreamEvent {
+  requestId: string;
+  kind: 'delta' | 'done' | 'error';
+  text?: string;
+  error?: string;
+}
+
+export interface TranslateTextResult {
+  ok: boolean;
+  requestId: string;
+  translatedText?: string;
+  targetLanguage: TranslateTargetLanguage;
+  model?: string;
+  aborted?: boolean;
+  usage?: {
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens?: number;
+    cacheWriteTokens?: number;
+    costUsd?: number;
+    costSource?: UsageCostSource;
+  };
+  error?: string;
+}
 

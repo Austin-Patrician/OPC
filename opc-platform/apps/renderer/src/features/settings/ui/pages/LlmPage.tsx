@@ -257,6 +257,10 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
         if (!enabled && router?.providerId === provider.id && router.modelId === model.id) {
           await models.setDefault('router', null);
         }
+        const translation = models.defaults.translation;
+        if (!enabled && translation?.providerId === provider.id && translation.modelId === model.id) {
+          await models.setDefault('translation', null);
+        }
       } catch (error) {
         setSaveError(error instanceof Error ? error.message : String(error));
       }
@@ -501,6 +505,45 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                 value={models.thinking as ThinkingLevel}
                 onChange={(next) => void models.setThinking(next)}
                 options={THINKING_LEVELS.map((level) => ({ value: level.value, label: level.label }))}
+              />
+            </div>
+          </div>
+          <div className="flex items-center gap-6 border-t border-line px-4 py-3">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2 text-base text-ink">
+                {t('settings.llm.translationModel')}
+              </div>
+              <div className="mt-0.5 text-xs-plus text-ink-tertiary">
+                {models.defaults.translation ? (
+                  <span className="font-mono select-text">
+                    {models.defaults.translation.providerId}/{models.defaults.translation.modelId}
+                  </span>
+                ) : (
+                  t('settings.llm.translationAutoHint', {
+                    model: (models.defaults.router ?? models.defaults.llm)
+                      ? `${(models.defaults.router ?? models.defaults.llm)!.providerId}/${(models.defaults.router ?? models.defaults.llm)!.modelId}`
+                      : t('settings.llm.defaultAuto'),
+                  })
+                )}
+              </div>
+            </div>
+            <div className="w-[17.5rem] shrink-0">
+              <ModelPicker
+                ariaLabel={t('settings.llm.translationModel')}
+                title={t('settings.llm.translationModel')}
+                testId="llm-translation-model"
+                groups={llmGroups}
+                value={models.defaults.translation}
+                allowThinking={false}
+                emptyLabel={t('settings.llm.translationAuto')}
+                clearLabel={t('settings.llm.translationAuto')}
+                onClear={() => void models.setDefault('translation', null)}
+                onSelect={(selection) => {
+                  void models.setDefault('translation', {
+                    providerId: selection.providerId,
+                    modelId: selection.modelId,
+                  });
+                }}
               />
             </div>
           </div>

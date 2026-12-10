@@ -421,6 +421,27 @@ describe('ModelConfigService.setDefault', () => {
     // 留着一个指向已删 provider 的默认值，下一轮调度会解析失败而不是回退。
     expect(service.getDefaults().router).toBeNull();
   });
+
+  it('stores dedicated translation model separately and clears it when its provider is removed', () => {
+    service.saveProvider({
+      id: 'trans-relay',
+      name: 'Translate relay',
+      baseUrl: 'https://trans.test/v1',
+      api: 'openai-completions',
+      isCustom: true,
+    });
+    service.setDefault('llm', { providerId: 'openai', modelId: 'gpt-5.5' });
+    service.setDefault('translation', { providerId: 'trans-relay', modelId: 'fast-mini' });
+
+    expect(service.getDefaults().translation).toEqual({
+      providerId: 'trans-relay',
+      modelId: 'fast-mini',
+    });
+
+    service.removeProvider('trans-relay');
+    expect(service.getDefaults().translation).toBeNull();
+    expect(service.getDefaults().llm).toEqual({ providerId: 'openai', modelId: 'gpt-5.5' });
+  });
 });
 
 describe('ModelConfigService router thinking', () => {

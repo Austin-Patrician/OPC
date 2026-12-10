@@ -123,11 +123,17 @@ export default function TextPreviewViewer({ docUrl, ext }: TextPreviewViewerProp
 
       <div className="min-h-0 flex-1 overflow-auto p-5">
         {renderedMd ? (
-          <article className="prose prose-sm mx-auto max-w-3xl text-sm leading-relaxed text-ink [&_a]:text-accent-ink [&_code]:rounded [&_code]:bg-surface-muted [&_code]:px-1 [&_code]:py-0.5 [&_h1]:mb-3 [&_h1]:text-lg [&_h1]:font-bold [&_h2]:mt-5 [&_h2]:mb-2 [&_h2]:text-base [&_h2]:font-semibold [&_p]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-[var(--code-bg)] [&_pre]:p-3 [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-line [&_td]:px-2.5 [&_td]:py-1.5 [&_th]:border [&_th]:border-line [&_th]:bg-surface-muted [&_th]:px-2.5 [&_th]:py-1.5 [&_ul]:list-disc [&_ul]:pl-5">
+          <article
+            data-translatable="true"
+            className="prose prose-sm mx-auto max-w-3xl text-sm leading-relaxed text-ink [&_a]:text-accent-ink [&_code]:rounded [&_code]:bg-surface-muted [&_code]:px-1 [&_code]:py-0.5 [&_h1]:mb-3 [&_h1]:text-lg [&_h1]:font-bold [&_h2]:mt-5 [&_h2]:mb-2 [&_h2]:text-base [&_h2]:font-semibold [&_p]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-[var(--code-bg)] [&_pre]:p-3 [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-line [&_td]:px-2.5 [&_td]:py-1.5 [&_th]:border [&_th]:border-line [&_th]:bg-surface-muted [&_th]:px-2.5 [&_th]:py-1.5 [&_ul]:list-disc [&_ul]:pl-5"
+          >
             <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
           </article>
         ) : (
-          <pre className="mx-auto max-w-5xl font-mono text-[12.5px] leading-relaxed whitespace-pre-wrap break-words text-ink select-text">
+          <pre
+            data-translatable="true"
+            className="mx-auto max-w-5xl font-mono text-[12.5px] leading-relaxed whitespace-pre-wrap break-words text-ink select-text"
+          >
             {text}
           </pre>
         )}

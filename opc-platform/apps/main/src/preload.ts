@@ -69,6 +69,9 @@ import type {
   SpeechTranscribeResult,
   DecisionClassifyInput,
   DecisionClassifyResult,
+  TranslateStreamEvent,
+  TranslateTextInput,
+  TranslateTextResult,
   TaskTrace,
   WorkTask,
   WorkerProgressEvent,
@@ -703,6 +706,23 @@ const bridge: OpcBridge = {
         IPC.decisions.classify,
         input,
       ) as Promise<DecisionClassifyResult>,
+  },
+  translation: {
+    translate: (input: TranslateTextInput) =>
+      ipcRenderer.invoke(
+        IPC.translation.translate,
+        input,
+      ) as Promise<TranslateTextResult>,
+    cancel: (requestId: string) =>
+      ipcRenderer.invoke(IPC.translation.cancel, requestId) as Promise<void>,
+    onStreamEvent: (listener: (event: TranslateStreamEvent) => void) => {
+      const handler = (_event: IpcRendererEvent, payload: TranslateStreamEvent) =>
+        listener(payload);
+      ipcRenderer.on(IPC.translation.streamEvent, handler);
+      return () => {
+        ipcRenderer.off(IPC.translation.streamEvent, handler);
+      };
+    },
   },
   work: {
     listTasks: (limit?: number) =>

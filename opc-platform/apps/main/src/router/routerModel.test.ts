@@ -12,6 +12,7 @@ import { pickRouterModel } from './routerModel';
 const defaults = (patch: Partial<ModelDefaults> = {}): ModelDefaults => ({
   llm: { providerId: 'main', modelId: 'big' },
   router: null,
+  translation: null,
   image: null,
   video: null,
   asr: null,

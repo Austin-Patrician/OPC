@@ -28,6 +28,7 @@ import { StepMcp } from './StepMcp';
 const EMPTY_DEFAULTS: ModelDefaults = {
   llm: null,
   router: null,
+  translation: null,
   image: null,
   video: null,
   asr: null,

@@ -13,7 +13,7 @@ export interface OnboardingData {
 
 const EMPTY: OnboardingData = {
   providers: [],
-  defaults: { llm: null, router: null, image: null, video: null, asr: null, tts: null, decision: null },
+  defaults: { llm: null, router: null, translation: null, image: null, video: null, asr: null, tts: null, decision: null },
   thinking: 'medium',
   info: null,
   searchSettings: null,

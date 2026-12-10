@@ -2,6 +2,10 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import type { Locale } from '@/shared/i18n/types';
 import {
+  isTranslateTargetLanguage,
+  type TranslateTargetLanguage,
+} from '@opc/shared/domain';
+import {
   DEFAULT_FESTIVAL_THEME,
   DEFAULT_FONT_SCALE,
   sanitizeFestivalThemeSelection,
@@ -15,6 +19,30 @@ import {
 } from '@/shared/theme/types';
 
 export const UI_PREFS_STORAGE_KEY = 'opc.ui.v1';
+
+export interface TranslationPrefs {
+  targetLanguage: TranslateTargetLanguage;
+  showSelectionTrigger: boolean;
+}
+
+const DEFAULT_TRANSLATION_PREFS: TranslationPrefs = {
+  targetLanguage: 'zh-CN',
+  showSelectionTrigger: true,
+};
+
+function sanitizeTranslationPrefs(raw: unknown): TranslationPrefs {
+  if (typeof raw !== 'object' || raw === null) return DEFAULT_TRANSLATION_PREFS;
+  const candidate = raw as Partial<TranslationPrefs>;
+  return {
+    targetLanguage: isTranslateTargetLanguage(candidate.targetLanguage)
+      ? candidate.targetLanguage
+      : DEFAULT_TRANSLATION_PREFS.targetLanguage,
+    showSelectionTrigger:
+      typeof candidate.showSelectionTrigger === 'boolean'
+        ? candidate.showSelectionTrigger
+        : DEFAULT_TRANSLATION_PREFS.showSelectionTrigger,
+  };
+}
 
 const DEFAULT_BUDDY_COMPANION: BuddyCompanionPref = {
   enabled: true,
@@ -65,6 +93,7 @@ export interface UiPrefsState extends AppearancePrefs {
   locale: Locale;
   festivalTheme: FestivalThemeSelection;
   buddyCompanion: BuddyCompanionPref;
+  translation: TranslationPrefs;
   setThemeMode: (mode: AppearancePrefs['themeMode']) => void;
   setFontFamily: (id: AppearancePrefs['fontFamilyId']) => void;
   setFontScale: (id: AppearancePrefs['fontScale']) => void;
@@ -73,6 +102,7 @@ export interface UiPrefsState extends AppearancePrefs {
   setFestivalTheme: (festivalTheme: FestivalThemeSelection) => void;
   setLocale: (locale: Locale) => void;
   updateBuddyCompanion: (patch: Partial<BuddyCompanionPref>) => void;
+  updateTranslation: (patch: Partial<TranslationPrefs>) => void;
   resetBuddyPosition: () => void;
   resetAppearance: () => void;
 }
@@ -91,6 +121,7 @@ export const useUiPrefs = create<UiPrefsState>()(
       festivalTheme: DEFAULT_FESTIVAL_THEME,
       locale: 'zh-CN',
       buddyCompanion: DEFAULT_BUDDY_COMPANION,
+      translation: DEFAULT_TRANSLATION_PREFS,
 
       setThemeMode: (themeMode) => set({ themeMode }),
       setFontFamily: (fontFamilyId) => set({ fontFamilyId }),
@@ -106,6 +137,10 @@ export const useUiPrefs = create<UiPrefsState>()(
       updateBuddyCompanion: (patch) =>
         set((state) => ({
           buddyCompanion: { ...state.buddyCompanion, ...patch },
+        })),
+      updateTranslation: (patch) =>
+        set((state) => ({
+          translation: sanitizeTranslationPrefs({ ...state.translation, ...patch }),
         })),
       resetBuddyPosition: () =>
         set((state) => ({
@@ -140,6 +175,7 @@ export const useUiPrefs = create<UiPrefsState>()(
         festivalTheme,
         locale,
         buddyCompanion,
+        translation,
       }) => ({
         themeMode,
         fontFamilyId,
@@ -148,6 +184,7 @@ export const useUiPrefs = create<UiPrefsState>()(
         festivalTheme: sanitizeFestivalThemeSelection(festivalTheme),
         locale,
         buddyCompanion,
+        translation: sanitizeTranslationPrefs(translation),
       }),
       migrate: (persisted, version) => {
         const state = (persisted as Partial<UiPrefsState> | undefined) ?? {};
@@ -188,6 +225,7 @@ export const useUiPrefs = create<UiPrefsState>()(
             ...DEFAULT_BUDDY_COMPANION,
             ...(stored.buddyCompanion ?? {}),
           },
+          translation: sanitizeTranslationPrefs(stored.translation),
         };
       },
     },

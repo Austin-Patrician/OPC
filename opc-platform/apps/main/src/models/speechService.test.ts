@@ -27,6 +27,7 @@ const provider = (models: ModelOption[], hasKey = true): ProviderConfig => ({
 const defaults = (over: Partial<ModelDefaults> = {}): ModelDefaults => ({
   llm: null,
   router: null,
+  translation: null,
   image: null,
   video: null,
   asr: null,

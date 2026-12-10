@@ -88,6 +88,9 @@ import type {
   GitHubRepoListResult,
   SlackChannelSettingsPatch,
   TelegramChannelSettingsPatch,
+  TranslateStreamEvent,
+  TranslateTextInput,
+  TranslateTextResult,
   WeComChannelSettingsPatch,
   QQChannelSettingsPatch,
   GitHubChannelSettingsPatch,
@@ -159,6 +162,11 @@ export const IPC = {
   },
   decisions: {
     classify: "decisions:classify",
+  },
+  translation: {
+    translate: "translation:translate",
+    cancel: "translation:cancel",
+    streamEvent: "translation:streamEvent",
   },
   facts: {
     list: "facts:list",
@@ -1459,6 +1467,16 @@ export interface DecisionsBridge {
 }
 
 /**
+ * Selection & context translation through the main process. Provider keys
+ * remain in main; long selections stream delta updates keyed by `requestId`.
+ */
+export interface TranslationBridge {
+  translate(input: TranslateTextInput): Promise<TranslateTextResult>;
+  cancel(requestId: string): Promise<void>;
+  onStreamEvent(listener: (event: TranslateStreamEvent) => void): () => void;
+}
+
+/**
  * Watchdog（`docs/v2/11-watchdog-spec.md` W7）。
  *
  * 这一组只有两件事：**看**（incident / 动作账本 / 问一句）与**调规则**。
@@ -1626,6 +1644,7 @@ export interface OpcBridge {
   models: ModelsBridge;
   speech: SpeechBridge;
   decisions: DecisionsBridge;
+  translation: TranslationBridge;
   auth: AuthBridge;
   artifacts: ArtifactsBridge;
   docPreview: DocPreviewBridge;

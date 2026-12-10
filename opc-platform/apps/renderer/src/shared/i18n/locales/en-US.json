@@ -852,6 +852,9 @@
       "defaultAuto": "Automatic",
       "thinking": "Thinking level",
       "thinkingHint": "Only applies to models that support reasoning.",
+      "translationModel": "Selection translation model",
+      "translationAuto": "Follow automatically (Router → Default LLM)",
+      "translationAutoHint": "Optional dedicated lightweight model for selection & context translation; following: {{model}}.",
       "goConfigure": "Configure",
       "defaultNotReady": "Default provider \"{{name}}\" is {{status}}; the runtime cannot use that model.",
       "providersTitle": "Providers",
@@ -3711,5 +3714,30 @@
       "batchDeletedPartial": "Removed {{deleted}} items ({{failed}} failed)",
       "deleteFailed": "Delete failed"
     }
+  },
+  "translation": {
+    "title": "Selection translate",
+    "trigger": "Translate selection",
+    "triggerOverLimit": "Selected {{count}} chars (limit {{limit}}); click to review",
+    "copySelection": "Copy",
+    "copiedSelection": "Selection copied",
+    "translateToCurrent": "Translate to {{language}}",
+    "translateToOther": "Translate to other language",
+    "overLimitMenuHint": "{{count}} chars · over {{limit}} limit",
+    "overLimitBanner": "Selected {{count}} chars exceeds the {{limit}}-character limit per translation. Shorten the selection or translate the first {{limit}} chars.",
+    "translateTruncated": "Translate first {{limit}} chars",
+    "charCount": "{{count}} / {{limit}}",
+    "targetLabel": "Target",
+    "openModelSettings": "Model settings",
+    "quickSwapTo": "Switch to {{language}}",
+    "translating": "Translating…",
+    "emptyResult": "Translation will appear here",
+    "failed": "Translation failed",
+    "copyResult": "Copy translation",
+    "copiedResult": "Copied",
+    "retry": "Retry",
+    "retranslate": "Retranslate",
+    "pin": "Pin popover",
+    "unpin": "Unpin"
   }
 }

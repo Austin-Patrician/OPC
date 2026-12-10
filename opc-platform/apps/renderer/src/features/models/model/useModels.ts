@@ -31,7 +31,7 @@ interface ModelsState {
 export function useModels() {
   const [state, setState] = useState<ModelsState>({
     providers: [],
-    defaults: { llm: null, router: null, image: null, video: null, asr: null, tts: null, decision: null },
+    defaults: { llm: null, router: null, translation: null, image: null, video: null, asr: null, tts: null, decision: null },
     compaction: { ...DEFAULT_COMPACTION_SETTINGS },
     thinking: 'medium',
     routerThinking: 'medium',

@@ -42,6 +42,7 @@ const config = (): ProviderConfig => ({
 const defaults = (): ModelDefaults => ({
   llm: null,
   router: null,
+  translation: null,
   image: null,
   video: null,
   asr: null,

@@ -852,6 +852,9 @@
       "defaultAuto": "自动选择",
       "thinking": "思考强度",
       "thinkingHint": "仅对支持推理的模型生效。",
+      "translationModel": "划词翻译模型",
+      "translationAuto": "自动跟随（Router → 默认模型）",
+      "translationAutoHint": "可单独指定轻量高速模型用于划词与右键翻译；当前自动跟随：{{model}}。",
       "goConfigure": "去配置",
       "defaultNotReady": "默认 Provider「{{name}}」{{status}}，运行时会无法使用该模型。",
       "providersTitle": "模型服务商",
@@ -3711,5 +3714,30 @@
       "batchDeletedPartial": "已清理 {{deleted}} 项，{{failed}} 项失败",
       "deleteFailed": "删除失败"
     }
+  },
+  "translation": {
+    "title": "划词翻译",
+    "trigger": "翻译所选文本",
+    "triggerOverLimit": "已选 {{count}} 字（超出 {{limit}} 字上限），点击查看",
+    "copySelection": "复制",
+    "copiedSelection": "已复制选中内容",
+    "translateToCurrent": "翻译成「{{language}}」",
+    "translateToOther": "翻译为其他语言",
+    "overLimitMenuHint": "{{count}} 字 · 超出 {{limit}} 字上限",
+    "overLimitBanner": "当前选中 {{count}} 字，超过单次 {{limit}} 字限制，可缩短选区或仅翻译前 {{limit}} 字。",
+    "translateTruncated": "仅翻译前 {{limit}} 字",
+    "charCount": "{{count}} / {{limit}} 字",
+    "targetLabel": "目标语言",
+    "openModelSettings": "模型设置",
+    "quickSwapTo": "切换为 {{language}}",
+    "translating": "正在翻译…",
+    "emptyResult": "译文将显示在这里",
+    "failed": "翻译失败",
+    "copyResult": "复制译文",
+    "copiedResult": "译文已复制",
+    "retry": "重试",
+    "retranslate": "重新翻译",
+    "pin": "固定浮窗",
+    "unpin": "取消固定"
   }
 }

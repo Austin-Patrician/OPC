@@ -90,6 +90,7 @@ describe('VideoService pricing & usage recording', () => {
       {
         llm: null,
         router: null,
+        translation: null,
         image: null,
         video: { providerId: 'kling', modelId: 'kling-3.0' },
         asr: null,
@@ -145,6 +146,7 @@ describe('VideoService pricing & usage recording', () => {
       {
         llm: null,
         router: null,
+        translation: null,
         image: null,
         video: { providerId: 'kling', modelId: 'kling-3.0' },
         asr: null,
@@ -194,6 +196,7 @@ describe('VideoService pricing & usage recording', () => {
       {
         llm: null,
         router: null,
+        translation: null,
         image: null,
         video: { providerId: 'custom-meaicc', modelId: 'cc-sd2-mini-480' },
         asr: null,

@@ -52,6 +52,7 @@ import type {
   NotificationStatus,
 } from "@opc/shared/domain";
 import {
+  isTranslateTargetLanguage,
   MAX_CHAT_ATTACHMENT_BYTES,
   MAX_CHAT_ATTACHMENTS_PER_MESSAGE,
   MAX_CHAT_ATTACHMENT_TOTAL_BYTES,
@@ -113,6 +114,7 @@ import type { McpAuthMode, McpExposure, McpServerConfig } from "../mcp/contract"
 import type { ModelConfigService } from "../models/modelConfigService";
 import type { DecisionService } from "../models/decisionService";
 import type { SpeechService } from "../models/speechService";
+import type { TranslationService } from "../models/translationService";
 import type { NetworkProxyService } from "../network/proxyService";
 import { probeProxy } from "../network/proxyRuntime";
 import { isRuntimeKind } from "../runtime/profiles";
@@ -165,6 +167,7 @@ interface RegisterOptions {
   };
   speech: SpeechService;
   decisions: DecisionService;
+  translation: TranslationService;
   auth: AuthService;
   company: CompanyService;
   /** 网络代理：保存即生效，失败会作为 IPC 错误抛回设置页。 */
@@ -245,6 +248,7 @@ export function registerIpc({
   models,
   speech,
   decisions,
+  translation,
   auth,
   workspaceRoot,
   threads,
@@ -1144,6 +1148,46 @@ export function registerIpc({
       providerId: raw.providerId as string | undefined,
       modelId: raw.modelId as string | undefined,
     });
+  });
+
+  ipcMain.handle(IPC.translation.translate, (event, input: unknown) => {
+    if (typeof input !== "object" || input === null)
+      throw new Error("translation:translate 参数非法");
+    const raw = input as Record<string, unknown>;
+    if (typeof raw.requestId !== "string" || !raw.requestId.trim())
+      throw new Error("translation:translate 需要 requestId");
+    if (typeof raw.text !== "string")
+      throw new Error("translation:translate 需要 text");
+    if (!isTranslateTargetLanguage(raw.targetLanguage))
+      throw new Error("translation:translate targetLanguage 非法");
+    if (raw.sourceLanguage !== undefined && typeof raw.sourceLanguage !== "string")
+      throw new Error("translation:translate sourceLanguage 非法");
+    if (raw.providerId !== undefined && typeof raw.providerId !== "string")
+      throw new Error("translation:translate providerId 非法");
+    if (raw.modelId !== undefined && typeof raw.modelId !== "string")
+      throw new Error("translation:translate modelId 非法");
+
+    const sender = event.sender;
+    return translation.translate(
+      {
+        requestId: raw.requestId,
+        text: raw.text,
+        targetLanguage: raw.targetLanguage,
+        ...(raw.sourceLanguage !== undefined ? { sourceLanguage: raw.sourceLanguage } : {}),
+        ...(raw.providerId !== undefined ? { providerId: raw.providerId } : {}),
+        ...(raw.modelId !== undefined ? { modelId: raw.modelId } : {}),
+      },
+      (streamEvent) => {
+        if (!sender.isDestroyed()) {
+          sender.send(IPC.translation.streamEvent, streamEvent);
+        }
+      },
+    );
+  });
+
+  ipcMain.handle(IPC.translation.cancel, (_event, requestId: unknown) => {
+    if (typeof requestId !== "string" || !requestId) return;
+    translation.cancel(requestId);
   });
 
   ipcMain.handle(IPC.workers.list, () => threads.listAllWorkers());
@@ -2580,6 +2624,9 @@ export function registerIpc({
     }
     ipcMain.removeListener(IPC.speech.pushAudio, handleSpeechPushAudio);
     speech.disposeAllStreams();
+    ipcMain.removeHandler(IPC.translation.translate);
+    ipcMain.removeHandler(IPC.translation.cancel);
+    translation.disposeAll();
     for (const channel of [
       IPC.remote.getStatus,
       IPC.remote.updateSettings,

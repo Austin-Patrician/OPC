@@ -60,6 +60,7 @@ vi.mock('@/features/models/model/useModels', () => ({
     defaults: {
       llm: null,
       router: null,
+      translation: null,
       image: null,
       video: null,
       asr: null,

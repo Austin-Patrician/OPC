@@ -58,6 +58,8 @@ export interface ApplyPricingResult {
 const DEFAULT_LLM_KEY = 'default.llm';
 /** Router 会话单独一档：它读的是事件批次，通常不需要和干活的执行体同一个模型。 */
 const DEFAULT_ROUTER_KEY = 'default.router';
+/** 划词/右键翻译单独一档：未配置时自动跟随 Router → LLM。 */
+const DEFAULT_TRANSLATION_KEY = 'default.translation';
 const DEFAULT_IMAGE_KEY = 'default.image';
 const DEFAULT_VIDEO_KEY = 'default.video';
 const DEFAULT_ASR_KEY = 'default.asr';
@@ -79,6 +81,7 @@ const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'ma
 const DEFAULT_KEYS = [
   DEFAULT_LLM_KEY,
   DEFAULT_ROUTER_KEY,
+  DEFAULT_TRANSLATION_KEY,
   DEFAULT_IMAGE_KEY,
   DEFAULT_VIDEO_KEY,
   DEFAULT_ASR_KEY,
@@ -89,6 +92,7 @@ const DEFAULT_KEYS = [
 const DEFAULT_KEY_CAPABILITY: Record<(typeof DEFAULT_KEYS)[number], ModelOption['capability']> = {
   [DEFAULT_LLM_KEY]: 'chat',
   [DEFAULT_ROUTER_KEY]: 'chat',
+  [DEFAULT_TRANSLATION_KEY]: 'chat',
   [DEFAULT_IMAGE_KEY]: 'image',
   [DEFAULT_VIDEO_KEY]: 'video',
   [DEFAULT_ASR_KEY]: 'asr',
@@ -1069,6 +1073,7 @@ export class ModelConfigService {
     this.defaultsCache = {
       llm: this.readRef(DEFAULT_LLM_KEY),
       router: this.readRef(DEFAULT_ROUTER_KEY),
+      translation: this.readRef(DEFAULT_TRANSLATION_KEY),
       image: this.readRef(DEFAULT_IMAGE_KEY),
       video: this.readRef(DEFAULT_VIDEO_KEY),
       asr: this.readRef(DEFAULT_ASR_KEY),
@@ -1082,6 +1087,7 @@ export class ModelConfigService {
     const key = {
       llm: DEFAULT_LLM_KEY,
       router: DEFAULT_ROUTER_KEY,
+      translation: DEFAULT_TRANSLATION_KEY,
       image: DEFAULT_IMAGE_KEY,
       video: DEFAULT_VIDEO_KEY,
       asr: DEFAULT_ASR_KEY,

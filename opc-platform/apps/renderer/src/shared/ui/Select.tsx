@@ -256,6 +256,7 @@ export function Select({
     ? createPortal(
         <div
           ref={menuRef}
+          data-select-menu="true"
           style={{
             position: 'fixed',
             left: position.left,

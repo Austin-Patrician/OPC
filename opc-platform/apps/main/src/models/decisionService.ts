@@ -8,7 +8,7 @@ import {
 } from "@opc/shared/domain";
 import type { ModelConfigService } from "./modelConfigService";
 import type { UsageRepository } from "../data/usageRepository";
-import { calculateTokenCost, resolveChargedCost, type TokenPricingRates } from "../work/usage";
+import { computeUsageCostSummary } from "./usagePricing";
 import crypto from "node:crypto";
 
 /**
@@ -55,50 +55,14 @@ export class DecisionService {
         },
       );
       const finishedAt = Date.now();
-      const inputTokens = result.usage?.input ?? 0;
-      const outputTokens = result.usage?.output ?? 0;
-      const cacheReadTokens = result.usage?.cacheRead ?? 0;
-      const cacheWriteTokens = result.usage?.cacheWrite ?? 0;
-      const totalTokens =
-        result.usage?.totalTokens ??
-        inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens;
-
-      const rawUsageCost = result.usage?.cost as
-        | { total?: number; totalFromProvider?: boolean }
-        | undefined;
-      const positiveCost = (value?: number): number | undefined =>
-        value !== undefined && Number.isFinite(value) && value > 0 ? value : undefined;
-
-      const fromProvider = rawUsageCost?.totalFromProvider === true;
-      const providerCost = fromProvider ? positiveCost(rawUsageCost?.total) : undefined;
-      let configuredCost = !fromProvider ? positiveCost(rawUsageCost?.total) : undefined;
-
-      if (
-        configuredCost === undefined &&
-        result.usage &&
-        (inputTokens > 0 || outputTokens > 0 || cacheReadTokens > 0 || cacheWriteTokens > 0)
-      ) {
-        const rates = await this.resolveDecisionPricing(resolved.providerId, resolved.modelId);
-        if (rates) {
-          configuredCost = positiveCost(
-            calculateTokenCost(
-              {
-                input: inputTokens,
-                output: outputTokens,
-                cacheRead: cacheReadTokens,
-                cacheWrite: cacheWriteTokens,
-              },
-              rates,
-            ),
-          );
-        }
-      }
-
-      const { chargedCostUsd, costSource } = resolveChargedCost(
-        this.pricingMode(),
-        providerCost,
-        configuredCost,
-      );
+      const summary = await computeUsageCostSummary({
+        usage: result.usage,
+        models: this.models,
+        providerId: resolved.providerId,
+        modelId: resolved.modelId,
+        capability: "classifier",
+        pricingMode: this.pricingMode(),
+      });
 
       this.usage?.recordSafely({
         idempotencyKey: `decision:${crypto.randomUUID()}`,
@@ -111,17 +75,21 @@ export class DecisionService {
         providerId: resolved.providerId,
         modelId: resolved.modelId,
         status: result.stopReason === "stop" ? "ok" : "error",
-        inputTokens,
-        outputTokens,
-        cacheReadTokens,
-        cacheWriteTokens,
-        totalTokens,
-        tokenSource: result.usage ? "provider" : "missing",
+        inputTokens: summary.inputTokens,
+        outputTokens: summary.outputTokens,
+        cacheReadTokens: summary.cacheReadTokens,
+        cacheWriteTokens: summary.cacheWriteTokens,
+        totalTokens: summary.totalTokens,
+        tokenSource: summary.tokenSource,
         billingUnit: "token",
-        ...(providerCost !== undefined ? { providerCostUsd: providerCost } : {}),
-        ...(configuredCost !== undefined ? { configuredCostUsd: configuredCost } : {}),
-        ...(chargedCostUsd !== undefined ? { chargedCostUsd } : {}),
-        costSource,
+        ...(summary.providerCost !== undefined ? { providerCostUsd: summary.providerCost } : {}),
+        ...(summary.configuredCost !== undefined
+          ? { configuredCostUsd: summary.configuredCost }
+          : {}),
+        ...(summary.chargedCostUsd !== undefined
+          ? { chargedCostUsd: summary.chargedCostUsd }
+          : {}),
+        costSource: summary.costSource,
         ...(result.stopReason === "stop"
           ? {}
           : { error: result.errorMessage ?? "决策模型没有返回答案" }),
@@ -141,12 +109,16 @@ export class DecisionService {
         answers: normalizeAnswers(result.answers),
         usage: result.usage
           ? {
-              inputTokens,
-              outputTokens,
-              ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
-              ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
-              ...(chargedCostUsd !== undefined
-                ? { costUsd: chargedCostUsd, costSource }
+              inputTokens: summary.inputTokens,
+              outputTokens: summary.outputTokens,
+              ...(summary.cacheReadTokens > 0
+                ? { cacheReadTokens: summary.cacheReadTokens }
+                : {}),
+              ...(summary.cacheWriteTokens > 0
+                ? { cacheWriteTokens: summary.cacheWriteTokens }
+                : {}),
+              ...(summary.chargedCostUsd !== undefined
+                ? { costUsd: summary.chargedCostUsd, costSource: summary.costSource }
                 : {}),
             }
           : undefined,
@@ -182,44 +154,6 @@ export class DecisionService {
           hasProviderKeyForScope(provider, "decision") &&
           provider.models.some(isEnabled),
       );
-
-  private resolveDecisionPricing = async (
-    providerId: string,
-    modelId: string,
-  ): Promise<TokenPricingRates | undefined> => {
-    if (typeof this.models.resolveEffectivePricing === "function") {
-      try {
-        const resolved = await this.models.resolveEffectivePricing(
-          providerId,
-          modelId,
-          "classifier",
-        );
-        if (resolved) return resolved;
-      } catch {
-        // Fall through to inline provider model lookup.
-      }
-    }
-    const provider = this.models
-      .listProviders()
-      .find((entry) => entry.id === providerId);
-    const model = provider?.models.find((entry) => entry.id === modelId);
-    if (!model) return undefined;
-    const inRate = model.inputUsdPerM ?? 0;
-    const outRate = model.outputUsdPerM ?? 0;
-    const crRate = model.cacheReadUsdPerM ?? 0;
-    const cwRate = model.cacheWriteUsdPerM ?? 0;
-    const hasTiers = Boolean(model.tiers && model.tiers.length > 0);
-    if (inRate <= 0 && outRate <= 0 && crRate <= 0 && cwRate <= 0 && !hasTiers) {
-      return undefined;
-    }
-    return {
-      inputUsdPerM: inRate,
-      outputUsdPerM: outRate,
-      cacheReadUsdPerM: model.cacheReadUsdPerM ?? inRate,
-      cacheWriteUsdPerM: model.cacheWriteUsdPerM ?? inRate,
-      ...(hasTiers ? { tiers: model.tiers } : {}),
-    };
-  };
 
   private resolveTarget(
     requestedModelId?: string,

@@ -14,6 +14,7 @@ import { BuddyCompanion } from '@/widgets/buddy-companion/BuddyCompanion';
 import { ChatSearchModal } from '@/features/chat/ui/ChatSearchModal';
 import { NewChatConfirmModal } from '@/features/chat/ui/NewChatConfirmModal';
 import { OfficePreviewModal } from '@/features/doc-preview/ui/OfficePreviewModal';
+import { SelectionTranslateLayer } from '@/features/translation/ui/SelectionTranslateLayer';
 import { useAppUpdatesSync } from '@/features/updates/model/useAppUpdates';
 import { AppUpdateModal } from '@/features/updates/ui/AppUpdateModal';
 import { useOnboardingOpen } from '@/features/onboarding/model/onboardingStore';
@@ -242,6 +243,7 @@ export function AppShell() {
       {newChatOpen ? <NewChatConfirmModal onClose={() => setNewChatOpen(false)} /> : null}
       <AppUpdateModal />
       <OfficePreviewModal />
+      <SelectionTranslateLayer />
     </div>
   );
 }

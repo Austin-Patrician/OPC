@@ -28,6 +28,7 @@ import { StepSearch } from './StepSearch';
 const EMPTY_DEFAULTS: ModelDefaults = {
   llm: null,
   router: null,
+  translation: null,
   image: null,
   video: null,
   asr: null,
