@@ -11,6 +11,7 @@ import type {
 import { formatDingTalkAddress, parseDingTalkAddress } from './dingtalk/dingtalkFormat';
 import { formatFeishuAddress, parseFeishuAddress } from './feishu/feishuFormat';
 import { parseGitHubAddress } from './github/githubFormat';
+import { formatQQAddress, parseQQAddress } from './qq/qqFormat';
 import { formatSlackAddress, parseSlackAddress } from './slack/slackFormat';
 import type { ChannelStore } from './store';
 import { formatTelegramAddress, parseTelegramAddress } from './telegram/telegramFormat';
@@ -305,6 +306,30 @@ export function createLazyChannelPlugins(store: ChannelStore): ChannelPlugin[] {
       load: async () => {
         const { TelegramPlugin } = await import('./telegram/telegramPlugin');
         return new TelegramPlugin(store);
+      },
+    }),
+    new LazyChannelPlugin({
+      id: 'qq',
+      name: 'QQ 机器人',
+      transport: 'socket',
+      isConfigured: () => {
+        const cfg = store.getQQConfig();
+        return Boolean(cfg.appId && cfg.appSecret);
+      },
+      isEnabled: () => store.getQQConfig().enabled,
+      shouldMirrorToDesktop: () => store.getQQConfig().mirrorToDesktop,
+      getAccessConfig: () => store.getQQConfig().access,
+      getSettingsView: () => store.getQQSettingsView(),
+      matchesAddress: (address) => parseQQAddress(address) !== null,
+      formatTargetAddress: (chatKind, ids) => {
+        const targetId =
+          chatKind === 'group' ? ids.chatId || ids.senderId : ids.senderId || ids.chatId;
+        return formatQQAddress(chatKind, targetId);
+      },
+      extractDisplayChatId: (address) => parseQQAddress(address)?.targetId ?? address,
+      load: async () => {
+        const { QQPlugin } = await import('./qq/qqPlugin');
+        return new QQPlugin(store);
       },
     }),
     new LazyChannelPlugin({

@@ -15,6 +15,7 @@ import type {
   RouterResponse,
   SlackChannelSettingsPatch,
   TelegramChannelSettingsPatch,
+  QQChannelSettingsPatch,
   TriggerReplyTarget,
   WeComChannelSettingsPatch,
 } from '@opc/shared/domain';
@@ -190,6 +191,16 @@ export class ChannelManager {
     const telegram = this.plugins.get('telegram');
     if (telegram && connectionChanged && this.started) {
       await telegram.start(this.buildPluginContext());
+    }
+    this.emitChanged();
+    return this.listViews();
+  }
+
+  async updateQQ(patch: QQChannelSettingsPatch): Promise<ChannelView[]> {
+    const { connectionChanged } = this.deps.store.updateQQConfig(patch);
+    const qq = this.plugins.get('qq');
+    if (qq && connectionChanged && this.started) {
+      await qq.start(this.buildPluginContext());
     }
     this.emitChanged();
     return this.listViews();

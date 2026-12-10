@@ -2534,6 +2534,27 @@ export interface TelegramChannelSettingsPatch {
   access?: Partial<ChannelAccessConfig>;
 }
 
+export interface QQChannelSettingsView {
+  enabled: boolean;
+  appId: string;
+  hasAppSecret: boolean;
+  sandbox: boolean;
+  markdownEnabled: boolean;
+  mirrorToDesktop: boolean;
+  access: ChannelAccessConfig;
+}
+
+export interface QQChannelSettingsPatch {
+  enabled?: boolean;
+  appId?: string;
+  /** Empty string clears the saved App Secret; omitted keeps the existing secret. */
+  appSecret?: string;
+  sandbox?: boolean;
+  markdownEnabled?: boolean;
+  mirrorToDesktop?: boolean;
+  access?: Partial<ChannelAccessConfig>;
+}
+
 export type GitHubPollingMode = 'notifications_and_repos' | 'repos_only';
 
 export interface GitHubEventToggles {
@@ -2579,6 +2600,7 @@ export interface ChannelTestDraft {
   appId?: string;
   appSecret?: string;
   domain?: FeishuDomain;
+  sandbox?: boolean;
   clientId?: string;
   clientSecret?: string;
   robotCode?: string;
@@ -2643,12 +2665,18 @@ export interface GitHubChannelView extends ChannelViewBase {
   settings: GitHubChannelSettingsView;
 }
 
+export interface QQChannelView extends ChannelViewBase {
+  id: 'qq';
+  settings: QQChannelSettingsView;
+}
+
 export type ChannelView =
   | FeishuChannelView
   | DingTalkChannelView
   | SlackChannelView
   | WeComChannelView
   | TelegramChannelView
+  | QQChannelView
   | GitHubChannelView;
 
 export interface ChannelConnectionTestResult {

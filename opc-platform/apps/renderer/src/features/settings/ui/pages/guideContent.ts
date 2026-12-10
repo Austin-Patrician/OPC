@@ -571,14 +571,14 @@ const ZH_CONTENT: GuideLocaleContent = {
       id: 'channels-im-github',
       category: 'integrations',
       badge: 'optional',
-      title: '外部应用渠道（5 大 IM + GitHub）',
-      shortDesc: '通过飞书、钉钉、Slack、企微、Telegram 与 GitHub 联动',
+      title: '外部应用渠道（6 大 IM + GitHub）',
+      shortDesc: '通过飞书、钉钉、Slack、企微、Telegram、QQ 机器人与 GitHub 联动',
       summary: '所有 IM 均采用官方主动长连接协议，免除公网 IP 与域名备案即可在手机随地交办任务。',
       supports: [
         {
-          name: '5 大即时通讯软件',
+          name: '6 大即时通讯软件',
           tag: 'WebSocket / Stream / Poll',
-          detail: '支持飞书/Lark、钉钉、Slack（附 Manifest YAML 模板）、企业微信与 Telegram，内置 4 步开卡教程与测试。',
+          detail: '支持飞书/Lark、钉钉、Slack（附 Manifest YAML 模板）、企业微信、Telegram 与官方 QQ 机器人（单聊与群 @），内置 4 步开卡教程与测试。',
         },
         {
           name: '白名单配对与桌面镜像',
@@ -608,7 +608,7 @@ const ZH_CONTENT: GuideLocaleContent = {
       ],
       tips: ['企业微信同一 BotID 仅能维持 1 路长连接；访问 Slack / Telegram 受限时系统会自动使用「网络与代理」通道。'],
       faqIds: ['faq-channels-public-ip'],
-      keywords: ['飞书', 'feishu', 'lark', '钉钉', 'dingtalk', 'slack', '企业微信', 'wecom', 'telegram', 'github', '渠道', '机器人', 'pat', '长连接', '安卓', 'android', '手机', '远程连接', '扫码', 'tailscale', '浏览器接管'],
+      keywords: ['飞书', 'feishu', 'lark', '钉钉', 'dingtalk', 'slack', '企业微信', 'wecom', 'telegram', 'qq', 'qqbot', 'github', '渠道', '机器人', 'pat', '长连接', '安卓', 'android', '手机', '远程连接', '扫码', 'tailscale', '浏览器接管'],
       targets: [
         { label: '手机远程连接', to: '/settings?page=remote' },
         { label: '飞书', to: '/settings?page=channelFeishu' },
@@ -616,6 +616,7 @@ const ZH_CONTENT: GuideLocaleContent = {
         { label: 'Slack', to: '/settings?page=channelSlack' },
         { label: '企业微信', to: '/settings?page=channelWecom' },
         { label: 'Telegram', to: '/settings?page=channelTelegram' },
+        { label: 'QQ 机器人', to: '/settings?page=channelQQ' },
         { label: 'GitHub', to: '/settings?page=channelGitHub' },
       ],
     },
@@ -1375,14 +1376,14 @@ const EN_CONTENT: GuideLocaleContent = {
       id: 'channels-im-github',
       category: 'integrations',
       badge: 'optional',
-      title: 'External Channels (5 IM Apps + GitHub)',
-      shortDesc: 'Feishu, DingTalk, Slack, WeCom, Telegram & GitHub sync',
+      title: 'External Channels (6 IM Apps + GitHub)',
+      shortDesc: 'Feishu, DingTalk, Slack, WeCom, Telegram, QQ Bot & GitHub sync',
       summary: 'Connect outbound via official sockets/polling with zero public IP or webhook forwarding needed.',
       supports: [
         {
-          name: '5 instant-messaging connectors',
+          name: '6 instant-messaging connectors',
           tag: 'WebSocket / Stream / Poll',
-          detail: 'Feishu/Lark, DingTalk, Slack (one-click Manifest YAML), WeCom Bot, and Telegram with built-in guides.',
+          detail: 'Feishu/Lark, DingTalk, Slack (one-click Manifest YAML), WeCom Bot, Telegram, and official QQ Bot (DM & group @) with built-in guides.',
         },
         {
           name: 'Pairing whitelist & chat mirror',
@@ -1412,7 +1413,7 @@ const EN_CONTENT: GuideLocaleContent = {
       ],
       tips: ['WeCom limits each BotID to 1 concurrent socket; Slack & Telegram automatically respect Network & proxy.'],
       faqIds: ['faq-channels-public-ip'],
-      keywords: ['feishu', 'lark', 'dingtalk', 'slack', 'wecom', 'telegram', 'github', 'channel', 'pat', 'socket', 'android', 'mobile', 'remote', 'qr', 'tailscale', 'browser takeover'],
+      keywords: ['feishu', 'lark', 'dingtalk', 'slack', 'wecom', 'telegram', 'qq', 'qqbot', 'github', 'channel', 'pat', 'socket', 'android', 'mobile', 'remote', 'qr', 'tailscale', 'browser takeover'],
       targets: [
         { label: 'Android Remote Control', to: '/settings?page=remote' },
         { label: 'Feishu', to: '/settings?page=channelFeishu' },
@@ -1420,6 +1421,7 @@ const EN_CONTENT: GuideLocaleContent = {
         { label: 'Slack', to: '/settings?page=channelSlack' },
         { label: 'WeCom', to: '/settings?page=channelWecom' },
         { label: 'Telegram', to: '/settings?page=channelTelegram' },
+        { label: 'QQ Bot', to: '/settings?page=channelQQ' },
         { label: 'GitHub', to: '/settings?page=channelGitHub' },
       ],
     },

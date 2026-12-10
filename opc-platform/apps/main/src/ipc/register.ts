@@ -27,6 +27,7 @@ import type {
   SlackChannelSettingsPatch,
   TelegramChannelSettingsPatch,
   WeComChannelSettingsPatch,
+  QQChannelSettingsPatch,
   GitHubChannelSettingsPatch,
   ModelKeyScope,
   ModelOption,
@@ -1311,6 +1312,12 @@ export function registerIpc({
       throw new Error("channels:updateTelegram 参数非法");
     }
     return channels.updateTelegram(raw as TelegramChannelSettingsPatch);
+  });
+  ipcMain.handle(IPC.channels.updateQQ, (_event, raw: unknown) => {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+      throw new Error("channels:updateQQ 参数非法");
+    }
+    return channels.updateQQ(raw as QQChannelSettingsPatch);
   });
   ipcMain.handle(IPC.channels.updateGitHub, (_event, raw: unknown) => {
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
@@ -2610,6 +2617,7 @@ export function registerIpc({
       IPC.channels.updateSlack,
       IPC.channels.updateWeCom,
       IPC.channels.updateTelegram,
+      IPC.channels.updateQQ,
       IPC.channels.updateGitHub,
       IPC.channels.testConnection,
       IPC.channels.listGitHubRepos,

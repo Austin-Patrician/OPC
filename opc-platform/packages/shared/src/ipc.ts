@@ -89,6 +89,7 @@ import type {
   SlackChannelSettingsPatch,
   TelegramChannelSettingsPatch,
   WeComChannelSettingsPatch,
+  QQChannelSettingsPatch,
   GitHubChannelSettingsPatch,
 } from "./domain";
 import type { OcrSettings } from "./ocr";
@@ -203,6 +204,7 @@ export const IPC = {
     updateSlack: "channels:updateSlack",
     updateWeCom: "channels:updateWeCom",
     updateTelegram: "channels:updateTelegram",
+    updateQQ: "channels:updateQQ",
     updateGitHub: "channels:updateGitHub",
     testConnection: "channels:testConnection",
     listGitHubRepos: "channels:listGitHubRepos",
@@ -1110,7 +1112,7 @@ export interface RouterBridge {
 }
 
 /**
- * 外部应用渠道（内置飞书、钉钉、Slack、企业微信、Telegram 与 GitHub，后续可扩展更多插件）。
+ * 外部应用渠道（内置飞书、钉钉、Slack、企业微信、Telegram、QQ 与 GitHub，后续可扩展更多插件）。
  *
  * 凭证由主进程 `safeStorage` 加密保管；渲染进程只拿到布尔标记，不回传明文密钥。
  */
@@ -1121,6 +1123,7 @@ export interface ChannelsBridge {
   updateSlack(patch: SlackChannelSettingsPatch): Promise<ChannelView[]>;
   updateWeCom(patch: WeComChannelSettingsPatch): Promise<ChannelView[]>;
   updateTelegram(patch: TelegramChannelSettingsPatch): Promise<ChannelView[]>;
+  updateQQ(patch: QQChannelSettingsPatch): Promise<ChannelView[]>;
   updateGitHub(patch: GitHubChannelSettingsPatch): Promise<ChannelView[]>;
   testConnection(
     channelId: string,

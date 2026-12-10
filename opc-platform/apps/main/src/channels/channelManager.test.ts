@@ -12,6 +12,7 @@ import { ChannelManager, type ChannelChatMirror } from './channelManager';
 import { formatDingTalkAddress, parseDingTalkAddress } from './dingtalk/dingtalkFormat';
 import { formatFeishuAddress, parseFeishuAddress } from './feishu/feishuFormat';
 import { formatGitHubAddress, parseGitHubAddress } from './github/githubFormat';
+import { formatQQAddress, parseQQAddress } from './qq/qqFormat';
 import { formatSlackAddress, parseSlackAddress } from './slack/slackFormat';
 import { formatTelegramAddress, parseTelegramAddress } from './telegram/telegramFormat';
 import { formatWeComAddress, parseWeComAddress } from './wecom/wecomFormat';
@@ -484,6 +485,79 @@ class FakeGitHubPlugin implements ChannelPlugin {
   async sendMessage(payload: ChannelSendPayload): Promise<ChannelSendResult> {
     this.sent.push(payload);
     return { ok: true, messageId: `gh_out_${this.sent.length}` };
+  }
+}
+
+class FakeQQPlugin implements ChannelPlugin {
+  readonly id = 'qq' as const;
+  readonly name = 'QQ 机器人';
+  readonly transport = 'socket' as const;
+  ctx: ChannelPluginContext | null = null;
+  sent: ChannelSendPayload[] = [];
+
+  constructor(private readonly store: ChannelStore) {}
+
+  isConfigured(): boolean {
+    const cfg = this.store.getQQConfig();
+    return Boolean(cfg.appId && cfg.appSecret);
+  }
+  isEnabled(): boolean {
+    return this.store.getQQConfig().enabled;
+  }
+  shouldMirrorToDesktop(): boolean {
+    return this.store.getQQConfig().mirrorToDesktop;
+  }
+  getAccessConfig(): ChannelAccessConfig {
+    return this.store.getQQConfig().access;
+  }
+  getRuntimeStatus(): ChannelRuntimeStatus {
+    return {
+      channelId: 'qq',
+      transport: 'socket',
+      state: this.store.getQQConfig().enabled ? 'connected' : 'disabled',
+    };
+  }
+  toChannelView(extra: {
+    pendingPairings: ChannelPairingRequest[];
+    knownTargets: ChannelTargetView[];
+  }): ChannelView {
+    return {
+      id: this.id,
+      name: this.name,
+      transport: this.transport,
+      configured: this.isConfigured(),
+      status: this.getRuntimeStatus(),
+      settings: this.store.getQQSettingsView(),
+      pendingPairings: extra.pendingPairings,
+      knownTargets: extra.knownTargets,
+    };
+  }
+  matchesAddress(address: string): boolean {
+    return parseQQAddress(address) !== null;
+  }
+  formatTargetAddress(
+    chatKind: 'p2p' | 'group',
+    ids: { chatId: string; senderId: string },
+  ): string {
+    const targetId = chatKind === 'group' ? ids.chatId || ids.senderId : ids.senderId || ids.chatId;
+    return formatQQAddress(chatKind, targetId);
+  }
+  extractDisplayChatId(address: string): string {
+    return parseQQAddress(address)?.targetId ?? address;
+  }
+  async start(ctx: ChannelPluginContext): Promise<void> {
+    this.ctx = ctx;
+  }
+  async stop(): Promise<void> {
+    this.ctx = null;
+  }
+  async reconnect(): Promise<void> {}
+  async testConnection(): Promise<ChannelConnectionTestResult> {
+    return { ok: true, botName: 'QQ Test Bot', botOpenId: '102030', latencyMs: 12 };
+  }
+  async sendMessage(payload: ChannelSendPayload): Promise<ChannelSendResult> {
+    this.sent.push(payload);
+    return { ok: true, messageId: `qq_out_${this.sent.length}` };
   }
 }
 
@@ -1018,5 +1092,77 @@ describe('ChannelManager', () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     await manager.stopAll();
     expect(wecom.thinkingCleanupReasons).toEqual(['replied', 'cancelled']);
+  });
+
+  it('persists QQ config securely and routes inbound/proactive QQ messages', async () => {
+    const db = makeInMemoryDb();
+    dbs.push(db);
+    const store = new ChannelStore(db, testCipher);
+    const enqueued: unknown[] = [];
+
+    const manager = new ChannelManager({
+      store,
+      threads: {
+        enqueueOnce: (ev) => {
+          enqueued.push(ev);
+          return { inserted: true, event: { id: 'ev_qq_1' } as never };
+        },
+      },
+      attachmentsDir: 'C:\\temp\\attachments',
+    });
+
+    const qq = new FakeQQPlugin(store);
+    manager.registerPlugin(qq);
+    await manager.startEnabled();
+
+    const views = await manager.updateQQ({
+      enabled: true,
+      appId: '102030',
+      appSecret: 'qq_secret_val',
+      sandbox: true,
+      markdownEnabled: false,
+      access: { dmPolicy: 'open', groupPolicy: 'open' },
+    });
+
+    const qqView = views.find((v) => v.id === 'qq');
+    expect(qqView?.id).toBe('qq');
+    if (qqView?.id === 'qq') {
+      expect(qqView.settings.appId).toBe('102030');
+      expect(qqView.settings.hasAppSecret).toBe(true);
+      expect(qqView.settings.sandbox).toBe(true);
+      expect(qqView.settings.markdownEnabled).toBe(false);
+    }
+    expect(store.getQQConfig().appSecret).toBe('qq_secret_val');
+
+    await qq.ctx!.onInboundMessage({
+      channelId: 'qq',
+      channelName: 'QQ 机器人',
+      transport: 'socket',
+      messageId: 'qq_in_1',
+      chatId: 'qq_user_99',
+      chatKind: 'p2p',
+      chatTitle: 'Alice',
+      senderId: 'qq_user_99',
+      senderName: 'Alice',
+      isBotSender: false,
+      mentionsBot: true,
+      text: '帮我查一下今天的待办',
+      attachments: [],
+      timestamp: Date.now(),
+      replyTarget: {
+        adapterId: 'qq',
+        source: 'im',
+        address: 'qq:dm:qq_user_99',
+        messageId: 'qq_in_1',
+      },
+    });
+    expect(enqueued).toHaveLength(1);
+
+    const proactive = await manager.sendProactiveMessage({
+      address: 'qq:group:qq_grp_77',
+      text: '群聊播报',
+    });
+    expect(proactive.ok).toBe(true);
+    expect(qq.sent.at(-1)?.address).toBe('qq:group:qq_grp_77');
   });
 });

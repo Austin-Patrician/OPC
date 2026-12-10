@@ -1180,12 +1180,12 @@ function channelTools(service: NonNullable<RouterToolDeps['channels']>) {
     defineTool({
       name: 'channel_list_targets',
       description:
-        '列出已连接的外部应用渠道（如飞书、钉钉、Slack、企业微信、Telegram、GitHub）近期活跃的会话目标，返回真实可用的 address（例如 feishu:chat:oc_...、dingtalk:dm:...、slack:channel:C...、wecom:dm:...、telegram:chat:...、github:owner/repo#12）、会话类型与标题。',
+        '列出已连接的外部应用渠道（如飞书、钉钉、Slack、企业微信、Telegram、QQ 机器人、GitHub）近期活跃的会话目标，返回真实可用的 address（例如 feishu:chat:oc_...、dingtalk:dm:...、slack:channel:C...、wecom:dm:...、telegram:chat:...、qq:dm:...、github:owner/repo#12）、会话类型与标题。',
       parameters: Type.Object({}),
       execute: async () => {
         const targets = service.listTargets();
         if (targets.length === 0) {
-          return ok('暂无外部渠道会话记录。请先让用户在飞书、钉钉、Slack、企业微信、Telegram 或 GitHub 里向机器人发送一条消息，或确认应用渠道已开启连接。');
+          return ok('暂无外部渠道会话记录。请先让用户在飞书、钉钉、Slack、企业微信、Telegram、QQ 或 GitHub 里向机器人发送一条消息，或确认应用渠道已开启连接。');
         }
         const lines = targets.map(
           (t) =>
@@ -1197,11 +1197,11 @@ function channelTools(service: NonNullable<RouterToolDeps['channels']>) {
     defineTool({
       name: 'channel_send_message',
       description:
-        '主动向外部应用渠道（如飞书、钉钉、Slack、企业微信、Telegram 或 GitHub Issue/PR）发送消息，可选附带工作区内的文件。address 必须来自 channel_list_targets 或当前事件的 reply_target。',
+        '主动向外部应用渠道（如飞书、钉钉、Slack、企业微信、Telegram、QQ 机器人或 GitHub Issue/PR）发送消息，可选附带工作区内的文件。address 必须来自 channel_list_targets 或当前事件的 reply_target。',
       parameters: Type.Object({
         address: Type.String({
           description:
-            '目标会话地址，例如 feishu:chat:oc_xxx、dingtalk:dm:staff123、slack:channel:Cxxx、wecom:dm:userid、telegram:chat:123456 或 github:owner/repo#12。',
+            '目标会话地址，例如 feishu:chat:oc_xxx、dingtalk:dm:staff123、slack:channel:Cxxx、wecom:dm:userid、telegram:chat:123456、qq:dm:user_openid 或 github:owner/repo#12。',
         }),
         text: Type.String({ description: '要发送的文本或 Markdown 内容。' }),
         file_paths: Type.Optional(

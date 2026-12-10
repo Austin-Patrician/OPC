@@ -68,7 +68,7 @@ export interface ChannelPluginContext {
 }
 
 export interface ChannelPlugin {
-  readonly id: 'feishu' | 'dingtalk' | 'slack' | 'wecom' | 'telegram' | 'github';
+  readonly id: 'feishu' | 'dingtalk' | 'slack' | 'wecom' | 'telegram' | 'qq' | 'github';
   readonly name: string;
   readonly transport: ChannelTransportKind;
   /** When true, pairing requests appear on desktop without sending external prompts. */

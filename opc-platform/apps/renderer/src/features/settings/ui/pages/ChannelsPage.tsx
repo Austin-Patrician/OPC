@@ -32,6 +32,8 @@ import type {
   SlackChannelView,
   TelegramChannelSettingsPatch,
   TelegramChannelView,
+  QQChannelSettingsPatch,
+  QQChannelView,
   WeComChannelSettingsPatch,
   WeComChannelView,
   GitHubChannelSettingsPatch,
@@ -2063,6 +2065,304 @@ function TelegramChannelDetail({
   );
 }
 
+function QQChannelDetail({
+  qq,
+  onChannelsUpdate,
+}: {
+  qq: QQChannelView;
+  onChannelsUpdate: (next: ChannelView[]) => void;
+}) {
+  const { t } = useTranslation();
+  const [guideOpen, setGuideOpen] = useState(false);
+
+  const [appIdDraft, setAppIdDraft] = useState(qq.settings.appId);
+  const [appSecretDraft, setAppSecretDraft] = useState('');
+  const [sandboxDraft, setSandboxDraft] = useState(qq.settings.sandbox);
+  const [savingCredentials, setSavingCredentials] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
+  const [testResult, setTestResult] = useState<ChannelConnectionTestResult | null>(null);
+  const { savedNotice, flashSaved, clearSaved } = useSavedNotice();
+
+  useEffect(() => {
+    setAppIdDraft(qq.settings.appId);
+  }, [qq.settings.appId]);
+
+  useEffect(() => {
+    setSandboxDraft(qq.settings.sandbox);
+  }, [qq.settings.sandbox]);
+
+  const qqDirty =
+    appIdDraft.trim() !== qq.settings.appId ||
+    sandboxDraft !== qq.settings.sandbox ||
+    appSecretDraft.trim().length > 0;
+
+  const applyPatch = async (patch: QQChannelSettingsPatch) => {
+    const api = window.opc?.channels;
+    if (!api) return;
+    const next = await api.updateQQ(patch);
+    onChannelsUpdate(next);
+  };
+
+  const handleSaveCredentials = async () => {
+    setSavingCredentials(true);
+    setTestResult(null);
+    clearSaved();
+    try {
+      await applyPatch({
+        appId: appIdDraft.trim(),
+        sandbox: sandboxDraft,
+        ...(appSecretDraft.trim() ? { appSecret: appSecretDraft.trim() } : {}),
+      });
+      setAppSecretDraft('');
+      flashSaved();
+    } finally {
+      setSavingCredentials(false);
+    }
+  };
+
+  const handleClearSecret = async () => {
+    setSavingCredentials(true);
+    setTestResult(null);
+    try {
+      await applyPatch({ appSecret: '' });
+      setAppSecretDraft('');
+    } finally {
+      setSavingCredentials(false);
+    }
+  };
+
+  const handleTestConnection = async () => {
+    const api = window.opc?.channels;
+    if (!api) return;
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const result = await api.testConnection('qq', {
+        appId: appIdDraft.trim(),
+        sandbox: sandboxDraft,
+        ...(appSecretDraft.trim() ? { appSecret: appSecretDraft.trim() } : {}),
+      });
+      setTestResult(result);
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleReconnect = async () => {
+    const api = window.opc?.channels;
+    if (!api) return;
+    setReconnecting(true);
+    try {
+      onChannelsUpdate(await api.reconnect('qq'));
+    } finally {
+      setReconnecting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <Section
+        title={t('settings.channels.qq.title')}
+        description={t('settings.channels.qq.subtitle')}
+        action={
+          <div className="flex items-center gap-2.5">
+            <StatusBadge
+              tone={statusTone(qq.status.state)}
+              label={t(`settings.channels.state.${qq.status.state}`)}
+            />
+            {qq.settings.enabled ? (
+              <button
+                type="button"
+                disabled={reconnecting}
+                onClick={() => void handleReconnect()}
+                className={buttonClass.secondary}
+              >
+                <RefreshCw className={`size-3.5 ${reconnecting ? 'animate-spin' : ''}`} />
+                {t('settings.channels.actions.reconnect')}
+              </button>
+            ) : null}
+            <Toggle
+              checked={qq.settings.enabled}
+              onChange={(enabled) => void applyPatch({ enabled })}
+              label={t('settings.channels.qq.enableToggle')}
+            />
+          </div>
+        }
+      >
+        {qq.status.lastError ? (
+          <div className="border-b border-line px-4 py-3">
+            <Note tone="warn">{qq.status.lastError}</Note>
+          </div>
+        ) : null}
+
+        {qq.status.botName ? (
+          <Row label={t('settings.channels.qq.botIdentity')}>
+            <code className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-2xs text-ink-secondary">
+              {qq.status.botName}
+            </code>
+          </Row>
+        ) : null}
+
+        <div className="border-t border-line first:border-t-0">
+          <button
+            type="button"
+            onClick={() => setGuideOpen((prev) => !prev)}
+            className="flex w-full items-center justify-between px-4 py-2.5 text-left text-xs font-medium text-ink-secondary hover:bg-surface-muted/50"
+          >
+            <span className="flex items-center gap-1.5">
+              {guideOpen ? (
+                <ChevronDown className="size-3.5 text-ink-tertiary" />
+              ) : (
+                <ChevronRight className="size-3.5 text-ink-tertiary" />
+              )}
+              {t('settings.channels.qq.guideTitle')}
+            </span>
+            <span className="text-2xs text-ink-quaternary">
+              {t('settings.channels.qq.guideHint')}
+            </span>
+          </button>
+
+          {guideOpen ? (
+            <div className="space-y-3 border-t border-line bg-surface-muted/30 px-4 py-3 text-xs leading-relaxed text-ink-secondary">
+              <ol className="list-decimal space-y-1.5 pl-4">
+                <li>{t('settings.channels.qq.step1')}</li>
+                <li>{t('settings.channels.qq.step2')}</li>
+                <li>{t('settings.channels.qq.step3')}</li>
+                <li>{t('settings.channels.qq.step4')}</li>
+              </ol>
+              <Note tone="info">{t('settings.channels.qq.platformLimitsTip')}</Note>
+            </div>
+          ) : null}
+        </div>
+
+        <Row label={t('settings.channels.qq.appId')} stacked>
+          <TextField
+            ariaLabel={t('settings.channels.qq.appId')}
+            value={appIdDraft}
+            onChange={setAppIdDraft}
+            placeholder={t('settings.channels.qq.appIdPlaceholder')}
+            mono
+          />
+        </Row>
+
+        <Row
+          label={t('settings.channels.qq.appSecret')}
+          hint={
+            qq.settings.hasAppSecret
+              ? t('settings.channels.qq.secretSavedHint')
+              : t('settings.channels.qq.secretEmptyHint')
+          }
+          stacked
+        >
+          <div className="flex items-center gap-2">
+            <div className="flex-1">
+              <SecretField
+                ariaLabel={t('settings.channels.qq.appSecret')}
+                value={appSecretDraft}
+                onChange={setAppSecretDraft}
+                placeholder={
+                  qq.settings.hasAppSecret
+                    ? t('settings.channels.qq.secretSavedPlaceholder')
+                    : t('settings.channels.qq.secretPlaceholder')
+                }
+              />
+            </div>
+            {qq.settings.hasAppSecret ? (
+              <button
+                type="button"
+                disabled={savingCredentials}
+                onClick={() => void handleClearSecret()}
+                className={buttonClass.danger}
+              >
+                {t('settings.channels.actions.clearSecret')}
+              </button>
+            ) : null}
+          </div>
+        </Row>
+
+        <Row
+          label={t('settings.channels.qq.sandboxLabel')}
+          hint={t('settings.channels.qq.sandboxHint')}
+        >
+          <Toggle
+            checked={sandboxDraft}
+            onChange={setSandboxDraft}
+            label={t('settings.channels.qq.sandboxLabel')}
+          />
+        </Row>
+
+        <ChannelSaveRow
+          testing={testing}
+          saving={savingCredentials}
+          dirty={qqDirty}
+          savedNotice={savedNotice}
+          onTest={() => void handleTestConnection()}
+          onSave={() => void handleSaveCredentials()}
+        />
+
+        {testResult ? (
+          <div className="border-t border-line px-4 py-3">
+            <Note tone={testResult.ok ? 'info' : 'warn'}>
+              {testResult.ok
+                ? t('settings.channels.testSuccess', {
+                    bot: testResult.botName ?? 'QQ Bot',
+                    ms: testResult.latencyMs,
+                  })
+                : t('settings.channels.testFailed', {
+                    error: testResult.error ?? 'Unknown error',
+                  })}
+            </Note>
+          </div>
+        ) : null}
+      </Section>
+
+      <ChannelAccessSection
+        channelId="qq"
+        access={qq.settings.access}
+        pendingPairings={qq.pendingPairings}
+        knownTargets={qq.knownTargets}
+        dmPlaceholder={t('settings.channels.qq.addDmPlaceholder')}
+        groupPlaceholder={t('settings.channels.qq.addGroupPlaceholder')}
+        onPatchAccess={(access) => applyPatch({ access })}
+      />
+
+      <Section
+        title={t('settings.channels.behavior.title')}
+        description={t('settings.channels.behavior.desc')}
+      >
+        <Row
+          label={t('settings.channels.behavior.mirrorLabel')}
+          hint={t('settings.channels.qq.mirrorHint')}
+        >
+          <Toggle
+            checked={qq.settings.mirrorToDesktop}
+            onChange={(mirrorToDesktop) => void applyPatch({ mirrorToDesktop })}
+            label={t('settings.channels.behavior.mirrorLabel')}
+          />
+        </Row>
+
+        <Row
+          label={t('settings.channels.qq.markdownLabel')}
+          hint={t('settings.channels.qq.markdownHint')}
+        >
+          <Toggle
+            checked={qq.settings.markdownEnabled}
+            onChange={(markdownEnabled) => void applyPatch({ markdownEnabled })}
+            label={t('settings.channels.qq.markdownLabel')}
+          />
+        </Row>
+      </Section>
+
+      <ChannelTargetsSection
+        channelId="qq"
+        targets={qq.knownTargets}
+        emptyText={t('settings.channels.qq.targetsEmpty')}
+      />
+    </div>
+  );
+}
+
 function GitHubChannelDetail({
   github,
   onChannelsUpdate,
@@ -2873,6 +3173,7 @@ const CHANNEL_PAGE_LABEL_KEY: Record<ChannelView['id'], string> = {
   slack: 'settings.page.channelSlack',
   wecom: 'settings.page.channelWecom',
   telegram: 'settings.page.channelTelegram',
+  qq: 'settings.page.channelQQ',
   github: 'settings.page.channelGitHub',
 };
 
@@ -2979,6 +3280,10 @@ export function ChannelsPage({
 
       {activeChannel?.id === 'telegram' ? (
         <TelegramChannelDetail telegram={activeChannel} onChannelsUpdate={handleChannelsUpdate} />
+      ) : null}
+
+      {activeChannel?.id === 'qq' ? (
+        <QQChannelDetail qq={activeChannel} onChannelsUpdate={handleChannelsUpdate} />
       ) : null}
 
       {activeChannel?.id === 'github' ? (

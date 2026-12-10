@@ -11,6 +11,7 @@ describe('ChannelBrandIcon', () => {
       'slack',
       'wecom',
       'telegram',
+      'qq',
       'github',
     ];
     for (const id of ids) {

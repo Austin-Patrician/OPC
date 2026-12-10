@@ -15,6 +15,8 @@ import type {
   SlackChannelSettingsView,
   TelegramChannelSettingsPatch,
   TelegramChannelSettingsView,
+  QQChannelSettingsPatch,
+  QQChannelSettingsView,
   WeComChannelSettingsPatch,
   WeComChannelSettingsView,
 } from '@opc/shared/domain';
@@ -31,6 +33,8 @@ const WECOM_CONFIG_KEY = 'channels.wecom.config';
 const WECOM_SECRET_KEY = 'channels.wecom.secret';
 const TELEGRAM_CONFIG_KEY = 'channels.telegram.config';
 const TELEGRAM_BOT_TOKEN_KEY = 'channels.telegram.botToken';
+const QQ_CONFIG_KEY = 'channels.qq.config';
+const QQ_SECRET_KEY = 'channels.qq.secret';
 const GITHUB_CONFIG_KEY = 'channels.github.config';
 const GITHUB_TOKEN_KEY = 'channels.github.token';
 const GITHUB_NOTIFICATIONS_TOKEN_KEY = 'channels.github.notificationsToken';
@@ -58,6 +62,10 @@ export interface WeComInternalConfig extends WeComChannelSettingsView {
 
 export interface TelegramInternalConfig extends TelegramChannelSettingsView {
   botToken: string;
+}
+
+export interface QQInternalConfig extends QQChannelSettingsView {
+  appSecret: string;
 }
 
 export interface GitHubInternalConfig extends GitHubChannelSettingsView {
@@ -103,6 +111,15 @@ interface StoredTelegramConfig {
   apiBaseUrl?: string;
   mirrorToDesktop?: boolean;
   typingAction?: boolean;
+  access?: Partial<ChannelAccessConfig>;
+}
+
+interface StoredQQConfig {
+  enabled?: boolean;
+  appId?: string;
+  sandbox?: boolean;
+  markdownEnabled?: boolean;
+  mirrorToDesktop?: boolean;
   access?: Partial<ChannelAccessConfig>;
 }
 
@@ -593,6 +610,80 @@ export class ChannelStore {
       typingAction:
         typeof stored.typingAction === 'boolean' ? stored.typingAction : true,
       access: normalizeAccess(stored.access),
+    };
+  }
+
+  getQQConfig(): QQInternalConfig {
+    const stored = this.readJson<StoredQQConfig>(QQ_CONFIG_KEY, {});
+    const appSecret = this.readEncryptedSecret(QQ_SECRET_KEY);
+    return {
+      enabled: typeof stored.enabled === 'boolean' ? stored.enabled : false,
+      appId: typeof stored.appId === 'string' ? stored.appId.trim() : '',
+      hasAppSecret: appSecret.length > 0,
+      appSecret,
+      sandbox: typeof stored.sandbox === 'boolean' ? stored.sandbox : false,
+      markdownEnabled:
+        typeof stored.markdownEnabled === 'boolean' ? stored.markdownEnabled : true,
+      mirrorToDesktop:
+        typeof stored.mirrorToDesktop === 'boolean' ? stored.mirrorToDesktop : true,
+      access: normalizeAccess(stored.access),
+    };
+  }
+
+  getQQSettingsView(): QQChannelSettingsView {
+    const full = this.getQQConfig();
+    return {
+      enabled: full.enabled,
+      appId: full.appId,
+      hasAppSecret: full.hasAppSecret,
+      sandbox: full.sandbox,
+      markdownEnabled: full.markdownEnabled,
+      mirrorToDesktop: full.mirrorToDesktop,
+      access: full.access,
+    };
+  }
+
+  updateQQConfig(patch: QQChannelSettingsPatch): { connectionChanged: boolean } {
+    const current = this.getQQConfig();
+    const nextEnabled = typeof patch.enabled === 'boolean' ? patch.enabled : current.enabled;
+    const nextAppId = typeof patch.appId === 'string' ? patch.appId.trim() : current.appId;
+    const nextSandbox = typeof patch.sandbox === 'boolean' ? patch.sandbox : current.sandbox;
+    const nextMarkdownEnabled =
+      typeof patch.markdownEnabled === 'boolean'
+        ? patch.markdownEnabled
+        : current.markdownEnabled;
+    const nextMirror =
+      typeof patch.mirrorToDesktop === 'boolean'
+        ? patch.mirrorToDesktop
+        : current.mirrorToDesktop;
+    const nextAccess = normalizeAccess({
+      ...current.access,
+      ...(patch.access ?? {}),
+    });
+
+    let secretChanged = false;
+    if (patch.appSecret !== undefined) {
+      const nextSecret = patch.appSecret.trim();
+      secretChanged = nextSecret !== current.appSecret;
+      this.writeEncryptedSecret(QQ_SECRET_KEY, nextSecret);
+    }
+
+    const storedPayload: StoredQQConfig = {
+      enabled: nextEnabled,
+      appId: nextAppId,
+      sandbox: nextSandbox,
+      markdownEnabled: nextMarkdownEnabled,
+      mirrorToDesktop: nextMirror,
+      access: nextAccess,
+    };
+    this.writeSetting(QQ_CONFIG_KEY, JSON.stringify(storedPayload));
+
+    return {
+      connectionChanged:
+        nextEnabled !== current.enabled ||
+        nextAppId !== current.appId ||
+        nextSandbox !== current.sandbox ||
+        secretChanged,
     };
   }
 

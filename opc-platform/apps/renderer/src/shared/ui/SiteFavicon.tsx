@@ -7,6 +7,7 @@ import figmaSvg from '@/shared/icons/mcp/figma-color.svg';
 import firecrawlSvg from '@/shared/icons/mcp/firecrawl-color.svg';
 import slackSvg from '@/shared/icons/channels/slack.svg';
 import telegramSvg from '@/shared/icons/channels/telegram.svg';
+import qqSvg from '@/shared/icons/channels/qq.svg';
 import { cn } from '@/shared/lib/cn';
 
 const MAX_FAVICON_CACHE_ENTRIES = 200;
@@ -34,6 +35,7 @@ const BUILTIN_DOMAIN_ASSETS: readonly { suffixes: readonly string[]; icon: Built
   { suffixes: ['work.weixin.qq.com'], icon: { type: 'img', src: wecomSvg } },
   { suffixes: ['slack.com'], icon: { type: 'img', src: slackSvg } },
   { suffixes: ['t.me', 'telegram.org'], icon: { type: 'img', src: telegramSvg } },
+  { suffixes: ['qq.com'], icon: { type: 'img', src: qqSvg } },
   { suffixes: ['figma.com'], icon: { type: 'img', src: figmaSvg } },
   { suffixes: ['firecrawl.dev'], icon: { type: 'img', src: firecrawlSvg } },
 ];

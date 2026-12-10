@@ -534,6 +534,7 @@
       "channelSlack": "Slack",
       "channelWecom": "WeCom",
       "channelTelegram": "Telegram",
+      "channelQQ": "QQ Bot",
       "channelGitHub": "GitHub",
       "remote": "Android Remote",
       "triage": "Event routing",
@@ -1720,8 +1721,8 @@
       "classifierNoChoices": "No classifier is enabled yet: enable one under Settings → Models → Decision, or this step will be skipped."
     },
     "channels": {
-      "description": "Connect Buddy to Feishu / Lark, DingTalk, Slack, WeCom, Telegram, and GitHub. Receive messages or Issue/PR updates, keep same-thread context via threadKey passthrough, and use built-in GitHub tools anywhere.",
-      "extensibilityNote": "Plugin-based channel architecture: Feishu WebSocket, DingTalk Stream, Slack Socket Mode, WeCom AI Bot WebSocket, Telegram Long Polling, and GitHub Conditional Polling + Tools are built in today.",
+      "description": "Connect Buddy to Feishu / Lark, DingTalk, Slack, WeCom, Telegram, QQ Bot, and GitHub. Receive messages or Issue/PR updates, keep same-thread context via threadKey passthrough, and use built-in GitHub tools anywhere.",
+      "extensibilityNote": "Plugin-based channel architecture: Feishu WebSocket, DingTalk Stream, Slack Socket Mode, WeCom AI Bot WebSocket, Telegram Long Polling, QQ Bot Gateway, and GitHub Conditional Polling + Tools are built in today.",
       "overview": {
         "configured": "Credentials configured",
         "unconfigured": "Not configured yet",
@@ -1878,6 +1879,34 @@
         "typingLabel": "Show \"typing…\" indicator on receive",
         "typingHint": "Default on: refreshes Telegram's native typing action every 4 seconds while Buddy works in DMs, groups, or Forum Topics.",
         "targetsEmpty": "No active Telegram chats recorded yet. Send /start in a DM or @mention your bot in a group to populate this list."
+      },
+      "qq": {
+        "title": "QQ Official Bot (WebSocket Gateway)",
+        "subtitle": "Connects outbound to QQ Open Platform's official WebSocket Gateway for C2C DMs and group @mentions with zero public domain or account ban risk.",
+        "enableToggle": "Enable QQ Bot channel",
+        "botIdentity": "Connected bot",
+        "guideTitle": "4-step QQ Open Platform setup guide",
+        "guideHint": "Expand for AppID / AppSecret & event intent setup",
+        "step1": "Open QQ Open Platform (q.qq.com), create a Bot app, and copy its AppID and AppSecret (ClientSecret).",
+        "step2": "Enable DM & Group @mention capabilities (GROUP_AND_C2C_EVENT: C2C_MESSAGE_CREATE & GROUP_AT_MESSAGE_CREATE).",
+        "step3": "If your bot is still in testing, toggle Sandbox Mode on below and configure your test group/user allowlist in the QQ console.",
+        "step4": "Click \"Test connection\" to verify Gateway handshake, toggle on the switch, and DM or @mention your bot in QQ.",
+        "platformLimitsTip": "Platform note: QQ passive replies use an incrementing msg_seq within the validity window (~60m/4 replies in DM, ~5m/5 replies in groups); proactive pushes (schedules/alerts) are strictly capped by Tencent's wakeup & quota policies.",
+        "appId": "AppID",
+        "appIdPlaceholder": "Paste your QQ Bot AppID",
+        "appSecret": "AppSecret (ClientSecret)",
+        "secretSavedHint": "AppSecret is encrypted in your OS keychain and never echoed back. Leave blank to keep unchanged.",
+        "secretEmptyHint": "No AppSecret saved yet.",
+        "secretSavedPlaceholder": "•••••••• (saved securely; leave empty to keep)",
+        "secretPlaceholder": "Paste your QQ Bot AppSecret",
+        "sandboxLabel": "Use Sandbox Environment",
+        "sandboxHint": "Enable during pre-release testing (uses sandbox.api.sgroup.qq.com); turn off once published to production.",
+        "markdownLabel": "Send replies as Markdown",
+        "markdownHint": "Default on (msg_type=2); disable to fall back to clean plain text (msg_type=0) if Markdown formatting is restricted.",
+        "addDmPlaceholder": "Enter QQ user OpenID (user_openid)",
+        "addGroupPlaceholder": "Enter QQ group OpenID (group_openid)",
+        "mirrorHint": "Keep inbound QQ requests and Buddy's external replies visible in your desktop Assistant stream.",
+        "targetsEmpty": "No active QQ chats recorded yet. DM or @mention your bot in QQ to populate this list."
       },
       "github": {
         "title": "GitHub (Conditional Polling + Built-in Tools)",

@@ -5,6 +5,7 @@ import dingtalkSvg from '@/shared/icons/mcp/钉钉.svg';
 import wecomSvg from '@/shared/icons/mcp/企业微信.svg';
 import slackSvg from '@/shared/icons/channels/slack.svg';
 import telegramSvg from '@/shared/icons/channels/telegram.svg';
+import qqSvg from '@/shared/icons/channels/qq.svg';
 import remoteSvg from '@/shared/icons/channels/remote.svg';
 
 export type ChannelBrandId = ChannelView['id'] | 'remote';
@@ -15,6 +16,7 @@ const CHANNEL_ICON_SRC: Record<Exclude<ChannelBrandId, 'github'>, string> = {
   slack: slackSvg,
   wecom: wecomSvg,
   telegram: telegramSvg,
+  qq: qqSvg,
   remote: remoteSvg,
 };
 
