@@ -81,40 +81,37 @@ flowchart LR
 
 ## 真实场景案例
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <strong>1. 生活代办：帮我点杯咖啡，算好券只等你扫码</strong>
-      <br />
-      <sub>一句话交代后在后台完成选品与优惠计算（原价 ¥20 → 券减 ¥3.40 → 实付 ¥16.60），仅在最后支付环节弹出干净的微信扫码卡片，随时可一句话取消订单。</sub>
-      <br /><br />
-      <img src="./opc-platform/vedios/buddy_case_buy_coffee.jpg" alt="瑞幸咖啡点单与微信扫码支付确认卡片（已脱敏）" width="100%" />
-    </td>
-    <td width="50%" valign="top">
-      <strong>2. 多模态创作：一句话直出角色三视图设定稿</strong>
-      <br />
-      <sub>自动完成生图并在对话流内直接交付 1536×1024 <code>front / side / back</code> 全身三视图，同时贴心提示是否需要继续提取色号清单或调整造型。</sub>
-      <br /><br />
-      <img src="./opc-platform/vedios/buddy_case_generate_photo.png" alt="角色三视图设定图对话直出" width="100%" />
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <strong>3. AI 视频生成：文生视频成品直接在对话内播放</strong>
-      <br />
-      <sub>按自然语言描述完成 10 秒 864×496（24fps H.264）文生视频，生成完毕直接内嵌播放器供试看，并附带核验后的视频规格摘要。</sub>
-      <br /><br />
-      <img src="./opc-platform/vedios/buddy_case_generate_video.png" alt="AI 文生视频在对话内直接嵌入播放器" width="100%" />
-    </td>
-    <td width="50%" valign="top">
-      <strong>4. 长文档排版交付：内置 PDF 全功能预览</strong>
-      <br />
-      <sub>把复杂行程策划排版成 32 页图文并茂的《美西自驾 10 天》PDF 报告；点击成品卡片即可在应用内唤出缩略图导航、缩放与一键保存预览器。</sub>
-      <br /><br />
-      <img src="./opc-platform/vedios/buddy_preview_pdf_media.png" alt="应用内内置 PDF 预览器查看 32 页自驾攻略" width="100%" />
-    </td>
-  </tr>
-</table>
+### 1. 生活代办：帮我点杯咖啡，算好券只等你扫码
+
+一句话交代后，Buddy 在后台完成选品与优惠计算（原价 ¥20 → 券减 ¥3.40 → 实付 ¥16.60），仅在最后支付环节弹出干净的微信扫码卡片；如果临时改变主意，也能一句话随时取消订单。
+
+<div align="center">
+  <img src="./opc-platform/vedios/buddy_case_buy_coffee.png" alt="瑞幸咖啡点单与微信扫码支付确认卡片（已脱敏）" width="860" />
+</div>
+
+### 2. 多模态创作：一句话直出角色三视图设定稿
+
+自动完成生图并在对话流内直接交付 1536×1024 `front / side / back` 全身三视图，同时主动提示是否需要继续提取色号清单或微调造型细节。
+
+<div align="center">
+  <img src="./opc-platform/vedios/buddy_case_generate_photo.png" alt="角色三视图设定图对话直出" width="860" />
+</div>
+
+### 3. AI 视频生成：文生视频成品直接在对话内播放
+
+按自然语言描述生成 10 秒 864×496（24fps H.264）文生视频，生成完毕直接内嵌播放器供试看，并附带核验后的视频规格摘要。
+
+<div align="center">
+  <img src="./opc-platform/vedios/buddy_case_generate_video.png" alt="AI 文生视频在对话内直接嵌入播放器" width="860" />
+</div>
+
+### 4. 长文档排版交付：内置 PDF 全功能预览
+
+把复杂行程策划排版成 32 页图文并茂的《美西自驾 10 天》PDF 报告；点击成品卡片即可在应用内唤出缩略图导航、缩放与一键保存预览器。
+
+<div align="center">
+  <img src="./opc-platform/vedios/buddy_preview_pdf_media.png" alt="应用内内置 PDF 预览器查看 32 页自驾攻略" width="860" />
+</div>
 
 ---
 
@@ -132,18 +129,19 @@ flowchart LR
 
 所有对话和后台任务生成的文件与视觉素材会自动按来源任务聚合到 **产出库**，支持按 **Files（文档数据）** 与 **Media（媒体画廊）** 分类检索、预览与批量管理，不再淹没在漫长的聊天记录里。
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <div align="center"><sub><strong>Files（文档与结构化数据视图）</strong></sub></div>
-      <img src="./opc-platform/vedios/buddy_library_files.png" alt="产出库 Files 文档列表视图" width="100%" />
-    </td>
-    <td width="50%" valign="top">
-      <div align="center"><sub><strong>Media（图片与地图素材画廊）</strong></sub></div>
-      <img src="./opc-platform/vedios/buddy_library_media.png" alt="产出库 Media 媒体画廊视图" width="100%" />
-    </td>
-  </tr>
-</table>
+<div align="center">
+  <img src="./opc-platform/vedios/buddy_library_files.png" alt="产出库 Files 文档列表视图" width="860" />
+  <br />
+  <sub><strong>Files（文档与结构化数据视图）</strong></sub>
+</div>
+
+<br />
+
+<div align="center">
+  <img src="./opc-platform/vedios/buddy_library_media.png" alt="产出库 Media 媒体画廊视图" width="860" />
+  <br />
+  <sub><strong>Media（图片与地图素材画廊）</strong></sub>
+</div>
 
 ### 手机远程协同（Buddy Mobile）
 
@@ -153,12 +151,12 @@ flowchart LR
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="./opc-platform/vedios/buddy_phone_chat.jpg" alt="Buddy Mobile 手机端对话与语音交互界面" width="270" />
+      <img src="./opc-platform/vedios/buddy_phone_chat.png" alt="Buddy Mobile 手机端对话与语音交互界面" width="270" />
       <br />
       <sub><strong>手机端对话</strong>：语音输入、朗读与桌面工具联动</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="./opc-platform/vedios/buddy_phone_library.jpg" alt="Buddy Mobile 手机端产出库文档列表" width="270" />
+      <img src="./opc-platform/vedios/buddy_phone_library.png" alt="Buddy Mobile 手机端产出库文档列表" width="270" />
       <br />
       <sub><strong>手机端产出库</strong>：随时查阅桌面生成的分析报告</sub>
     </td>

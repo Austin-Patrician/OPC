@@ -81,40 +81,37 @@ flowchart LR
 
 ## Real-World Cases
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <strong>1. Everyday Errand: Order Coffee & Surface Only the Payment QR</strong>
-      <br />
-      <sub>Ask in one sentence; Buddy picks the drink and applies coupons in the background (¥20 → -¥3.40 coupon → ¥16.60), then surfaces a clean WeChat Pay QR card for final scan confirmation—and cancels cleanly if you change your mind.</sub>
-      <br /><br />
-      <img src="./opc-platform/vedios/buddy_case_buy_coffee.jpg" alt="Luckin Coffee order flow with masked WeChat Pay QR confirmation card" width="100%" />
-    </td>
-    <td width="50%" valign="top">
-      <strong>2. Visual Creation: Inline 3-View Character Turnaround Sheet</strong>
-      <br />
-      <sub>Generates a crisp 1536×1024 <code>front / side / back</code> character turnaround sheet straight into the chat thread, complete with follow-up options to extract color palettes or iterate on details.</sub>
-      <br /><br />
-      <img src="./opc-platform/vedios/buddy_case_generate_photo.png" alt="Three-view character turnaround generated inline in chat" width="100%" />
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <strong>3. AI Video Generation: Playable Text-to-Video Right Inside Chat</strong>
-      <br />
-      <sub>Turns a descriptive prompt into a verified 10-second 864×496 (24fps H.264) clip embedded directly inside an inline media player for instant playback.</sub>
-      <br /><br />
-      <img src="./opc-platform/vedios/buddy_case_generate_video.png" alt="AI text-to-video deliverable with embedded inline player" width="100%" />
-    </td>
-    <td width="50%" valign="top">
-      <strong>4. Long-Form Deliverables: Built-In PDF Viewer & Reader</strong>
-      <br />
-      <sub>Compiles multi-day travel research into a formatted 32-page PDF guide with custom cover art, ready to browse page-by-page with thumbnails, zoom controls, and one-click export inside the app.</sub>
-      <br /><br />
-      <img src="./opc-platform/vedios/buddy_preview_pdf_media.png" alt="Built-in multi-page PDF previewer showing a 32-page travel guide" width="100%" />
-    </td>
-  </tr>
-</table>
+### 1. Everyday Errand: Order Coffee & Surface Only the Payment QR
+
+Ask in one sentence; Buddy picks the drink and applies coupons in the background (¥20 → -¥3.40 coupon → ¥16.60), then surfaces a clean WeChat Pay QR card for final scan confirmation—and cancels cleanly if you change your mind.
+
+<div align="center">
+  <img src="./opc-platform/vedios/buddy_case_buy_coffee.png" alt="Luckin Coffee order flow with masked WeChat Pay QR confirmation card" width="860" />
+</div>
+
+### 2. Visual Creation: Inline 3-View Character Turnaround Sheet
+
+Generates a crisp 1536×1024 `front / side / back` character turnaround sheet straight into the chat thread, complete with follow-up options to extract color palettes or iterate on details.
+
+<div align="center">
+  <img src="./opc-platform/vedios/buddy_case_generate_photo.png" alt="Three-view character turnaround generated inline in chat" width="860" />
+</div>
+
+### 3. AI Video Generation: Playable Text-to-Video Right Inside Chat
+
+Turns a descriptive prompt into a verified 10-second 864×496 (24fps H.264) clip embedded directly inside an inline media player for instant playback.
+
+<div align="center">
+  <img src="./opc-platform/vedios/buddy_case_generate_video.png" alt="AI text-to-video deliverable with embedded inline player" width="860" />
+</div>
+
+### 4. Long-Form Deliverables: Built-In PDF Viewer & Reader
+
+Compiles multi-day travel research into a formatted 32-page PDF guide with custom cover art, ready to browse page-by-page with thumbnails, zoom controls, and one-click export inside the app.
+
+<div align="center">
+  <img src="./opc-platform/vedios/buddy_preview_pdf_media.png" alt="Built-in multi-page PDF previewer showing a 32-page travel guide" width="860" />
+</div>
 
 ---
 
@@ -132,18 +129,19 @@ Configure one-time reminders or weekday/daily/weekly/monthly routines—such as 
 
 Every generated document, structured dataset, and visual asset from past conversations is automatically indexed by source task inside the **Library**, split cleanly between **Files** and a visual **Media** gallery.
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <div align="center"><sub><strong>Files (Reports, JSON & Research Documents)</strong></sub></div>
-      <img src="./opc-platform/vedios/buddy_library_files.png" alt="Library Files view showing task-grouped outputs" width="100%" />
-    </td>
-    <td width="50%" valign="top">
-      <div align="center"><sub><strong>Media (Generated Images, Maps & Visual Assets)</strong></sub></div>
-      <img src="./opc-platform/vedios/buddy_library_media.png" alt="Library Media visual grid view" width="100%" />
-    </td>
-  </tr>
-</table>
+<div align="center">
+  <img src="./opc-platform/vedios/buddy_library_files.png" alt="Library Files view showing task-grouped outputs" width="860" />
+  <br />
+  <sub><strong>Files (Reports, JSON &amp; Research Documents)</strong></sub>
+</div>
+
+<br />
+
+<div align="center">
+  <img src="./opc-platform/vedios/buddy_library_media.png" alt="Library Media visual grid view" width="860" />
+  <br />
+  <sub><strong>Media (Generated Images, Maps &amp; Visual Assets)</strong></sub>
+</div>
 
 ### Mobile Companion (`Buddy Mobile`)
 
@@ -153,14 +151,14 @@ With **Buddy Mobile** (`apps/mobile`, Capacitor Android) connected over LAN or o
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="./opc-platform/vedios/buddy_phone_chat.jpg" alt="Buddy Mobile chat view with voice controls and desktop sync" width="270" />
+      <img src="./opc-platform/vedios/buddy_phone_chat.png" alt="Buddy Mobile chat view with voice controls and desktop sync" width="270" />
       <br />
-      <sub><strong>Mobile Chat</strong>: Voice, TTS read-aloud & live desktop handoff</sub>
+      <sub><strong>Mobile Chat</strong>: Voice, TTS read-aloud &amp; live desktop handoff</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="./opc-platform/vedios/buddy_phone_library.jpg" alt="Buddy Mobile Files library view" width="270" />
+      <img src="./opc-platform/vedios/buddy_phone_library.png" alt="Buddy Mobile Files library view" width="270" />
       <br />
-      <sub><strong>Mobile Library</strong>: Read desktop reports & notes on the go</sub>
+      <sub><strong>Mobile Library</strong>: Read desktop reports &amp; notes on the go</sub>
     </td>
   </tr>
 </table>
