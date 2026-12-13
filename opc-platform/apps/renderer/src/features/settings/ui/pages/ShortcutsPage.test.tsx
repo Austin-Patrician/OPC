@@ -23,6 +23,8 @@ describe('ShortcutsPage settings module', () => {
       expect(html).toContain(navGroup);
       expect(html).toContain(viewGroup);
       expect(html).toContain(builtinTitle);
+      expect(html).toContain(locale === 'zh-CN' ? '开始 / 结束语音录音' : 'Start / stop voice recording');
+      expect(html).toContain(locale === 'zh-CN' ? '录音中结束并发送' : 'Finish voice recording &amp; send');
       expect(html).not.toMatch(/shortcuts\.[a-z]/i);
       expect(html).not.toContain('{{name}}');
     },

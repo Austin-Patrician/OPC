@@ -1170,6 +1170,23 @@ dialog.opc-native-dialog::backdrop {
     border-color 160ms ease,
     box-shadow 160ms ease;
 }
+@media (prefers-reduced-motion: no-preference) {
+  .buddy-composer-bar {
+    transition:
+      background-color 160ms ease,
+      border-color 160ms ease,
+      box-shadow 160ms ease,
+      border-radius 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+}
+.buddy-composer-bar.buddy-composer-voice-pill {
+  border-radius: 999px;
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-composer-focus);
+}
+.buddy-composer-bar.buddy-composer-voice-pill .buddy-composer-drop-hint {
+  border-radius: 999px;
+}
 .buddy-composer-bar:focus-within {
   border-color: var(--border-strong);
   background: var(--surface);
@@ -1363,6 +1380,49 @@ dialog.opc-native-dialog::backdrop {
     background: var(--accent-hover);
     box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 0%, transparent);
   }
+}
+.buddy-voice-cancel-button {
+  background: transparent;
+  color: var(--text-tertiary);
+}
+.buddy-voice-cancel-button:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+.buddy-voice-stop-button {
+  background: color-mix(in srgb, var(--text-primary) 11%, var(--surface-muted));
+  color: var(--text-primary);
+}
+.buddy-voice-stop-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-primary) 17%, var(--surface-muted));
+}
+[data-theme='dark'] .buddy-voice-stop-button {
+  background: rgb(255 255 255 / 14%);
+}
+[data-theme='dark'] .buddy-voice-stop-button:hover:not(:disabled) {
+  background: rgb(255 255 255 / 21%);
+}
+.buddy-voice-send-button {
+  background: color-mix(in srgb, var(--accent) 24%, var(--surface));
+  color: var(--text-primary);
+}
+.buddy-voice-send-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 34%, var(--surface));
+}
+[data-theme='dark'] .buddy-voice-send-button {
+  background: color-mix(in srgb, var(--accent) 36%, var(--surface-muted));
+  color: var(--text-primary);
+}
+[data-theme='dark'] .buddy-voice-send-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 48%, var(--surface-muted));
+}
+.buddy-voice-cancel-button:focus-visible,
+.buddy-voice-stop-button:focus-visible,
+.buddy-voice-send-button:focus-visible,
+.buddy-composer-icon:focus-visible,
+.buddy-send-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .buddy-send-button {
   background: var(--primary-btn-bg);

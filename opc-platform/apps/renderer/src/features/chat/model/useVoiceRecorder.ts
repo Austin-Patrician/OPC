@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SpeechStreamEvent, SpeechStreamMode } from '@opc/shared/domain';
 import { emitBuddySignal } from '@/shared/ui/buddyEvents';
-import { startPcmCapture } from './pcmCapture';
+import { startPcmCapture, type AudioWaveformSampler } from './pcmCapture';
 
 export type VoiceRecorderState = 'idle' | 'connecting' | 'recording' | 'transcribing';
+
+export interface VoiceStopResult {
+  ok: boolean;
+  cancelled: boolean;
+}
 
 /** Extended streaming window (3 minutes) without intermediate timeout pressure. */
 const MAX_RECORDING_MS = 180_000;
@@ -38,6 +43,7 @@ export function useVoiceRecorder({
   const sessionIdRef = useRef<string | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const stopCaptureRef = useRef<(() => Promise<void>) | null>(null);
+  const samplerRef = useRef<AudioWaveformSampler | null>(null);
   const unsubscribeRef = useRef<(() => void) | null>(null);
   const timerRef = useRef<number | null>(null);
   const cancelledRef = useRef(false);
@@ -70,6 +76,7 @@ export function useVoiceRecorder({
     }
     const stopCapture = stopCaptureRef.current;
     stopCaptureRef.current = null;
+    samplerRef.current = null;
     if (stopCapture) {
       await stopCapture().catch(() => undefined);
     }
@@ -97,35 +104,43 @@ export function useVoiceRecorder({
     callbacksRef.current.onStreamEnd?.();
   }, [cleanupSubscription, releaseLocalAudio, setRecorderState]);
 
-  const stop = useCallback(async () => {
+  const stop = useCallback(async (): Promise<VoiceStopResult> => {
     if (stateRef.current === 'connecting') {
       await cancel();
-      return;
+      return { ok: false, cancelled: true };
     }
-    if (stateRef.current !== 'recording') return;
+    if (stateRef.current !== 'recording') {
+      return { ok: false, cancelled: false };
+    }
 
     const sessionId = sessionIdRef.current;
     setRecorderState('transcribing');
     emitBuddySignal({ kind: 'voice', state: 'transcribing', level: 0 });
     await releaseLocalAudio();
 
+    let ok = true;
     try {
       if (sessionId) {
         const res = await window.opc?.speech?.stopStream(sessionId);
-        if (res && !res.ok && res.error) {
-          callbacksRef.current.onError(res.error);
+        if (res && !res.ok) {
+          ok = false;
+          if (res.error) callbacksRef.current.onError(res.error);
         }
       }
     } catch (error) {
+      ok = false;
       callbacksRef.current.onError(error instanceof Error ? error.message : String(error));
     } finally {
-      sessionIdRef.current = null;
-      cleanupSubscription();
-      emitBuddySignal({ kind: 'voice', state: 'idle', level: 0 });
-      setMode(null);
-      setRecorderState('idle');
-      callbacksRef.current.onStreamEnd?.();
+      if (!cancelledRef.current) {
+        sessionIdRef.current = null;
+        cleanupSubscription();
+        emitBuddySignal({ kind: 'voice', state: 'idle', level: 0 });
+        setMode(null);
+        setRecorderState('idle');
+        callbacksRef.current.onStreamEnd?.();
+      }
     }
+    return { ok: ok && !cancelledRef.current, cancelled: cancelledRef.current };
   }, [cancel, cleanupSubscription, releaseLocalAudio, setRecorderState]);
 
   const stopRef = useRef(stop);
@@ -210,6 +225,11 @@ export function useVoiceRecorder({
             emitBuddySignal({ kind: 'voice', state: 'recording', level });
           }
         },
+        onSamplerReady: (sampler) => {
+          if (localActive && !cancelledRef.current) {
+            samplerRef.current = sampler;
+          }
+        },
       });
 
       if (cancelledRef.current) {
@@ -266,5 +286,5 @@ export function useVoiceRecorder({
     [cleanupSubscription, releaseLocalAudio],
   );
 
-  return { state, mode, start, stop, cancel };
+  return { state, mode, samplerRef, start, stop, cancel };
 }

@@ -277,10 +277,12 @@
     },
     "speech": {
       "connecting": "Connecting voice stream…",
-      "recording": "Recording — click to stop",
-      "streamingRealtime": "Live streaming — speak naturally, click to stop",
-      "streamingChunked": "Phrase streaming — pauses commit automatically, click to stop",
-      "stopRecording": "Finish voice input",
+      "recording": "Recording",
+      "stopRecording": "Stop recording & keep text",
+      "stopAndSend": "Stop recording & send",
+      "cancelRecording": "Cancel recording",
+      "emptyTranscript": "No speech detected",
+      "waveformAriaLabel": "Live voice waveform",
       "transcribing": "Finalizing transcript…",
       "transcribeFailed": "Transcription failed",
       "noAsr": "No speech-recognition model configured (Settings → Models → Voice)",
@@ -2780,8 +2782,8 @@
         "desc": "Open the file picker to attach files in Chat."
       },
       "toggleVoice": {
-        "label": "Start / stop voice input",
-        "desc": "Toggle microphone recording when an ASR voice model is configured."
+        "label": "Start / stop voice recording",
+        "desc": "Start microphone recording in Chat when an ASR model is configured; press again to stop and keep the transcript."
       },
       "stopGeneration": {
         "label": "Stop generation / task",
@@ -2843,9 +2845,13 @@
         "label": "Recall previous messages",
         "desc": "Cycle through previously sent messages when the caret is at the start."
       },
+      "voiceSend": {
+        "label": "Finish voice recording & send",
+        "desc": "Press Enter while recording to finish transcribing and send immediately."
+      },
       "escape": {
-        "label": "Close modal / stop reply",
-        "desc": "Dismiss active popovers or stop an active reply from the composer."
+        "label": "Close modal / cancel voice / stop reply",
+        "desc": "Dismiss active popovers, cancel active voice recording (restoring your prior draft), or stop an active reply from the composer."
       }
     }
   },

@@ -28,7 +28,7 @@ import { buttonClass, Note, PageHeader, Row, Section, StatusBadge, Toggle } from
 const GROUPS: readonly ShortcutGroup[] = ['chat', 'navigation', 'view'];
 
 interface BuiltinGesture {
-  id: 'send' | 'newline' | 'history' | 'escape';
+  id: 'send' | 'newline' | 'history' | 'voiceSend' | 'escape';
   tokens: (mac: boolean) => string[];
 }
 
@@ -36,6 +36,7 @@ const BUILTIN_GESTURES: readonly BuiltinGesture[] = [
   { id: 'send', tokens: (mac) => [mac ? '↵' : 'Enter'] },
   { id: 'newline', tokens: (mac) => [mac ? '⇧' : 'Shift', mac ? '↵' : 'Enter'] },
   { id: 'history', tokens: () => ['↑', '↓'] },
+  { id: 'voiceSend', tokens: (mac) => [mac ? '↵' : 'Enter'] },
   { id: 'escape', tokens: () => ['Esc'] },
 ];
 

@@ -277,10 +277,12 @@
     },
     "speech": {
       "connecting": "正在建立语音连接…",
-      "recording": "录音中，点击停止",
-      "streamingRealtime": "实时流式识别中，边说边出字 · 点击停止",
-      "streamingChunked": "分句识别中，停顿自动出字 · 点击停止",
-      "stopRecording": "结束语音输入并收尾",
+      "recording": "正在录音",
+      "stopRecording": "结束录音并填入输入框",
+      "stopAndSend": "结束录音并发送",
+      "cancelRecording": "取消录音",
+      "emptyTranscript": "未识别到语音内容",
+      "waveformAriaLabel": "实时语音音波",
       "transcribing": "正在收尾转写…",
       "transcribeFailed": "语音转写失败",
       "noAsr": "未配置语音识别模型（设置 → 模型 → Voice）",
@@ -2780,8 +2782,8 @@
         "desc": "在对话页直接打开系统文件选择对话框上传附件。"
       },
       "toggleVoice": {
-        "label": "开始 / 停止语音输入",
-        "desc": "配置语音识别模型后，一键开始录音或结束转写。"
+        "label": "开始 / 结束语音录音",
+        "desc": "配置语音识别模型后，在对话页一键开始录音；录音中再按一次结束并回填输入框。"
       },
       "stopGeneration": {
         "label": "停止当前生成 / 执行",
@@ -2843,9 +2845,13 @@
         "label": "召回历史消息",
         "desc": "光标位于输入框开头时，上下切换此前发送过的消息。"
       },
+      "voiceSend": {
+        "label": "录音中结束并发送",
+        "desc": "语音录音期间按回车，自动完成收尾转写并直接发送消息。"
+      },
       "escape": {
-        "label": "关闭弹窗 / 停止生成",
-        "desc": "关闭当前打开的弹窗，或在输入框聚焦且正在生成时立即停止。"
+        "label": "关闭弹窗 / 取消录音 / 停止生成",
+        "desc": "关闭当前打开的弹窗、取消进行中的语音录音（还原原草稿），或在输入框聚焦且正在生成时立即停止。"
       }
     }
   },

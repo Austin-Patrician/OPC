@@ -24,7 +24,8 @@ import { useResolvedFestivalTheme } from '@/shared/theme/useResolvedFestivalThem
 import { ComposerFestivalSurface } from './ComposerFestivalSurface';
 import { appendShortcutHint } from '@/shared/shortcuts/matcher';
 import { subscribeShortcutCommand } from '@/shared/shortcuts/shortcutEvents';
-import { useEffectiveShortcuts } from '@/shared/shortcuts/useShortcuts';
+import { useEffectiveShortcuts, useShortcuts } from '@/shared/shortcuts/useShortcuts';
+import { VoiceWaveformBar } from './VoiceWaveformBar';
 
 /** Maximum visible rows before the composer starts scrolling. */
 const MAX_COMPOSER_ROWS = 6;
@@ -54,12 +55,19 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
   const [dragging, setDragging] = useState(false);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [stopIntent, setStopIntent] = useState<'draft' | 'send' | null>(null);
   const [sendBurstNonce, setSendBurstNonce] = useState(0);
   const festivalTheme = useResolvedFestivalTheme();
   const lastTypingSignalRef = useRef(0);
   const textRef = useRef('');
   textRef.current = text;
+  const attachmentsRef = useRef<ChatAttachmentRef[]>(attachments);
+  attachmentsRef.current = attachments;
   const voiceDraftRef = useRef<LiveVoiceDraftState | null>(null);
+  const preVoiceTextRef = useRef<string | null>(null);
+  const stopIntentRef = useRef<'draft' | 'send' | null>(null);
+  const voiceBarRef = useRef<HTMLDivElement>(null);
+  const wasVoicePillRef = useRef(false);
 
   useEffect(() => {
     if (!voiceError) return;
@@ -80,23 +88,6 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
     input.style.height = `${Math.min(input.scrollHeight, maxHeight)}px`;
     input.style.overflowY = input.scrollHeight > maxHeight ? 'auto' : 'hidden';
   }, []);
-
-  useLayoutEffect(() => {
-    resizeInput();
-  }, [text, resizeInput]);
-
-  useEffect(() => {
-    const input = inputRef.current;
-    if (!input || typeof ResizeObserver === 'undefined') return undefined;
-    let lastWidth = input.clientWidth;
-    const observer = new ResizeObserver(() => {
-      if (input.clientWidth === lastWidth) return;
-      lastWidth = input.clientWidth;
-      resizeInput();
-    });
-    observer.observe(input);
-    return () => observer.disconnect();
-  }, [resizeInput]);
 
   const [asrConfigured, setAsrConfigured] = useState(false);
   useEffect(() => {
@@ -197,6 +188,9 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
   );
 
   const handleVoiceStreamStart = useCallback(() => {
+    if (preVoiceTextRef.current === null) {
+      preVoiceTextRef.current = textRef.current;
+    }
     voiceDraftRef.current = createLiveVoiceDraft(
       textRef.current,
       inputRef.current?.selectionStart,
@@ -205,7 +199,9 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
     setHistoryIndex(null);
     setHistoryDraft('');
     setVoiceError(null);
-    inputRef.current?.focus();
+    if (textRef.current.length > 0) {
+      inputRef.current?.focus();
+    }
   }, []);
 
   const handleVoicePartial = useCallback(
@@ -224,7 +220,13 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
 
   const handleVoiceStreamEnd = useCallback(() => {
     voiceDraftRef.current = null;
-    inputRef.current?.focus();
+    window.requestAnimationFrame(() => {
+      const input = inputRef.current;
+      if (!input) return;
+      input.focus();
+      const len = textRef.current.length;
+      input.setSelectionRange(len, len);
+    });
   }, []);
 
   const handleVoiceError = useCallback((message: string) => setVoiceError(message), []);
@@ -235,7 +237,37 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
     onStreamEnd: handleVoiceStreamEnd,
     onError: handleVoiceError,
   });
+  const voicePhase = voice.state === 'idle' ? null : voice.state;
+  const isVoiceActive = voicePhase !== null;
+  const isVoicePill = isVoiceActive && text.length === 0;
   const canSend = text.trim().length > 0 || attachments.length > 0;
+
+  useLayoutEffect(() => {
+    if (!isVoicePill) resizeInput();
+  }, [text, isVoicePill, resizeInput]);
+
+  useEffect(() => {
+    if (isVoicePill) return undefined;
+    const input = inputRef.current;
+    if (!input || typeof ResizeObserver === 'undefined') return undefined;
+    let lastWidth = input.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (input.clientWidth === lastWidth) return;
+      lastWidth = input.clientWidth;
+      resizeInput();
+    });
+    observer.observe(input);
+    return () => observer.disconnect();
+  }, [isVoicePill, resizeInput]);
+
+  useEffect(() => {
+    if (isVoicePill && !wasVoicePillRef.current) {
+      // Keep keyboard focus inside the composer pill when textarea collapses,
+      // without focusing an individual action button so plain Enter sends cleanly.
+      voiceBarRef.current?.focus();
+    }
+    wasVoicePillRef.current = isVoicePill;
+  }, [isVoicePill]);
 
   const appendAttachments = useCallback((incoming: readonly ChatAttachmentRef[]) => {
     setAttachments((current) => {
@@ -285,30 +317,96 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
     if (refs.length > 0) appendAttachments(refs);
   }, [appendAttachments]);
 
+  const sendDraftNow = useCallback(
+    (rawText: string, outgoingAttachments: readonly ChatAttachmentRef[]): boolean => {
+      const value = rawText.trim();
+      if (!value && outgoingAttachments.length === 0) return false;
+      onSend(value, [], [...outgoingAttachments]);
+      emitBuddySignal({ kind: 'sent' });
+      if (festivalTheme !== 'none') {
+        setSendBurstNonce((count) => count + 1);
+      }
+      textRef.current = '';
+      setText('');
+      setAttachments([]);
+      resetHistory();
+      window.requestAnimationFrame(() => inputRef.current?.focus());
+      return true;
+    },
+    [festivalTheme, onSend],
+  );
+
+  const startVoice = useCallback(() => {
+    setVoiceError(null);
+    if (!asrConfigured) {
+      setVoiceError(t('chat.speech.noAsr'));
+      return;
+    }
+    if (voice.state !== 'idle') return;
+    preVoiceTextRef.current = textRef.current;
+    stopIntentRef.current = null;
+    setStopIntent(null);
+    void voice.start();
+  }, [asrConfigured, t, voice]);
+
+  const stopVoiceToDraft = useCallback(async () => {
+    if (voice.state !== 'recording' && voice.state !== 'connecting') return;
+    setVoiceError(null);
+    stopIntentRef.current = 'draft';
+    setStopIntent('draft');
+    preVoiceTextRef.current = null;
+    await voice.stop();
+    stopIntentRef.current = null;
+    setStopIntent(null);
+  }, [voice]);
+
+  const stopVoiceAndSend = useCallback(async () => {
+    if (voice.state !== 'recording') return;
+    setVoiceError(null);
+    stopIntentRef.current = 'send';
+    setStopIntent('send');
+    preVoiceTextRef.current = null;
+    const result = await voice.stop();
+    const intent = stopIntentRef.current;
+    stopIntentRef.current = null;
+    setStopIntent(null);
+    if (result.cancelled || intent !== 'send') return;
+    const sent = sendDraftNow(textRef.current, attachmentsRef.current);
+    if (!sent && result.ok) {
+      setVoiceError(t('chat.speech.emptyTranscript'));
+    }
+  }, [sendDraftNow, t, voice]);
+
+  const cancelVoice = useCallback(async () => {
+    if (voice.state === 'idle') return;
+    setVoiceError(null);
+    stopIntentRef.current = null;
+    setStopIntent(null);
+    voiceDraftRef.current = null;
+    const restore = preVoiceTextRef.current;
+    preVoiceTextRef.current = null;
+    await voice.cancel();
+    if (restore !== null) {
+      textRef.current = restore;
+      setText(restore);
+    }
+  }, [voice]);
+
   const submit = () => {
-    const value = text.trim();
-    if (!value && attachments.length === 0) return;
-    if (voice.state !== 'idle') {
-      voiceDraftRef.current = null;
-      void voice.cancel();
+    if (voice.state === 'recording') {
+      void stopVoiceAndSend();
+      return;
     }
-    onSend(value, [], attachments);
-    emitBuddySignal({ kind: 'sent' });
-    if (festivalTheme !== 'none') {
-      setSendBurstNonce((count) => count + 1);
-    }
-    setText('');
-    setAttachments([]);
-    resetHistory();
-    inputRef.current?.focus();
+    if (voice.state !== 'idle') return;
+    sendDraftNow(textRef.current, attachmentsRef.current);
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) return;
     if (event.key === 'Escape') {
-      if (voice.state === 'recording' || voice.state === 'connecting') {
+      if (voice.state !== 'idle') {
         event.preventDefault();
-        void voice.stop();
+        void cancelVoice();
         return;
       }
       if (busy && onStop) {
@@ -318,7 +416,7 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
       }
     }
     if (event.key === 'Enter') {
-      // Shift+Enter inserts a newline; plain Enter sends.
+      // Shift+Enter inserts a newline; plain Enter sends (or finishes voice & sends).
       if (event.shiftKey) return;
       event.preventDefault();
       submit();
@@ -367,11 +465,13 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
 
   const shortcuts = useEffectiveShortcuts();
 
-  const toggleVoice = () => {
-    setVoiceError(null);
-    if (voice.state === 'recording' || voice.state === 'connecting') void voice.stop();
-    else if (voice.state === 'idle' && asrConfigured) void voice.start();
-  };
+  const toggleVoice = useCallback(() => {
+    if (voice.state === 'recording' || voice.state === 'connecting') {
+      void stopVoiceToDraft();
+    } else if (voice.state === 'idle') {
+      startVoice();
+    }
+  }, [startVoice, stopVoiceToDraft, voice.state]);
 
   const openAttachmentPicker = useCallback(() => {
     setAttachmentError(null);
@@ -383,13 +483,23 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
 
   const toggleVoiceRef = useRef(toggleVoice);
   toggleVoiceRef.current = toggleVoice;
+  const stopVoiceAndSendRef = useRef(stopVoiceAndSend);
+  stopVoiceAndSendRef.current = stopVoiceAndSend;
+  const cancelVoiceRef = useRef(cancelVoice);
+  cancelVoiceRef.current = cancelVoice;
+  const voiceStateRef = useRef(voice.state);
+  voiceStateRef.current = voice.state;
   const openAttachmentPickerRef = useRef(openAttachmentPicker);
   openAttachmentPickerRef.current = openAttachmentPicker;
 
   useEffect(() => {
     return subscribeShortcutCommand((command) => {
       if (command === 'focus-composer') {
-        inputRef.current?.focus();
+        if (voiceStateRef.current !== 'idle' && textRef.current.length === 0) {
+          voiceBarRef.current?.focus();
+        } else {
+          inputRef.current?.focus();
+        }
       } else if (command === 'attach-files') {
         openAttachmentPickerRef.current();
       } else if (command === 'toggle-voice') {
@@ -398,12 +508,52 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
     });
   }, []);
 
+  // Recording-state keyboard gestures work anywhere in Chat, even when textarea is collapsed or unfocused.
+  useEffect(() => {
+    if (!isVoiceActive) return undefined;
+    const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (useShortcuts.getState().recording) return;
+      if (document.querySelector('[role="dialog"], dialog[open]')) return;
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        void cancelVoiceRef.current();
+        return;
+      }
+
+      if (event.key === 'Enter' && voiceStateRef.current === 'recording') {
+        // Let focused buttons/links handle native Enter activation instead of hijacking them.
+        const target = event.target instanceof HTMLElement ? event.target : null;
+        if (target && target !== inputRef.current && target.closest('button, a, [role="button"]')) {
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        void stopVoiceAndSendRef.current();
+      }
+    };
+    window.addEventListener('keydown', onWindowKeyDown);
+    return () => window.removeEventListener('keydown', onWindowKeyDown);
+  }, [isVoiceActive]);
+
+  const voiceStatusAnnouncement =
+    voice.state === 'connecting'
+      ? t('chat.speech.connecting')
+      : voice.state === 'recording'
+        ? t('chat.speech.recording')
+        : voice.state === 'transcribing'
+          ? t('chat.speech.transcribing')
+          : '';
+
   return (
     <div className="buddy-composer-wrap shrink-0 px-6 pt-1 pb-5">
       {attachments.length > 0 ? <AttachmentTray attachments={attachments} withExtraMargin={festivalTheme !== 'none'} onRemove={(id) => setAttachments((current) => current.filter((item) => item.id !== id))} /> : null}
       {attachmentError ? <div className="buddy-attachment-error mx-auto mb-2 w-full max-w-[760px]" role="status">{attachmentError}</div> : null}
       <div
-        className={`buddy-composer-bar mx-auto flex w-full max-w-[760px] flex-col rounded-[20px] ${dragging ? 'buddy-composer-dragging' : ''}`}
+        className={`buddy-composer-bar mx-auto flex w-full max-w-[760px] flex-col ${isVoicePill ? 'buddy-composer-voice-pill rounded-full' : 'rounded-[20px]'} ${isVoiceActive ? 'buddy-composer-recording' : ''} ${dragging ? 'buddy-composer-dragging' : ''}`}
         onDragOver={(event) => {
           event.preventDefault();
           if (!dragging) {
@@ -427,133 +577,173 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
         <ComposerFestivalSurface festivalTheme={festivalTheme} sendBurstNonce={sendBurstNonce} />
         {dragging ? <div className="buddy-composer-drop-hint" aria-hidden="true"><Paperclip size={15} />松开即可添加附件</div> : null}
         <input ref={fileInputRef} type="file" multiple hidden onChange={(event) => { void addFiles([...event.target.files ?? []]); event.currentTarget.value = ''; }} />
-        <textarea
-          ref={inputRef}
-          rows={1}
-          value={text}
-          onChange={(event) => {
-            const nextValue = event.target.value;
-            if (voiceDraftRef.current) {
-              voiceDraftRef.current = rebaseLiveVoiceDraft(voiceDraftRef.current, nextValue);
-            }
-            setText(nextValue);
-            const now = Date.now();
-            if (nextValue.length > 0 && now - lastTypingSignalRef.current >= 600) {
-              lastTypingSignalRef.current = now;
-              emitBuddySignal({ kind: 'typing' });
-            }
-            // Editing a recalled message turns it into a fresh draft.
-            if (historyIndex !== null) {
-              setHistoryIndex(null);
-              setHistoryDraft(nextValue);
-            }
-          }}
-          onKeyDown={onKeyDown}
-          onPaste={(event) => { const files = [...event.clipboardData.files]; const withPath = files.filter((file) => Boolean((file as File & { path?: string }).path)); if (withPath.length) { event.preventDefault(); void addFiles(withPath); } else { const item = [...event.clipboardData.items].find((entry) => entry.kind === 'file'); if (item) { event.preventDefault(); const blob = item.getAsFile(); if (blob) { if (blob.size > MAX_CHAT_ATTACHMENT_BYTES) { setAttachmentError('单个附件不能超过 100MB'); return; } setAttachmentError(null); void blob.arrayBuffer().then((bytes) => window.opc!.chat.materializeClipboardAttachment({ name: blob.name || `pasted-${Date.now()}`, mimeType: blob.type, bytes })).then((ref) => appendAttachments([ref])).catch((error) => setAttachmentError(error instanceof Error ? error.message : String(error))); } } } }}
-          autoFocus
-          placeholder={inputPlaceholder}
-          aria-label={inputPlaceholder}
-          className="buddy-composer-input relative z-10 w-full min-w-0 resize-none bg-transparent px-4 pt-3.5 pb-1.5 text-[14.5px] leading-[1.55] outline-none"
-        />
-        <div className="relative z-10 flex items-center justify-between gap-2 px-2.5 pt-1 pb-2.5">
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={openAttachmentPicker}
-              title={appendShortcutHint(t('chat.action.attach'), shortcuts.attachFiles)}
-              aria-label={t('chat.action.attach')}
-              className="buddy-composer-icon size-8 rounded-lg text-ink-tertiary hover:bg-surface-hover hover:text-ink"
-            >
-              <Paperclip size={17} strokeWidth={1.8} />
-            </button>
-            <button
-              type="button"
-              onClick={toggleVoice}
-              disabled={!asrConfigured || voice.state === 'transcribing'}
-              title={
-                asrConfigured
-                  ? appendShortcutHint(
-                      t(
-                        voice.state === 'recording' || voice.state === 'connecting'
-                          ? 'chat.speech.stopRecording'
-                          : 'chat.action.voice',
-                      ),
-                      shortcuts.toggleVoice,
-                    )
-                  : t('chat.speech.noAsr')
+        {!isVoicePill ? (
+          <textarea
+            ref={inputRef}
+            rows={1}
+            value={text}
+            onChange={(event) => {
+              const nextValue = event.target.value;
+              if (voiceDraftRef.current) {
+                voiceDraftRef.current = rebaseLiveVoiceDraft(voiceDraftRef.current, nextValue);
               }
-              aria-label={
-                asrConfigured
-                  ? t(
-                      voice.state === 'recording' || voice.state === 'connecting'
-                        ? 'chat.speech.stopRecording'
-                        : 'chat.action.voice',
-                    )
-                  : t('chat.speech.noAsr')
+              setText(nextValue);
+              const now = Date.now();
+              if (nextValue.length > 0 && now - lastTypingSignalRef.current >= 600) {
+                lastTypingSignalRef.current = now;
+                emitBuddySignal({ kind: 'typing' });
               }
-              aria-pressed={voice.state === 'recording' || voice.state === 'connecting'}
-              className={`buddy-composer-icon buddy-mic-button flex size-8 shrink-0 items-center justify-center rounded-lg ${voice.state === 'recording' ? 'buddy-recording-button' : ''} disabled:cursor-not-allowed disabled:opacity-35`}
-            >
-              {voice.state === 'transcribing' || voice.state === 'connecting' ? (
-                <LoaderCircle className="animate-spin" size={17} />
-              ) : voice.state === 'recording' ? (
-                <Square size={15} fill="currentColor" />
-              ) : (
+              // Editing a recalled message turns it into a fresh draft.
+              if (historyIndex !== null) {
+                setHistoryIndex(null);
+                setHistoryDraft(nextValue);
+              }
+            }}
+            onKeyDown={onKeyDown}
+            onPaste={(event) => { const files = [...event.clipboardData.files]; const withPath = files.filter((file) => Boolean((file as File & { path?: string }).path)); if (withPath.length) { event.preventDefault(); void addFiles(withPath); } else { const item = [...event.clipboardData.items].find((entry) => entry.kind === 'file'); if (item) { event.preventDefault(); const blob = item.getAsFile(); if (blob) { if (blob.size > MAX_CHAT_ATTACHMENT_BYTES) { setAttachmentError('单个附件不能超过 100MB'); return; } setAttachmentError(null); void blob.arrayBuffer().then((bytes) => window.opc!.chat.materializeClipboardAttachment({ name: blob.name || `pasted-${Date.now()}`, mimeType: blob.type, bytes })).then((ref) => appendAttachments([ref])).catch((error) => setAttachmentError(error instanceof Error ? error.message : String(error))); } } } }}
+            autoFocus
+            placeholder={inputPlaceholder}
+            aria-label={inputPlaceholder}
+            className="buddy-composer-input relative z-10 w-full min-w-0 resize-none bg-transparent px-4 pt-3.5 pb-1.5 text-[14.5px] leading-[1.55] outline-none"
+          />
+        ) : null}
+
+        {voicePhase ? (
+          <div
+            ref={voiceBarRef}
+            tabIndex={-1}
+            role="group"
+            aria-label={t('chat.speech.waveformAriaLabel')}
+            className={`buddy-voice-bar relative z-10 flex items-center gap-2 outline-none ${isVoicePill ? 'min-h-[54px] px-3 py-2' : 'px-2.5 pt-1 pb-2.5'}`}
+          >
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={openAttachmentPicker}
+                title={appendShortcutHint(t('chat.action.attach'), shortcuts.attachFiles)}
+                aria-label={t('chat.action.attach')}
+                className="buddy-composer-icon relative size-8 rounded-full text-ink-tertiary hover:bg-surface-hover hover:text-ink"
+              >
+                <Paperclip size={17} strokeWidth={1.8} />
+                {attachments.length > 0 ? (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-1.5 right-1.5 size-1.5 rounded-full bg-accent"
+                  />
+                ) : null}
+              </button>
+              <button
+                type="button"
+                onClick={() => void cancelVoice()}
+                title={`${t('chat.speech.cancelRecording')} (Esc)`}
+                aria-label={t('chat.speech.cancelRecording')}
+                className="buddy-voice-cancel-button flex size-8 shrink-0 items-center justify-center rounded-full transition"
+              >
+                <X size={16} strokeWidth={2} />
+              </button>
+            </div>
+
+            <VoiceWaveformBar
+              phase={voicePhase}
+              samplerRef={voice.samplerRef}
+              className="mx-1"
+            />
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void stopVoiceToDraft()}
+                disabled={voicePhase === 'transcribing'}
+                title={appendShortcutHint(t('chat.speech.stopRecording'), shortcuts.toggleVoice)}
+                aria-label={t('chat.speech.stopRecording')}
+                className="buddy-voice-stop-button flex size-9 shrink-0 items-center justify-center rounded-full transition disabled:cursor-default disabled:opacity-50"
+              >
+                {voicePhase === 'transcribing' && stopIntent === 'draft' ? (
+                  <LoaderCircle className="animate-spin" size={15} />
+                ) : (
+                  <Square size={12} fill="currentColor" strokeWidth={2} />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => void stopVoiceAndSend()}
+                disabled={voicePhase !== 'recording'}
+                title={`${t('chat.speech.stopAndSend')} (Enter)`}
+                aria-label={t('chat.speech.stopAndSend')}
+                className="buddy-voice-send-button flex size-9 shrink-0 items-center justify-center rounded-full transition disabled:cursor-default disabled:opacity-45"
+              >
+                {voicePhase === 'transcribing' && stopIntent === 'send' ? (
+                  <LoaderCircle className="animate-spin" size={16} />
+                ) : (
+                  <ArrowUp size={17} strokeWidth={2.2} />
+                )}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="relative z-10 flex items-center justify-between gap-2 px-2.5 pt-1 pb-2.5">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={openAttachmentPicker}
+                title={appendShortcutHint(t('chat.action.attach'), shortcuts.attachFiles)}
+                aria-label={t('chat.action.attach')}
+                className="buddy-composer-icon size-8 rounded-lg text-ink-tertiary hover:bg-surface-hover hover:text-ink"
+              >
+                <Paperclip size={17} strokeWidth={1.8} />
+              </button>
+              <button
+                type="button"
+                onClick={toggleVoice}
+                disabled={!asrConfigured}
+                title={
+                  asrConfigured
+                    ? appendShortcutHint(t('chat.action.voice'), shortcuts.toggleVoice)
+                    : t('chat.speech.noAsr')
+                }
+                aria-label={asrConfigured ? t('chat.action.voice') : t('chat.speech.noAsr')}
+                aria-pressed={false}
+                className="buddy-composer-icon buddy-mic-button flex size-8 shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-35"
+              >
                 <Mic size={17} strokeWidth={1.8} />
+              </button>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {busy && onStop && !canSend ? (
+                <button
+                  type="button"
+                  onClick={onStop}
+                  title={appendShortcutHint('停止当前执行', shortcuts.stopGeneration)}
+                  aria-label="停止当前执行"
+                  className="flex size-8 shrink-0 items-center justify-center rounded-full bg-danger text-white shadow-card transition hover:opacity-90"
+                >
+                  <Square size={12} fill="currentColor" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={submit}
+                  disabled={!canSend}
+                  title={busy ? '发送并立即打断/调整当前执行' : t('common.send')}
+                  aria-label={t('common.send')}
+                  className="buddy-send-button flex size-8 shrink-0 items-center justify-center rounded-full transition disabled:cursor-default disabled:opacity-35 disabled:shadow-none"
+                >
+                  <ArrowUp size={16} strokeWidth={2.3} />
+                </button>
               )}
-            </button>
+            </div>
           </div>
-          <div className="flex items-center gap-1.5">
-            {busy && onStop && !canSend ? (
-              <button
-                type="button"
-                onClick={onStop}
-                title={appendShortcutHint('停止当前执行', shortcuts.stopGeneration)}
-                aria-label="停止当前执行"
-                className="flex size-8 shrink-0 items-center justify-center rounded-full bg-danger text-white shadow-card transition hover:opacity-90"
-              >
-                <Square size={12} fill="currentColor" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={submit}
-                disabled={!canSend}
-                title={busy ? '发送并立即打断/调整当前执行' : t('common.send')}
-                aria-label={t('common.send')}
-                className="buddy-send-button flex size-8 shrink-0 items-center justify-center rounded-full transition disabled:cursor-default disabled:opacity-35 disabled:shadow-none"
-              >
-                <ArrowUp size={16} strokeWidth={2.3} />
-              </button>
-            )}
-          </div>
-        </div>
+        )}
       </div>
-      {voice.state !== 'idle' || voiceError ? (
-        <div className="mx-auto mt-2 flex w-full max-w-[760px] items-center gap-3 px-2 text-[11px]" aria-live="polite">
-          {voiceError ? <span className="text-danger">{voiceError}</span> : null}
-          {voice.state === 'connecting' ? (
-            <span className="text-ink-tertiary">{t('chat.speech.connecting')}</span>
-          ) : null}
-          {voice.state === 'recording' ? (
-            <span className="text-accent-ink">
-              {voice.mode === 'realtime'
-                ? t('chat.speech.streamingRealtime')
-                : t('chat.speech.streamingChunked')}
-            </span>
-          ) : null}
-          {voice.state === 'transcribing' ? (
-            <span className="text-ink-tertiary">{t('chat.speech.transcribing')}</span>
-          ) : null}
-          {voice.state === 'recording' || voice.state === 'connecting' ? (
-            <button
-              type="button"
-              onClick={() => void voice.cancel()}
-              className="text-ink-tertiary underline-offset-2 hover:text-ink hover:underline"
-            >
-              {t('common.cancel')}
-            </button>
-          ) : null}
+      <span className="sr-only" aria-live="polite">
+        {voiceStatusAnnouncement}
+      </span>
+      {voiceError ? (
+        <div
+          className="mx-auto mt-2 flex w-full max-w-[760px] items-center gap-2 px-2 text-[11px] text-danger"
+          role="alert"
+        >
+          <span>{voiceError}</span>
         </div>
       ) : null}
     </div>
