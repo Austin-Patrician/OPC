@@ -35,6 +35,9 @@ export default defineConfig({
       outDir: resolve(__dirname, 'out/main'),
       minify: true,
       rollupOptions: {
+        // Optional native performance addons inside `ssh2` are wrapped in try/catch
+        // with pure-JS OpenSSL fallbacks; keep them external so bundling never fails.
+        external: ['cpu-features', /\.node$/],
         input: {
           index: resolve(__dirname, 'apps/main/src/index.ts'),
           // Watchdog 是**独立进程**（`docs/v2/11-watchdog-spec.md` W2），所以它

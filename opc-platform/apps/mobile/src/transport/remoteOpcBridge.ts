@@ -507,6 +507,9 @@ export class RemoteOpcBridge {
               this.host = { ...this.host, tier: wire.tier };
               savePairedHost(this.host);
             }
+            if (Array.isArray(wire.endpoints) && wire.endpoints.length > 0) {
+              this.syncHostEndpoints(wire.endpoints);
+            }
             this.setPhase('connected', null);
             this.startPingLoop();
             return;
@@ -573,6 +576,12 @@ export class RemoteOpcBridge {
       return;
     }
     if (frame.type === 'event') {
+      if (frame.topic === 'host:endpoints') {
+        const payload = frame.payload as { endpoints?: unknown } | null;
+        if (payload && Array.isArray(payload.endpoints)) {
+          this.syncHostEndpoints(payload.endpoints);
+        }
+      }
       const listeners = this.eventListeners.get(frame.topic);
       if (!listeners) return;
       for (const listener of listeners) {
@@ -656,6 +665,32 @@ export class RemoteOpcBridge {
       waiter.reject(error);
     }
     this.pendingRpcs.clear();
+  }
+
+  private syncHostEndpoints(rawEndpoints: readonly unknown[]): void {
+    if (!this.host) return;
+    const valid = rawEndpoints.filter((ep): ep is RemoteEndpoint => {
+      if (!ep || typeof ep !== 'object') return false;
+      const candidate = ep as Partial<RemoteEndpoint>;
+      if (candidate.kind === 'lan' || candidate.kind === 'custom') {
+        return typeof candidate.url === 'string' && /^https?:\/\//i.test(candidate.url);
+      }
+      if (candidate.kind === 'relay') {
+        return (
+          typeof candidate.url === 'string' &&
+          /^wss?:\/\//i.test(candidate.url) &&
+          typeof candidate.roomId === 'string' &&
+          Boolean(candidate.roomId.trim())
+        );
+      }
+      return false;
+    });
+    if (valid.length === 0) return;
+    const next = mergeEndpoints(valid, []);
+    if (JSON.stringify(next) === JSON.stringify(this.host.endpoints)) return;
+    this.host = { ...this.host, endpoints: next };
+    savePairedHost(this.host);
+    this.emitState();
   }
 
   private setPhase(phase: ConnectionPhase, error: string | null): void {

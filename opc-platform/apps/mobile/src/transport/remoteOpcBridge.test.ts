@@ -122,4 +122,44 @@ describe('RemoteOpcBridge uploadAttachment resilience', () => {
       45_000,
     );
   });
+
+  it('auto-syncs newly deployed relay endpoints pushed via host:endpoints without re-pairing', () => {
+    const bridge = new RemoteOpcBridge();
+    const internal = bridge as unknown as {
+      host: {
+        hostId: string;
+        hostName: string;
+        hostSignPub: string;
+        tier: 'standard';
+        endpoints: Array<{ kind: string; url: string; roomId?: string }>;
+        pairedAt: number;
+      };
+      handleDecryptedFrame: (frame: unknown) => void;
+    };
+    internal.host = {
+      hostId: 'host-sync-1',
+      hostName: 'Desktop',
+      hostSignPub: 'pub',
+      tier: 'standard',
+      endpoints: [{ kind: 'lan', url: 'http://192.168.1.5:18790' }],
+      pairedAt: Date.now(),
+    };
+
+    internal.handleDecryptedFrame({
+      type: 'event',
+      topic: 'host:endpoints',
+      seq: 1,
+      payload: {
+        endpoints: [
+          { kind: 'lan', url: 'http://192.168.1.5:18790' },
+          { kind: 'relay', url: 'ws://47.99.1.2:8787', roomId: 'host-sync-1' },
+        ],
+      },
+    });
+
+    expect(internal.host.endpoints).toEqual([
+      { kind: 'lan', url: 'http://192.168.1.5:18790' },
+      { kind: 'relay', url: 'ws://47.99.1.2:8787', roomId: 'host-sync-1' },
+    ]);
+  });
 });

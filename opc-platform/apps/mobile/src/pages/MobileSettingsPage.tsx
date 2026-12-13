@@ -24,9 +24,14 @@ import {
 import { navigateWithTransition } from '../app/mobileNavigation';
 import { useRemote } from '../app/RemoteContext';
 import { MobileBuddyMark } from '../components/MobileBuddyMark';
-import { hapticTap } from '../native/androidBridge';
+import { getMobileAppVersionInfo, hapticTap } from '../native/androidBridge';
 import { mediaUrlCache } from '../shared/mediaUrlCache';
 import { writeLibraryPins } from '../shared/mobileFileActions';
+import {
+  checkMobileUpdate,
+  resolveMobileUpdateDownloadUrl,
+  type MobileUpdateCheckResult,
+} from '../shared/mobileUpdates';
 import {
   useMobileI18n,
   type MobileLanguage,
@@ -120,6 +125,63 @@ export function MobileSettingsPage() {
   const [contextStats, setContextStats] = useState<RouterContextStats | null>(null);
   const [compactStatus, setCompactStatus] = useState<string | null>(null);
   const [cacheStatus, setCacheStatus] = useState<string | null>(null);
+  const [appVersion, setAppVersion] = useState('0.1.0');
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [downloadingUpdate, setDownloadingUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState<MobileUpdateCheckResult | null>(null);
+  const [updateNotice, setUpdateNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    void getMobileAppVersionInfo('0.1.0').then((info) => {
+      if (alive) setAppVersion(info.version);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const handleCheckUpdate = async (refresh = true) => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    setUpdateNotice(null);
+    void hapticTap('light');
+    try {
+      const res = await checkMobileUpdate(bridge, appVersion, refresh);
+      setUpdateResult(res);
+      if (res.error && !res.available) {
+        setUpdateNotice(res.error);
+      } else if (!res.hasUpdate && res.latestVersion) {
+        setUpdateNotice(
+          t(`当前已是最新版本（v${appVersion}）`, `You are up to date (v${appVersion})`),
+        );
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleDownloadUpdate = async () => {
+    if (!updateResult || downloadingUpdate) return;
+    setDownloadingUpdate(true);
+    setUpdateNotice(null);
+    void hapticTap('medium');
+    try {
+      const target = await resolveMobileUpdateDownloadUrl(bridge, updateResult);
+      if (!target) {
+        setUpdateNotice(t('未找到可用的安装包下载地址', 'No download URL available'));
+        return;
+      }
+      setUpdateNotice(
+        target.viaLan
+          ? t('正在通过局域网电脑高速下载安装包…', 'Downloading verified APK over LAN…')
+          : t('正在浏览器打开安装包下载链接…', 'Opening APK download link in browser…'),
+      );
+      window.open(target.url, '_blank', 'noopener,noreferrer');
+    } finally {
+      setDownloadingUpdate(false);
+    }
+  };
   const [tabResetStatus, setTabResetStatus] = useState<string | null>(null);
   const [compacting, setCompacting] = useState(false);
   const [pickerSheet, setPickerSheet] = useState<'size' | 'backdrop' | null>(null);
@@ -850,7 +912,32 @@ export function MobileSettingsPage() {
         ) : null}
 
         <SettingsSectionGroup label={t('应用与安全加密', 'App & security')}>
-          <SettingsInfoRow label={t('应用版本', 'App version')} value="Buddy Mobile 0.1.0" />
+          <SettingsInfoRow
+            label={t('应用版本', 'App version')}
+            value={`Buddy Mobile v${appVersion}`}
+          />
+          <SettingsActionRow
+            label={
+              checkingUpdate
+                ? t('正在检查更新…', 'Checking for updates…')
+                : updateResult?.hasUpdate && updateResult.latestVersion
+                  ? downloadingUpdate
+                    ? t('正在准备安装包…', 'Preparing APK download…')
+                    : t(
+                        `发现新版本 v${updateResult.latestVersion} · 点击下载更新`,
+                        `Update available v${updateResult.latestVersion} · Download`,
+                      )
+                  : t('检查安卓端更新', 'Check for app updates')
+            }
+            tone="accent"
+            onClick={() => {
+              if (updateResult?.hasUpdate) {
+                void handleDownloadUpdate();
+              } else {
+                void handleCheckUpdate(true);
+              }
+            }}
+          />
           <SettingsInfoRow
             label={t('通信加密', 'Encryption')}
             value="ECDH P-256 + AES-256-GCM"
@@ -861,6 +948,12 @@ export function MobileSettingsPage() {
             value={connection.host?.hostName || t('未配对电脑', 'Not paired')}
           />
         </SettingsSectionGroup>
+
+        {updateNotice ? (
+          <div className="px-5 pt-2 text-center text-xs font-medium text-[var(--m-ink-secondary)]">
+            {updateNotice}
+          </div>
+        ) : null}
 
         <SettingsActionRow
           label={t('整理压缩对话上下文', 'Compact conversation context')}

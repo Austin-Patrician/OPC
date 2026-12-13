@@ -1,19 +1,28 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
+  ArrowUpCircle,
   Check,
   Copy,
+  Download,
+  ExternalLink,
   Globe,
+  LoaderCircle,
   MonitorSmartphone,
   QrCode,
   RefreshCw,
+  Server,
   ShieldAlert,
   ShieldCheck,
+  Smartphone,
   Trash2,
   Wifi,
   X,
 } from 'lucide-react';
 import type {
+  AndroidApkReleaseInfo,
+  RelayDeployProfileView,
+  RelayProbeResult,
   RemoteDeviceTierView,
   RemotePairingRequestItem,
   RemotePairingSessionResult,
@@ -32,6 +41,7 @@ import {
   StatusBadge,
   Toggle,
 } from '../kit';
+import { RelayDeployDialog } from './RelayDeployDialog';
 
 const TIER_OPTIONS: readonly { value: RemoteDeviceTierView; label: string }[] = [
   { value: 'standard', label: '标准控制' },
@@ -63,13 +73,23 @@ export function RemoteDevicesPage() {
   const [generatingQr, setGeneratingQr] = useState(false);
   const [pairingAction, setPairingAction] = useState<'approve' | 'reject' | null>(null);
   const [pairingMessage, setPairingMessage] = useState<string | null>(null);
+  const [deployOpen, setDeployOpen] = useState(false);
+  const [deployMode, setDeployMode] = useState<'deploy' | 'upgrade'>('deploy');
+  const [deployProfile, setDeployProfile] = useState<RelayDeployProfileView | null>(null);
+  const [probingRelay, setProbingRelay] = useState(false);
+  const [probeResult, setProbeResult] = useState<RelayProbeResult | null>(null);
+  const [apkInfo, setApkInfo] = useState<AndroidApkReleaseInfo | null>(null);
+  const [preparingApk, setPreparingApk] = useState(false);
+  const [apkQrDataUrl, setApkQrDataUrl] = useState<string | null>(null);
 
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const apkDialogRef = useRef<HTMLDialogElement | null>(null);
   const activeSessionRef = useRef<string | null>(null);
   const seenRequestRef = useRef<string | null>(null);
   const pairingActionRef = useRef<'approve' | 'reject' | null>(null);
   const qrRequestRef = useRef(0);
   const dialogTitleId = useId();
+  const apkDialogTitleId = useId();
 
   const syncDrafts = useCallback((next: RemoteStatusView) => {
     setCustomUrlDraft(next.settings.customEndpointUrl);
@@ -99,6 +119,20 @@ export function RemoteDevicesPage() {
       .finally(() => {
         if (mounted) setLoading(false);
       });
+
+    void api
+      .getRelayDeployProfile?.()
+      .then((profile) => {
+        if (mounted) setDeployProfile(profile);
+      })
+      .catch(() => undefined);
+
+    void api
+      .getAndroidApkInfo?.(false)
+      .then((info) => {
+        if (mounted) setApkInfo(info);
+      })
+      .catch(() => undefined);
 
     const unsubChanged = api.onChanged((next) => {
       if (!mounted) return;
@@ -264,12 +298,83 @@ export function RemoteDevicesPage() {
     window.setTimeout(() => setCopiedCode(false), 1800);
   };
 
+  const handleProbeRelay = async () => {
+    const api = window.opc?.remote;
+    const candidate = relayUrlDraft.trim();
+    if (!api || !candidate || probingRelay) return;
+    setProbingRelay(true);
+    setProbeResult(null);
+    try {
+      const res = await api.probeRelay(candidate);
+      setProbeResult(res);
+    } catch (error) {
+      setProbeResult({
+        ok: false,
+        reachable: false,
+        relayUrl: candidate,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setProbingRelay(false);
+    }
+  };
+
+  const handleOpenApkDownload = async (refresh = false) => {
+    const api = window.opc?.remote;
+    if (!api || preparingApk) return;
+    setPreparingApk(true);
+    setFeedback(null);
+    try {
+      const info = await api.prepareAndroidApkDownload(refresh);
+      setApkInfo(info);
+      if (info.available && (info.lanDownloadUrl || info.githubDownloadUrl)) {
+        const targetUrl = info.lanDownloadUrl ?? info.githubDownloadUrl!;
+        const qr = await QRCode.toDataURL(targetUrl, {
+          width: 280,
+          margin: 4,
+          color: { dark: '#000000', light: '#FFFFFF' },
+        });
+        setApkQrDataUrl(qr);
+        const dialog = apkDialogRef.current;
+        if (dialog && !dialog.open) dialog.showModal();
+      } else {
+        setFeedback({ tone: 'warn', text: info.error ?? '暂未找到可下载的安卓 APK 版本' });
+      }
+    } catch (error) {
+      setFeedback({ tone: 'warn', text: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setPreparingApk(false);
+    }
+  };
+
+  const openDeployWizard = (nextMode: 'deploy' | 'upgrade') => {
+    setDeployMode(nextMode);
+    setDeployOpen(true);
+  };
+
   const settings = status?.settings;
   const currentPairing = pairingSession && status?.pendingPairings.find(
     (request) => request.sessionId === pairingSession.sessionId,
   );
   const canRefreshPairing = !generatingQr && !currentPairing && !pairingAction;
   const onlineCount = status?.onlineDeviceIds.length ?? 0;
+  const bundledRelayVersion = status?.bundledRelayVersion ?? '0.1.0';
+  const relayStatusBadge = (() => {
+    switch (status?.relayState) {
+      case 'connected':
+        return {
+          tone: 'green' as const,
+          label: status.relayVersion ? `已连接 · v${status.relayVersion}` : '已连接',
+        };
+      case 'connecting':
+        return { tone: 'amber' as const, label: '连接中…' };
+      case 'error':
+      case 'disconnected':
+        return { tone: 'red' as const, label: status.relayState === 'error' ? '连接异常' : '已断开' };
+      default:
+        return { tone: 'gray' as const, label: '未配置' };
+    }
+  })();
 
   return (
     <div className="space-y-5">
@@ -279,15 +384,30 @@ export function RemoteDevicesPage() {
         title="手机远程连接（Android）"
         description="让你的安卓手机通过端到端加密（ECDH + AES-256-GCM）安全连接本机 Buddy，随时随地对话、审批、预览成品及远程接管浏览器。模型 API Key 永不离开本机。"
         actions={
-          <button
-            type="button"
-            className={buttonClass.primary}
-            disabled={loading || saving}
-            onClick={() => void generateQr()}
-          >
-            <QrCode size={15} />
-            添加安卓手机
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className={buttonClass.secondary}
+              disabled={loading || preparingApk}
+              onClick={() => void handleOpenApkDownload(false)}
+            >
+              {preparingApk ? <LoaderCircle size={15} className="animate-spin" /> : <Download size={15} />}
+              {preparingApk
+                ? '正在准备 APK…'
+                : apkInfo?.available && apkInfo.version
+                  ? `下载安卓端 v${apkInfo.version}`
+                  : '下载安卓端 APK'}
+            </button>
+            <button
+              type="button"
+              className={buttonClass.primary}
+              disabled={loading || saving}
+              onClick={() => void generateQr()}
+            >
+              <QrCode size={15} />
+              添加安卓手机
+            </button>
+          </div>
         }
       />
 
@@ -417,74 +537,150 @@ export function RemoteDevicesPage() {
       </Section>
 
       <Section
-        title="网络地址与外网穿透（Tailscale / Cloudflare Tunnel / 自建中继）"
-        description="同 Wi-Fi 默认直连；若需在 4G/5G 下远程使用，推荐填入本机的 Tailscale / Cloudflare Tunnel HTTPS 地址，或配置自建 E2EE 中继。"
+        title="外网远程连接（个人 VPS 自建加密中继 · 国内推荐）"
+        description="同 Wi-Fi 下自动局域网直连（<10ms）；出门切 4G/5G 时自动切换至你的个人 VPS 加密中继。裸 IP 即可工作（全链路 E2EE 密文转发，无需购买域名与 ICP 备案），部署后自动同步给已配对手机。"
         action={
-          <button
-            type="button"
-            className={buttonClass.primary}
-            disabled={loading || saving}
-            onClick={() => void handleSaveNetworkFields()}
-          >
-            保存地址设置
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusBadge tone={relayStatusBadge.tone} label={relayStatusBadge.label} />
+            {status?.relayUpdateAvailable ? (
+              <button
+                type="button"
+                className={buttonClass.primary}
+                onClick={() => openDeployWizard('upgrade')}
+              >
+                <ArrowUpCircle size={14} />
+                一键升级至 v{bundledRelayVersion}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className={buttonClass.primary}
+                onClick={() => openDeployWizard(deployProfile ? 'upgrade' : 'deploy')}
+              >
+                <Server size={14} />
+                {deployProfile ? '管理 / 更新 VPS 中继' : '一键部署到我的 VPS'}
+              </button>
+            )}
+          </div>
         }
       >
-        <Row label="本地监听端口" hint="默认 18790；修改后会立即平滑重启远程监听端口">
-          <input
-            type="number"
-            min={1024}
-            max={65535}
-            value={portDraft}
-            onChange={(e) => setPortDraft(e.target.value)}
-            aria-label="本地监听端口"
-            className="h-[30px] w-28 rounded-md border border-line bg-surface px-2.5 text-right font-mono text-sm text-ink outline-none focus:border-accent"
-          />
-        </Row>
-
-        <Row
-          stacked
-          label={
-            <span className="flex items-center gap-1.5">
-              <Globe size={14} className="text-ink-tertiary" />
-              自定义公网地址（推荐：Tailscale / Cloudflare Tunnel / 自建 HTTPS 反代）
-            </span>
-          }
-          hint="留空则仅使用局域网地址。填入后会自动编码进配对二维码，手机切 5G 时自动无缝切换。示例：https://my-pc.tail1234.ts.net"
-        >
-          <input
-            type="url"
-            value={customUrlDraft}
-            onChange={(e) => setCustomUrlDraft(e.target.value)}
-            placeholder="https://buddy.example.ts.net"
-            aria-label="自定义公网地址"
-            className="h-[32px] min-w-0 flex-1 rounded-md border border-line bg-surface px-3 font-mono text-sm text-ink outline-none focus:border-accent"
-          />
-        </Row>
+        {status?.relayUpdateAvailable ? (
+          <div className="px-4 pt-3">
+            <Note tone="info">
+              检测到服务器中继版本为 <code>v{status.relayVersion}</code>，当前桌面端内置最新版本 <code>v{bundledRelayVersion}</code>。点击右上角「一键升级」即可 2 秒热更新，手机端无感自动重连。
+            </Note>
+          </div>
+        ) : null}
 
         <Row
           stacked
           label={
             <span className="flex items-center gap-1.5">
               <Wifi size={14} className="text-ink-tertiary" />
-              E2EE 加密中继地址（可选，部署 services/relay 后填写）
+              E2EE 加密中继地址（推荐：ws://你的服务器IP:8787 或 wss://域名）
             </span>
           }
           hint={
-            status?.relayState && status.relayState !== 'disabled'
-              ? `中继状态：${status.relayState}${status.relayError ? `（${status.relayError}）` : ''}`
-              : '中继服务器仅转发端到端密文帧，无法解密任何聊天内容。示例：wss://relay.example.com'
+            status?.relayError
+              ? `连接提示：${status.relayError}`
+              : deployProfile
+                ? `最近部署主机：${deployProfile.host}:${deployProfile.relayPort}${deployProfile.lastDeployedVersion ? ` · v${deployProfile.lastDeployedVersion}` : ''} · 修改保存后会自动推送给在线已配对手机`
+                : '中继服务器零存储且无法解密任何聊天内容；可直接点击上方「一键部署到我的 VPS」自动完成安装与配置。'
           }
         >
-          <input
-            type="url"
-            value={relayUrlDraft}
-            onChange={(e) => setRelayUrlDraft(e.target.value)}
-            placeholder="wss://relay.example.com"
-            aria-label="E2EE 加密中继地址"
-            className="h-[32px] min-w-0 flex-1 rounded-md border border-line bg-surface px-3 font-mono text-sm text-ink outline-none focus:border-accent"
-          />
+          <div className="flex w-full flex-wrap items-center gap-2">
+            <input
+              type="url"
+              value={relayUrlDraft}
+              onChange={(e) => {
+                setRelayUrlDraft(e.target.value);
+                setProbeResult(null);
+              }}
+              placeholder="ws://47.99.x.x:8787 或 wss://relay.example.com"
+              aria-label="E2EE 加密中继地址"
+              className="h-[32px] min-w-[220px] flex-1 rounded-md border border-line bg-surface px-3 font-mono text-sm text-ink outline-none focus:border-accent"
+            />
+            <button
+              type="button"
+              className={buttonClass.secondary}
+              disabled={!relayUrlDraft.trim() || probingRelay}
+              onClick={() => void handleProbeRelay()}
+            >
+              {probingRelay ? <LoaderCircle size={13} className="animate-spin" /> : <RefreshCw size={13} />}
+              测试连通性
+            </button>
+            <button
+              type="button"
+              className={buttonClass.primary}
+              disabled={loading || saving}
+              onClick={() => void handleSaveNetworkFields()}
+            >
+              保存并应用
+            </button>
+          </div>
+          {probeResult ? (
+            <div
+              role="status"
+              className={`mt-1.5 text-xs ${probeResult.reachable ? 'text-success' : 'text-danger'}`}
+            >
+              {probeResult.reachable
+                ? `连通正常（延迟 ${probeResult.latencyMs ?? '--'} ms${probeResult.version ? ` · v${probeResult.version}` : ''}${probeResult.restricted ? ' · 已开启本机白名单锁定' : ''}）`
+                : probeResult.error}
+            </div>
+          ) : null}
         </Row>
+
+        <details className="border-t border-line px-4 py-3 text-xs">
+          <summary className="cursor-pointer font-medium text-ink-secondary select-none hover:text-ink">
+            高级网络设置（本地端口 / Tailscale / Cloudflare Tunnel / 自建 HTTPS 反代）
+          </summary>
+          <div className="mt-3 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-sm font-medium text-ink">本地监听端口</div>
+                <div className="text-xs text-ink-tertiary">默认 18790；修改后会平滑重启本地监听端口</div>
+              </div>
+              <input
+                type="number"
+                min={1024}
+                max={65535}
+                value={portDraft}
+                onChange={(e) => setPortDraft(e.target.value)}
+                aria-label="本地监听端口"
+                className="h-[30px] w-28 rounded-md border border-line bg-surface px-2.5 text-right font-mono text-sm text-ink outline-none focus:border-accent"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center gap-1.5 text-sm font-medium text-ink">
+                <Globe size={14} className="text-ink-tertiary" />
+                自定义公网地址（可选：Tailscale / Cloudflare Tunnel / 自建反代）
+              </div>
+              <div className="text-xs text-ink-tertiary">
+                如果你已具备 Tailscale 或海外 HTTPS 隧道可填在此处；国内用户优先推荐上方「个人 VPS 加密中继」。
+              </div>
+              <input
+                type="url"
+                value={customUrlDraft}
+                onChange={(e) => setCustomUrlDraft(e.target.value)}
+                placeholder="https://buddy.example.ts.net"
+                aria-label="自定义公网地址"
+                className="mt-1 h-[32px] w-full rounded-md border border-line bg-surface px-3 font-mono text-sm text-ink outline-none focus:border-accent"
+              />
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                className={buttonClass.secondary}
+                disabled={loading || saving}
+                onClick={() => void handleSaveNetworkFields()}
+              >
+                保存高级网络设置
+              </button>
+            </div>
+          </div>
+        </details>
       </Section>
 
       <Section
@@ -623,6 +819,103 @@ export function RemoteDevicesPage() {
           <button type="button" autoFocus className={buttonClass.primary} onClick={closePairingDialog}>
             完成
           </button>
+        </div>
+      </dialog>
+
+      <RelayDeployDialog
+        open={deployOpen}
+        mode={deployMode}
+        bundledVersion={bundledRelayVersion}
+        currentRelayVersion={status?.relayVersion}
+        initialProfile={deployProfile}
+        onClose={() => setDeployOpen(false)}
+        onSuccess={(url) => {
+          setRelayUrlDraft(url);
+          setProbeResult(null);
+          void window.opc?.remote?.getRelayDeployProfile?.().then(setDeployProfile).catch(() => undefined);
+          setFeedback({ tone: 'info', text: `VPS 中继已部署并自动连接：${url}` });
+        }}
+      />
+
+      <dialog
+        ref={apkDialogRef}
+        aria-labelledby={apkDialogTitleId}
+        className="m-auto w-[calc(100%-2rem)] max-w-md rounded-2xl border border-line bg-surface p-0 text-ink shadow-2xl backdrop:bg-black/50 backdrop:backdrop-blur-xs open:flex open:flex-col"
+      >
+        <div className="flex items-center justify-between border-b border-line px-5 py-4">
+          <h1 id={apkDialogTitleId} className="flex items-center gap-2 text-base font-semibold text-ink">
+            <Smartphone size={18} className="text-accent" />
+            扫码安装 / 更新 Buddy Android
+          </h1>
+          <button
+            type="button"
+            aria-label="关闭安卓下载弹窗"
+            onClick={() => apkDialogRef.current?.close()}
+            className={buttonClass.icon}
+          >
+            <X size={15} />
+          </button>
+        </div>
+        <div className="flex flex-col items-center gap-4 px-6 py-5 text-center">
+          <p className="text-xs leading-relaxed text-ink-secondary">
+            安装包已由本机完成下载与 SHA-256 校验。手机连接与电脑相同的 Wi-Fi，用相机或浏览器扫码即可<strong>局域网秒速下载</strong>（无需手机访问 GitHub），覆盖安装保留配对记录。
+          </p>
+          {apkQrDataUrl ? (
+            <div className="flex aspect-square w-full max-w-[260px] items-center justify-center rounded-xl border border-line bg-white p-2 shadow-xs">
+              <img src={apkQrDataUrl} alt="Buddy Android APK 局域网下载二维码" className="size-full object-contain" />
+            </div>
+          ) : null}
+          {apkInfo?.version ? (
+            <div className="w-full space-y-1 rounded-lg bg-surface-muted px-3 py-2 text-left text-xs text-ink-secondary">
+              <div className="flex items-center justify-between">
+                <span>版本</span>
+                <span className="font-mono font-medium text-ink">v{apkInfo.version}</span>
+              </div>
+              {apkInfo.size ? (
+                <div className="flex items-center justify-between">
+                  <span>安装包大小</span>
+                  <span className="font-mono tabular-nums">{(apkInfo.size / (1024 * 1024)).toFixed(2)} MB</span>
+                </div>
+              ) : null}
+              {apkInfo.lanDownloadUrl ? (
+                <div className="truncate pt-1 font-mono text-[10.5px] text-ink-tertiary">
+                  {apkInfo.lanDownloadUrl}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+        <div className="flex items-center justify-between gap-2 border-t border-line px-5 py-3">
+          {apkInfo?.releaseUrl ? (
+            <button
+              type="button"
+              className={buttonClass.secondary}
+              onClick={() => void window.opc?.updates?.openReleasePage(apkInfo.releaseUrl)}
+            >
+              <ExternalLink size={13} />
+              GitHub 发布页
+            </button>
+          ) : (
+            <span />
+          )}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className={buttonClass.secondary}
+              disabled={preparingApk}
+              onClick={() => void handleOpenApkDownload(true)}
+            >
+              <RefreshCw size={13} />
+              检查新版
+            </button>
+            <button
+              type="button"
+              className={buttonClass.primary}
+              onClick={() => apkDialogRef.current?.close()}
+            >
+              关闭
+            </button>
+          </div>
         </div>
       </dialog>
     </div>

@@ -139,6 +139,8 @@ import type { BuddyWindowService } from "../buddy/buddyWindowService";
 import type { ShortcutService } from "../system/shortcutService";
 import type { AppUpdateService } from "../update/updateService";
 import type { RemoteGatewayServer } from "../remote/remoteGatewayServer";
+import type { RelayDeployService } from "../remote/relayDeployService";
+import type { MobileReleaseService } from "../remote/mobileReleaseService";
 import type { RemoteEventHub } from "../remote/eventHub";
 import { isCapabilityTier, type RemoteSettingsPatch } from "@opc/remote-protocol";
 import type { ShortcutSettingsPatch } from "@opc/shared/shortcuts";
@@ -238,6 +240,8 @@ interface RegisterOptions {
   buddy?: BuddyWindowService;
   shortcuts?: ShortcutService;
   remote?: RemoteGatewayServer;
+  relayDeploy?: RelayDeployService;
+  mobileRelease?: MobileReleaseService;
   remoteEventHub?: RemoteEventHub;
 }
 
@@ -290,6 +294,8 @@ export function registerIpc({
   buddy,
   shortcuts,
   remote,
+  relayDeploy,
+  mobileRelease,
   remoteEventHub,
 }: RegisterOptions): () => void {
   // Pending interactive prompts, keyed by prompt id; answered from the renderer.
@@ -2611,6 +2617,34 @@ export function registerIpc({
     });
     ipcMain.handle(IPC.remote.disconnectBrowserTakeover, () => remote.disconnectBrowserTakeover());
   }
+  if (relayDeploy) {
+    ipcMain.handle(IPC.remote.getRelayDeployProfile, () => relayDeploy.getSavedProfile());
+    ipcMain.handle(IPC.remote.getRelayInstallGuide, (_event, raw: unknown) => {
+      const opts =
+        raw && typeof raw === "object"
+          ? (raw as { relayPort?: number; domain?: string; mirrorPrefix?: string })
+          : undefined;
+      return relayDeploy.getInstallGuide(opts);
+    });
+    ipcMain.handle(IPC.remote.deployRelay, (_event, raw: unknown) => {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        throw new Error("remote:deployRelay 参数非法");
+      }
+      return relayDeploy.deploy(raw as Parameters<RelayDeployService["deploy"]>[0]);
+    });
+    ipcMain.handle(IPC.remote.probeRelay, (_event, raw: unknown) => {
+      if (typeof raw !== "string") throw new Error("remote:probeRelay 需要中继地址");
+      return relayDeploy.probeRelay(raw);
+    });
+  }
+  if (mobileRelease) {
+    ipcMain.handle(IPC.remote.getAndroidApkInfo, (_event, raw: unknown) =>
+      mobileRelease.getLatestAndroidApkInfo(Boolean(raw)),
+    );
+    ipcMain.handle(IPC.remote.prepareAndroidApkDownload, (_event, raw: unknown) =>
+      mobileRelease.prepareAndroidApkDownload(Boolean(raw)),
+    );
+  }
 
   return () => {
     for (const channel of [
@@ -2636,6 +2670,12 @@ export function registerIpc({
       IPC.remote.setDeviceTier,
       IPC.remote.revokeDevice,
       IPC.remote.disconnectBrowserTakeover,
+      IPC.remote.getRelayDeployProfile,
+      IPC.remote.getRelayInstallGuide,
+      IPC.remote.deployRelay,
+      IPC.remote.probeRelay,
+      IPC.remote.getAndroidApkInfo,
+      IPC.remote.prepareAndroidApkDownload,
     ]) {
       ipcMain.removeHandler(channel);
     }

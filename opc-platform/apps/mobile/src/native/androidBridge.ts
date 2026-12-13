@@ -54,6 +54,24 @@ export function setHapticsPreference(enabled: boolean): void {
 export const isAndroidNative = (): boolean =>
   Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
 
+export async function getMobileAppVersionInfo(fallbackVersion = '0.1.0'): Promise<{
+  version: string;
+  build: string;
+}> {
+  if (!Capacitor.isNativePlatform()) {
+    return { version: fallbackVersion, build: '1' };
+  }
+  try {
+    const info = await App.getInfo();
+    return {
+      version: info.version?.trim() || fallbackVersion,
+      build: info.build?.trim() || '1',
+    };
+  } catch {
+    return { version: fallbackVersion, build: '1' };
+  }
+}
+
 export async function ensureMicrophonePermission(): Promise<boolean> {
   if (!isAndroidNative()) return true;
   try {

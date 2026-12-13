@@ -123,6 +123,8 @@ import { RemoteEventHub } from './remote/eventHub';
 import { RemoteBrowserStream } from './remote/remoteBrowserStream';
 import { CoreRpcRouter } from './remote/coreRpcRouter';
 import { RemoteGatewayServer } from './remote/remoteGatewayServer';
+import { RelayDeployService } from './remote/relayDeployService';
+import { MobileReleaseService } from './remote/mobileReleaseService';
 
 /** §7.5: idle → cooling (no auto replies); much older → archived + consolidated. */
 const IDLE_COOLING_MS = 60 * 60 * 1000;
@@ -1416,6 +1418,7 @@ async function bootstrap(): Promise<void> {
     },
     isBackpressured: (deviceId) => remoteGatewayRef.current?.isDeviceBackpressured(deviceId) ?? false,
   });
+  const mobileReleaseRef: { current: MobileReleaseService | null } = { current: null };
   const remoteRpcRouter = new CoreRpcRouter(
     {
       chat,
@@ -1447,6 +1450,14 @@ async function bootstrap(): Promise<void> {
         remoteGatewayRef.current?.sendDeviceEvent(deviceId, topic, payload);
       },
       trashArtifactFile: (absPath) => shell.trashItem(absPath),
+      getMobileRelease: async (refresh) =>
+        mobileReleaseRef.current
+          ? mobileReleaseRef.current.getLatestAndroidApkInfo(Boolean(refresh))
+          : { available: false, error: '更新服务初始化中' },
+      prepareMobileUpdate: async (refresh) =>
+        mobileReleaseRef.current
+          ? mobileReleaseRef.current.prepareAndroidApkDownload(Boolean(refresh))
+          : { available: false, error: '更新服务初始化中' },
     },
     [remoteUploadDir, channelAttachmentsDir],
   );
@@ -1466,6 +1477,7 @@ async function bootstrap(): Promise<void> {
     docProtocolOptions,
     remoteBrowserStream,
     appVersion: app.getVersion(),
+    resolveApkDownloadToken: (token) => mobileReleaseRef.current?.resolveDownloadToken(token) ?? null,
     onDeviceDisconnected: (deviceId) => {
       speechService.cancelStreamsForOwner(`remote:${deviceId}`);
     },
@@ -1493,6 +1505,34 @@ async function bootstrap(): Promise<void> {
   });
   remoteGatewayRef.current = remoteGateway;
 
+  const relayDeployService = new RelayDeployService({
+    db,
+    appVersion: app.getVersion(),
+    getHostIdentity: async () => {
+      const identity = await remoteRepo.getOrCreateHostIdentity();
+      return { hostId: identity.hostId, hostSignPub: identity.signKeyPair.publicKeyB64 };
+    },
+    applyDeployedRelayUrl: async (relayUrl) => {
+      await remoteGateway.updateSettings({ enabled: true, relayUrl });
+    },
+    onProgress: (progress) => broadcastRemote(IPC.remote.relayDeployProgressEvent, progress),
+  });
+  remoteGateway.setBundledRelayVersion(relayDeployService.getBundledVersion());
+
+  const mobileReleaseService = new MobileReleaseService({
+    releaseClient: updateReleaseClient,
+    cacheDir: path.join(app.getPath('userData'), 'updates', 'mobile-apk'),
+    getLanGatewayUrls: () => remoteGateway.getStatus().lanUrls,
+    ensureLanGatewayUrls: async () => {
+      let current = remoteGateway.getStatus();
+      if (!current.running) {
+        current = await remoteGateway.updateSettings({ enabled: true });
+      }
+      return current.lanUrls;
+    },
+  });
+  mobileReleaseRef.current = mobileReleaseService;
+
   disposeIpc = registerIpc({
     chat,
     work,
@@ -1511,6 +1551,8 @@ async function bootstrap(): Promise<void> {
     buddy: buddyWindowService,
     shortcuts: shortcutService,
     remote: remoteGateway,
+    relayDeploy: relayDeployService,
+    mobileRelease: mobileReleaseService,
     remoteEventHub,
     triage,
     schedules,

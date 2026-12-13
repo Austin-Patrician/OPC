@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   buildGradleInvocation,
+  computeAndroidVersionCode,
   ensureLocalProperties,
   formatLocalProperties,
   parseCliArgs,
@@ -134,16 +135,59 @@ describe('build-mobile-apk helpers', () => {
     expect(second.written).toBe(false);
   });
 
-  it('parses CLI flags', () => {
-    expect(parseCliArgs([])).toEqual({ skipSync: false, help: false });
-    expect(parseCliArgs(['--skip-sync'])).toEqual({ skipSync: true, help: false });
-    expect(parseCliArgs(['-h'])).toEqual({ skipSync: false, help: true });
+  it('parses CLI flags including release, version, and output path', () => {
+    expect(parseCliArgs([])).toEqual({
+      skipSync: false,
+      help: false,
+      release: false,
+      version: '',
+      outPath: '',
+    });
+    expect(parseCliArgs(['--skip-sync'])).toEqual({
+      skipSync: true,
+      help: false,
+      release: false,
+      version: '',
+      outPath: '',
+    });
+    expect(parseCliArgs(['-h'])).toEqual({
+      skipSync: false,
+      help: true,
+      release: false,
+      version: '',
+      outPath: '',
+    });
+    expect(parseCliArgs(['--release', '--version', 'v0.3.2', '--out', 'release/Buddy.apk'])).toEqual({
+      skipSync: false,
+      help: false,
+      release: true,
+      version: '0.3.2',
+      outPath: 'release/Buddy.apk',
+    });
+  });
+
+  it('computes strictly monotonic Android versionCodes across prerelease and stable SemVer', () => {
+    const rc1 = computeAndroidVersionCode('0.2.0-rc.1');
+    const rc2 = computeAndroidVersionCode('0.2.0-rc.2');
+    const stable = computeAndroidVersionCode('0.2.0');
+    const patch = computeAndroidVersionCode('0.2.1');
+    const major = computeAndroidVersionCode('v1.0.0');
+
+    expect(rc1).toBeLessThan(rc2);
+    expect(rc2).toBeLessThan(stable);
+    expect(stable).toBeLessThan(patch);
+    expect(patch).toBeLessThan(major);
+    expect(() => computeAndroidVersionCode('invalid')).toThrow(/Invalid SemVer/);
   });
 
   it('invokes gradlew via sh on POSIX so missing +x permission never fails builds', () => {
     expect(buildGradleInvocation('/repo/android', 'darwin')).toEqual({
       command: 'sh',
       args: ['/repo/android/gradlew', 'assembleDebug'],
+    });
+    expect(buildGradleInvocation('/repo/android', 'linux', { release: true })).toEqual({
+      command: 'sh',
+      args: ['/repo/android/gradlew', 'assembleRelease'],
     });
     expect(buildGradleInvocation('C:\\repo\\android', 'win32')).toEqual({
       command: path.join('C:\\repo\\android', 'gradlew.bat'),

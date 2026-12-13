@@ -17,12 +17,12 @@ export interface RelayTunnelClientDeps {
   hostId: string;
   hostSignKeyPair: SerializedSigningKeyPair;
   onVirtualSocket: (socket: VirtualRemoteSocket) => void;
-  onStateChanged: (state: RelayState, error?: string) => void;
+  onStateChanged: (state: RelayState, error?: string, info?: { version?: string }) => void;
 }
 
 type RelayControlMessage =
   | { type: 'relay.challenge'; nonce: string }
-  | { type: 'relay.ready' }
+  | { type: 'relay.ready'; version?: string; protocolVersion?: number }
   | { type: 'relay.client_open'; clientConnId: string; remoteIp?: string }
   | { type: 'relay.client_close'; clientConnId: string }
   | { type: 'relay.data'; clientConnId: string; payload: string }
@@ -42,6 +42,7 @@ export class RelayTunnelClient {
   private attempt = 0;
   private state: RelayState = 'disabled';
   private lastError: string | undefined;
+  private relayVersion: string | undefined;
   private readonly virtualSockets = new Map<
     string,
     {
@@ -54,8 +55,12 @@ export class RelayTunnelClient {
 
   constructor(private readonly deps: RelayTunnelClientDeps) {}
 
-  getStatus(): { state: RelayState; error?: string } {
-    return { state: this.state, ...(this.lastError ? { error: this.lastError } : {}) };
+  getStatus(): { state: RelayState; error?: string; version?: string } {
+    return {
+      state: this.state,
+      ...(this.lastError ? { error: this.lastError } : {}),
+      ...(this.relayVersion ? { version: this.relayVersion } : {}),
+    };
   }
 
   start(): void {
@@ -92,13 +97,14 @@ export class RelayTunnelClient {
       // Ignore close error.
     }
     this.ws = null;
+    this.relayVersion = undefined;
     this.setState('disabled');
   }
 
   private setState(state: RelayState, error?: string): void {
     this.state = state;
     this.lastError = error;
-    this.deps.onStateChanged(state, error);
+    this.deps.onStateChanged(state, error, this.relayVersion ? { version: this.relayVersion } : undefined);
   }
 
   private connect(): void {
@@ -171,6 +177,7 @@ export class RelayTunnelClient {
     }
     if (msg.type === 'relay.ready') {
       this.attempt = 0;
+      this.relayVersion = typeof msg.version === 'string' && msg.version.trim() ? msg.version.trim() : undefined;
       this.setState('connected');
       return;
     }

@@ -88,6 +88,12 @@ export interface RemoteGatewayStatus {
   lanUrls: string[];
   relayState: 'disabled' | 'disconnected' | 'connecting' | 'connected' | 'error';
   relayError?: string;
+  /** Live version reported by the connected relay server (from `relay.ready` or `/health`). */
+  relayVersion?: string;
+  /** Version of the single-file relay bundle embedded in this Buddy Desktop build. */
+  bundledRelayVersion?: string;
+  /** True when the connected relay server is older than the bundled relay version. */
+  relayUpdateAvailable?: boolean;
   devices: RemotePairedDevice[];
   onlineDeviceIds: string[];
   pendingPairings: RemotePairingRequestView[];
@@ -143,7 +149,8 @@ export type RemoteEventTopic =
   | 'remoteBrowser:frame'
   | 'remoteBrowser:state'
   | 'speech:stream'
-  | 'host:status';
+  | 'host:status'
+  | 'host:endpoints';
 
 export type RemoteFrame =
   | { type: 'rpc.req'; id: string; method: RemoteMethod; params?: unknown }
@@ -178,6 +185,8 @@ export type RemoteWireMessage =
       /** Short-lived bearer token for authenticated HTTP media/doc/upload requests on this connection. */
       httpToken: string;
       httpTokenExpiresAt: number;
+      /** Latest host endpoints (LAN / custom / relay) so already-paired phones auto-learn new relay URLs. */
+      endpoints?: RemoteEndpoint[];
     }
   | {
       type: 'auth.error';

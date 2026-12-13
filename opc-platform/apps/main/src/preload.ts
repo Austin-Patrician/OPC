@@ -21,6 +21,13 @@ import {
   type BuddyOverlayState,
   type UsageFilter,
   type UsageReport,
+  type AndroidApkReleaseInfo,
+  type RelayDeployProfileView,
+  type RelayDeployProgressEvent,
+  type RelayDeployRequest,
+  type RelayDeployResult,
+  type RelayInstallGuideView,
+  type RelayProbeResult,
   type RemoteBrowserTakeoverView,
   type RemoteDeviceTierView,
   type RemotePairedDeviceView,
@@ -1035,6 +1042,18 @@ const bridge: OpcBridge = {
       ipcRenderer.invoke(IPC.remote.revokeDevice, deviceId) as Promise<boolean>,
     disconnectBrowserTakeover: () =>
       ipcRenderer.invoke(IPC.remote.disconnectBrowserTakeover) as Promise<void>,
+    getRelayDeployProfile: () =>
+      ipcRenderer.invoke(IPC.remote.getRelayDeployProfile) as Promise<RelayDeployProfileView | null>,
+    getRelayInstallGuide: (options?: { relayPort?: number; domain?: string; mirrorPrefix?: string }) =>
+      ipcRenderer.invoke(IPC.remote.getRelayInstallGuide, options) as Promise<RelayInstallGuideView>,
+    deployRelay: (input: RelayDeployRequest) =>
+      ipcRenderer.invoke(IPC.remote.deployRelay, input) as Promise<RelayDeployResult>,
+    probeRelay: (relayUrl: string) =>
+      ipcRenderer.invoke(IPC.remote.probeRelay, relayUrl) as Promise<RelayProbeResult>,
+    getAndroidApkInfo: (refresh?: boolean) =>
+      ipcRenderer.invoke(IPC.remote.getAndroidApkInfo, Boolean(refresh)) as Promise<AndroidApkReleaseInfo>,
+    prepareAndroidApkDownload: (refresh?: boolean) =>
+      ipcRenderer.invoke(IPC.remote.prepareAndroidApkDownload, Boolean(refresh)) as Promise<AndroidApkReleaseInfo>,
     onChanged: (listener: (status: RemoteStatusView) => void) => {
       const handler = (_event: IpcRendererEvent, status: RemoteStatusView) => listener(status);
       ipcRenderer.on(IPC.remote.changedEvent, handler);
@@ -1059,6 +1078,13 @@ const bridge: OpcBridge = {
       ipcRenderer.on(IPC.remote.browserTakeoverEvent, handler);
       return () => {
         ipcRenderer.off(IPC.remote.browserTakeoverEvent, handler);
+      };
+    },
+    onRelayDeployProgress: (listener: (event: RelayDeployProgressEvent) => void) => {
+      const handler = (_event: IpcRendererEvent, payload: RelayDeployProgressEvent) => listener(payload);
+      ipcRenderer.on(IPC.remote.relayDeployProgressEvent, handler);
+      return () => {
+        ipcRenderer.off(IPC.remote.relayDeployProgressEvent, handler);
       };
     },
   },

@@ -491,10 +491,17 @@ export const IPC = {
     setDeviceTier: "remote:setDeviceTier",
     revokeDevice: "remote:revokeDevice",
     disconnectBrowserTakeover: "remote:disconnectBrowserTakeover",
+    getRelayDeployProfile: "remote:getRelayDeployProfile",
+    getRelayInstallGuide: "remote:getRelayInstallGuide",
+    deployRelay: "remote:deployRelay",
+    probeRelay: "remote:probeRelay",
+    getAndroidApkInfo: "remote:getAndroidApkInfo",
+    prepareAndroidApkDownload: "remote:prepareAndroidApkDownload",
     changedEvent: "remote:changed",
     pairingRequestEvent: "remote:pairingRequest",
     pairingCompletedEvent: "remote:pairingCompleted",
     browserTakeoverEvent: "remote:browserTakeover",
+    relayDeployProgressEvent: "remote:relayDeployProgress",
   },
 } as const;
 
@@ -2426,11 +2433,113 @@ export interface RemoteStatusView {
   lanUrls: string[];
   relayState: "disabled" | "disconnected" | "connecting" | "connected" | "error";
   relayError?: string;
+  relayVersion?: string;
+  bundledRelayVersion?: string;
+  relayUpdateAvailable?: boolean;
   devices: RemotePairedDeviceView[];
   onlineDeviceIds: string[];
   pendingPairings: RemotePairingRequestItem[];
   browserTakeover: RemoteBrowserTakeoverView;
   lastError?: string;
+}
+
+export type RelayDeployAuthMode = "password" | "privateKey";
+
+export interface RelayDeployProfileView {
+  host: string;
+  sshPort: number;
+  username: string;
+  authMode: RelayDeployAuthMode;
+  relayPort: number;
+  domain: string;
+  restrictToThisHost: boolean;
+  hostKeyFingerprint?: string;
+  lastDeployedVersion?: string;
+  lastDeployedAt?: number;
+}
+
+export interface RelayDeployRequest {
+  host: string;
+  sshPort?: number;
+  username: string;
+  authMode: RelayDeployAuthMode;
+  /** Password used in-memory only; never persisted to disk. */
+  password?: string;
+  /** PEM/OpenSSH private key text used in-memory only; never persisted. */
+  privateKey?: string;
+  /** Optional passphrase for encrypted private key; never persisted. */
+  passphrase?: string;
+  relayPort?: number;
+  /** Optional domain for automatic Caddy HTTPS/WSS reverse proxy. */
+  domain?: string;
+  /** Pin RELAY_ALLOWED_HOST_PUBS to this desktop host's ECDSA P-256 public key (default true). */
+  restrictToThisHost?: boolean;
+  /** Explicitly trust a changed SSH host key fingerprint after user confirmation. */
+  trustChangedHostKey?: boolean;
+}
+
+export type RelayDeployStage =
+  | "connecting"
+  | "checking_env"
+  | "installing_node"
+  | "uploading_bundle"
+  | "configuring_service"
+  | "verifying_local"
+  | "verifying_external"
+  | "done"
+  | "error";
+
+export interface RelayDeployProgressEvent {
+  stage: RelayDeployStage;
+  message: string;
+  percent: number;
+  detail?: string;
+}
+
+export interface RelayDeployResult {
+  ok: boolean;
+  status: "deployed" | "firewall_blocked" | "host_key_changed" | "error";
+  relayUrl?: string;
+  version?: string;
+  hostKeyFingerprint?: string;
+  expectedFingerprint?: string;
+  error?: string;
+  logs: string[];
+}
+
+export interface RelayProbeResult {
+  ok: boolean;
+  reachable: boolean;
+  relayUrl: string;
+  version?: string;
+  protocolVersion?: number;
+  restricted?: boolean;
+  latencyMs?: number;
+  error?: string;
+}
+
+export interface RelayInstallGuideView {
+  shellCommand: string;
+  dockerComposeYaml: string;
+  bundledVersion: string;
+  relayPort: number;
+}
+
+export interface AndroidApkReleaseInfo {
+  available: boolean;
+  version?: string;
+  fileName?: string;
+  size?: number;
+  sha256?: string;
+  releaseUrl?: string;
+  githubDownloadUrl?: string;
+  lanDownloadUrl?: string;
+  lanDownloadUrls?: string[];
+  expiresAt?: number;
+  notes?: string;
+  publishedAt?: string;
+  cached?: boolean;
+  error?: string;
 }
 
 export interface RemotePairingSessionResult {
@@ -2454,8 +2563,15 @@ export interface RemoteBridge {
   setDeviceTier(deviceId: string, tier: RemoteDeviceTierView): Promise<RemotePairedDeviceView>;
   revokeDevice(deviceId: string): Promise<boolean>;
   disconnectBrowserTakeover(): Promise<void>;
+  getRelayDeployProfile(): Promise<RelayDeployProfileView | null>;
+  getRelayInstallGuide(options?: { relayPort?: number; domain?: string; mirrorPrefix?: string }): Promise<RelayInstallGuideView>;
+  deployRelay(input: RelayDeployRequest): Promise<RelayDeployResult>;
+  probeRelay(relayUrl: string): Promise<RelayProbeResult>;
+  getAndroidApkInfo(refresh?: boolean): Promise<AndroidApkReleaseInfo>;
+  prepareAndroidApkDownload(refresh?: boolean): Promise<AndroidApkReleaseInfo>;
   onChanged(listener: (status: RemoteStatusView) => void): () => void;
   onPairingRequest(listener: (request: RemotePairingRequestItem) => void): () => void;
   onPairingCompleted(listener: (result: RemotePairingCompletion) => void): () => void;
   onBrowserTakeover(listener: (state: RemoteBrowserTakeoverView) => void): () => void;
+  onRelayDeployProgress(listener: (event: RelayDeployProgressEvent) => void): () => void;
 }

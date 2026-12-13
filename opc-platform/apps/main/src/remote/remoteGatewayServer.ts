@@ -68,6 +68,8 @@ export interface RemoteGatewayDeps {
   autoApprovePairingForTest?: boolean;
   /** Optional cleanup hook fired when a device's last encrypted connection closes. */
   onDeviceDisconnected?: (deviceId: string) => void;
+  /** Optional resolver for short-lived LAN Android APK download tokens. */
+  resolveApkDownloadToken?: (token: string) => { filePath: string; fileName: string } | null;
 }
 
 interface ActivePairingSession {
@@ -218,12 +220,28 @@ function wrapWsAsVirtualSocket(ws: WebSocket, remoteIp: string): VirtualRemoteSo
  * - Optional outbound RelayTunnelClient for NAT traversal
  * - Live Chrome CDP browser takeover lifecycle coordination
  */
+function compareLooseSemver(a: string, b: string): number {
+  const parse = (raw: string) => {
+    const clean = raw.trim().replace(/^v/i, '').split('-')[0] ?? '0.0.0';
+    return clean.split('.').map((n) => Number.parseInt(n, 10) || 0);
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < 3; i += 1) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
 export class RemoteGatewayServer {
   private httpServer: http.Server | null = null;
   private wss: WebSocketServer | null = null;
   private relayClient: RelayTunnelClient | null = null;
   private relayState: RelayState = 'disabled';
   private relayError: string | undefined;
+  private relayVersion: string | undefined;
+  private bundledRelayVersion: string;
   private hostIdentity: HostIdentity | null = null;
   private listenPort: number | null = null;
   private lastError: string | undefined;
@@ -237,9 +255,19 @@ export class RemoteGatewayServer {
   private stopped = false;
 
   constructor(private readonly deps: RemoteGatewayDeps) {
+    this.bundledRelayVersion = deps.appVersion;
     this.unsubscribeEvents = this.deps.eventHub.subscribe((topic, payload) => {
       this.broadcastEvent(topic, payload);
     });
+  }
+
+  /** Sets the bundled relay version read from `resources/relay/manifest.json` (if available). */
+  setBundledRelayVersion(version: string): void {
+    const clean = version.trim().replace(/^v/i, '');
+    if (clean) {
+      this.bundledRelayVersion = clean;
+      this.emitStatusChanged();
+    }
   }
 
   /** Signs a relative `/api/media/...` or `/api/doc/...` URL so Android `<img/>` / PDF.js can load it securely. */
@@ -272,6 +300,11 @@ export class RemoteGatewayServer {
         : this.listenPort !== null
           ? [`http://127.0.0.1:${this.listenPort}`]
           : [];
+    const relayUpdateAvailable = Boolean(
+      this.relayState === 'connected' &&
+        this.relayVersion &&
+        compareLooseSemver(this.bundledRelayVersion, this.relayVersion) > 0,
+    );
     return {
       settings,
       running: this.httpServer !== null,
@@ -282,6 +315,9 @@ export class RemoteGatewayServer {
       lanUrls,
       relayState: this.relayState,
       ...(this.relayError ? { relayError: this.relayError } : {}),
+      ...(this.relayVersion ? { relayVersion: this.relayVersion } : {}),
+      bundledRelayVersion: this.bundledRelayVersion,
+      relayUpdateAvailable,
       devices,
       onlineDeviceIds,
       pendingPairings: [...this.pendingPairings.values()].map((item) => item.view),
@@ -298,12 +334,20 @@ export class RemoteGatewayServer {
       prev.lanPort !== next.lanPort ||
       prev.allowLan !== next.allowLan;
     const relayChanged = prev.relayUrl !== next.relayUrl || prev.enabled !== next.enabled;
+    const endpointsChanged =
+      prev.lanPort !== next.lanPort ||
+      prev.allowLan !== next.allowLan ||
+      prev.customEndpointUrl !== next.customEndpointUrl ||
+      prev.relayUrl !== next.relayUrl;
 
     if (needsRestart) {
       await this.stop();
       if (next.enabled) await this.start();
     } else if (relayChanged && next.enabled) {
       this.syncRelayClient(next);
+    }
+    if (endpointsChanged && next.enabled && this.connections.size > 0) {
+      this.broadcastEvent('host:endpoints', { endpoints: this.buildAdvertisedEndpoints(next) });
     }
     this.syncPowerSaveState();
     this.emitStatusChanged();
@@ -365,6 +409,7 @@ export class RemoteGatewayServer {
     this.relayClient = null;
     this.relayState = 'disabled';
     this.relayError = undefined;
+    this.relayVersion = undefined;
 
     for (const conn of [...this.connections.values()]) {
       conn.socket.close(1001, 'gateway_stopped');
@@ -416,21 +461,7 @@ export class RemoteGatewayServer {
     const manualCode = String(crypto.randomInt(100_000, 999_999));
     const expiresAt = Date.now() + PAIRING_TTL_MS;
 
-    const endpoints: RemoteEndpoint[] = [];
-    if (settings.allowLan && this.listenPort !== null) {
-      for (const ip of discoverLanIpv4Addresses()) {
-        endpoints.push({ kind: 'lan', url: `http://${ip}:${this.listenPort}` });
-      }
-    }
-    if (endpoints.length === 0 && this.listenPort !== null) {
-      endpoints.push({ kind: 'lan', url: `http://127.0.0.1:${this.listenPort}` });
-    }
-    if (settings.customEndpointUrl) {
-      endpoints.push({ kind: 'custom', url: settings.customEndpointUrl });
-    }
-    if (settings.relayUrl) {
-      endpoints.push({ kind: 'relay', url: settings.relayUrl, roomId: this.hostIdentity.hostId });
-    }
+    const endpoints = this.buildAdvertisedEndpoints(settings);
 
     const payload: PairingQrPayload = {
       v: 1,
@@ -617,6 +648,34 @@ export class RemoteGatewayServer {
           hostName: this.hostIdentity?.hostName ?? 'Buddy Desktop',
           version: this.deps.appVersion,
         });
+        return;
+      }
+
+      if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/api/download/android-apk') {
+        const token = url.searchParams.get('token') ?? '';
+        const target = this.deps.resolveApkDownloadToken?.(token) ?? null;
+        if (!target || !fs.existsSync(target.filePath)) {
+          this.sendJson(res, 404, { ok: false, error: '安装包下载链接无效或已过期，请在桌面端刷新二维码' });
+          return;
+        }
+        const stat = fs.statSync(target.filePath);
+        const safeAsciiName = path.basename(target.fileName).replaceAll(/[^\w.-]/g, '_');
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+        res.setHeader('Content-Length', String(stat.size));
+        res.setHeader('Content-Disposition', `attachment; filename="${safeAsciiName}"`);
+        res.setHeader('Cache-Control', 'no-store');
+        if (req.method === 'HEAD') {
+          res.end();
+          return;
+        }
+        const stream = fs.createReadStream(target.filePath);
+        stream.on('error', () => {
+          if (!res.headersSent) res.statusCode = 500;
+          res.end();
+        });
+        res.once('close', () => stream.destroy());
+        stream.pipe(res);
         return;
       }
 
@@ -968,6 +1027,7 @@ export class RemoteGatewayServer {
                 hostSignatureB64,
                 httpToken,
                 httpTokenExpiresAt,
+                endpoints: this.buildAdvertisedEndpoints(this.deps.repository.getSettings()),
               } satisfies RemoteWireMessage),
             );
             return;
@@ -1070,9 +1130,30 @@ export class RemoteGatewayServer {
     }
   }
 
+  private buildAdvertisedEndpoints(settings: RemoteSettings): RemoteEndpoint[] {
+    const endpoints: RemoteEndpoint[] = [];
+    const port = this.listenPort ?? settings.lanPort;
+    if (settings.allowLan && port !== null) {
+      for (const ip of discoverLanIpv4Addresses()) {
+        endpoints.push({ kind: 'lan', url: `http://${ip}:${port}` });
+      }
+    }
+    if (endpoints.length === 0 && port !== null) {
+      endpoints.push({ kind: 'lan', url: `http://127.0.0.1:${port}` });
+    }
+    if (settings.customEndpointUrl) {
+      endpoints.push({ kind: 'custom', url: settings.customEndpointUrl });
+    }
+    if (settings.relayUrl && this.hostIdentity) {
+      endpoints.push({ kind: 'relay', url: settings.relayUrl, roomId: this.hostIdentity.hostId });
+    }
+    return endpoints;
+  }
+
   private syncRelayClient(settings: RemoteSettings): void {
     this.relayClient?.stop();
     this.relayClient = null;
+    this.relayVersion = undefined;
     if (!settings.enabled || !settings.relayUrl || !this.hostIdentity) {
       this.relayState = 'disabled';
       this.relayError = undefined;
@@ -1083,9 +1164,14 @@ export class RemoteGatewayServer {
       hostId: this.hostIdentity.hostId,
       hostSignKeyPair: this.hostIdentity.signKeyPair,
       onVirtualSocket: (socket) => this.attachVirtualSocket(socket),
-      onStateChanged: (state, error) => {
+      onStateChanged: (state, error, info) => {
         this.relayState = state;
         this.relayError = error;
+        if (info?.version) {
+          this.relayVersion = info.version;
+        } else if (state === 'disabled') {
+          this.relayVersion = undefined;
+        }
         this.emitStatusChanged();
       },
     });

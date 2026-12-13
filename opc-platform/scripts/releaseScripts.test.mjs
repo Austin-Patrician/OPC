@@ -42,6 +42,8 @@ function populateCompleteResources(resourcesDir) {
   writeFixtureFile(resourcesDir, 'ocr/manifest.json', '{}');
   writeFixtureFile(resourcesDir, 'ocr/models/det.onnx', 'onnx');
   writeFixtureFile(resourcesDir, 'ocr/ort/ort.wasm', 'wasm');
+  writeFixtureFile(resourcesDir, 'relay/buddy-relay.mjs', '// relay');
+  writeFixtureFile(resourcesDir, 'relay/manifest.json', '{"version":"0.1.0"}');
   writeFixtureFile(resourcesDir, 'brand/icon.png', 'png');
   writeFixtureFile(resourcesDir, 'brand/icon.ico', 'ico');
   writeFixtureFile(resourcesDir, 'skill-packs/office-pdf/SKILL.md', '# pdf');

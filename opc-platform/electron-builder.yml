@@ -24,6 +24,11 @@ extraResources:
     to: ocr
     filter:
       - '**/*'
+  - from: resources/relay
+    to: relay
+    filter:
+      - 'buddy-relay.mjs'
+      - 'manifest.json'
   - from: resources/skill-packs
     to: skill-packs
     filter:

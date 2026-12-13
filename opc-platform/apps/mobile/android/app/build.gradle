@@ -7,12 +7,19 @@ android {
     kotlinOptions {
         jvmTarget = '21'
     }
+    def buddyVersionName = System.getenv("BUDDY_VERSION_NAME") ?: (project.findProperty("buddyVersionName") ?: "0.1.0")
+    def buddyVersionCodeRaw = System.getenv("BUDDY_VERSION_CODE") ?: (project.findProperty("buddyVersionCode") ?: "1")
+    def buddyVersionCode = buddyVersionCodeRaw.toString().toInteger()
+
+    def releaseKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH") ?: ""
+    def hasReleaseSigning = releaseKeystorePath != "" && file(releaseKeystorePath).exists()
+
     defaultConfig {
         applicationId "com.buddy.android"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode buddyVersionCode
+        versionName buddyVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -20,8 +27,21 @@ android {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        if (hasReleaseSigning) {
+            release {
+                storeFile file(releaseKeystorePath)
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: ""
+                keyAlias System.getenv("ANDROID_KEY_ALIAS") ?: ""
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD") ?: ""
+            }
+        }
+    }
     buildTypes {
         release {
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

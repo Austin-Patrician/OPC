@@ -9,6 +9,8 @@ export type RemoteCapabilityTier = 'standard' | 'browser_takeover';
  */
 export const REMOTE_STANDARD_METHODS = [
   'app.getInfo',
+  'app.getMobileRelease',
+  'app.prepareMobileUpdate',
   'company.get',
   'chat.getSnapshot',
   'chat.loadOlderMessages',

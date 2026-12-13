@@ -1,0 +1,3 @@
+# Android release keystores (NEVER commit private signing keys).
+*.jks
+*.keystore

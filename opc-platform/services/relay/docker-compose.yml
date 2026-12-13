@@ -1,10 +1,14 @@
 services:
   buddy-relay:
+    image: ghcr.io/austin-patrician/buddy-relay:latest
     build: .
     container_name: buddy-relay
     restart: unless-stopped
     environment:
       RELAY_HOST: "0.0.0.0"
       RELAY_PORT: "8787"
+      # Optional: restrict relay to your own desktop host key(s) (comma-separated).
+      RELAY_ALLOWED_HOST_PUBS: "${RELAY_ALLOWED_HOST_PUBS:-}"
+      RELAY_ALLOWED_HOST_IDS: "${RELAY_ALLOWED_HOST_IDS:-}"
     ports:
-      - "8787:8787"
+      - "${RELAY_PORT:-8787}:8787"

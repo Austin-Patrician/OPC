@@ -13,6 +13,7 @@ import type {
 } from '@opc/shared/domain';
 import { MAX_CHAT_ATTACHMENTS_PER_MESSAGE, MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENT_TOTAL_BYTES } from '@opc/shared/domain';
 import type {
+  AndroidApkReleaseInfo,
   AppInfo,
   ChatSearchInput,
   DocPreviewSource,
@@ -76,6 +77,9 @@ export interface CoreRpcRouterDeps {
   emitDeviceEvent?: (deviceId: string, topic: RemoteEventTopic, payload: unknown) => void;
   /** Optional OS Trash implementation for artifact deletions (falls back to unlink when omitted). */
   trashArtifactFile?: (absPath: string) => Promise<void>;
+  /** Optional desktop-assisted Android APK release discovery & LAN cache preparation. */
+  getMobileRelease?: (refresh?: boolean) => Promise<AndroidApkReleaseInfo>;
+  prepareMobileUpdate?: (refresh?: boolean) => Promise<AndroidApkReleaseInfo>;
 }
 
 export interface RemoteRpcContext {
@@ -138,6 +142,16 @@ export class CoreRpcRouter {
     switch (method) {
       case 'app.getInfo':
         return this.deps.getAppInfo();
+
+      case 'app.getMobileRelease':
+        return this.deps.getMobileRelease
+          ? this.deps.getMobileRelease(Boolean(p.refresh))
+          : { available: false, error: '桌面端暂未开启安卓更新查询' };
+
+      case 'app.prepareMobileUpdate':
+        return this.deps.prepareMobileUpdate
+          ? this.deps.prepareMobileUpdate(Boolean(p.refresh))
+          : { available: false, error: '桌面端暂未开启安卓更新下载' };
 
       case 'company.get':
         return this.deps.company.get();

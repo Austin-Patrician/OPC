@@ -48,9 +48,20 @@ describe('services/relay stateless E2EE relay', () => {
     await readyPromise;
 
     const healthRes = await fetch(`http://127.0.0.1:${relay.port}/health`);
-    const health = (await healthRes.json()) as { ok: boolean; hosts: number; clients: number };
+    const health = (await healthRes.json()) as {
+      ok: boolean;
+      version: string;
+      protocolVersion: number;
+      restricted: boolean;
+      hosts: number;
+      clients: number;
+    };
     expect(health.ok).toBe(true);
+    expect(health.version).toBeTruthy();
+    expect(health.protocolVersion).toBe(1);
+    expect(health.restricted).toBe(false);
     expect(health.hosts).toBe(1);
+    expect(tunnel.getStatus().version).toBe(health.version);
 
     const clientWs = new globalThis.WebSocket(
       `ws://127.0.0.1:${relay.port}/client?hostId=${encodeURIComponent(hostId)}`,
@@ -117,5 +128,74 @@ describe('services/relay stateless E2EE relay', () => {
       attackerTunnel.start();
     });
     expect(attackerError).toContain('another key');
+  });
+
+  it('enforces allowedHostPubs / allowedHostIds and forwards >2MB payloads cleanly', async () => {
+    const allowedKey = await generateSigningKeyPair();
+    const blockedKey = await generateSigningKeyPair();
+    relay = await createRelayServer({
+      host: '127.0.0.1',
+      port: 0,
+      version: '0.9.1',
+      heartbeatIntervalMs: 60_000,
+      allowedHostPubs: [allowedKey.publicKeyB64],
+    });
+
+    const health = (await (await fetch(`http://127.0.0.1:${relay.port}/health`)).json()) as {
+      version: string;
+      restricted: boolean;
+    };
+    expect(health.version).toBe('0.9.1');
+    expect(health.restricted).toBe(true);
+
+    // Unauthorized desktop key must be rejected.
+    const blockedErr = await new Promise<string>((resolve) => {
+      const denied = new RelayTunnelClient({
+        relayUrl: `ws://127.0.0.1:${relay!.port}`,
+        hostId: 'host-denied-001',
+        hostSignKeyPair: blockedKey,
+        onVirtualSocket: () => undefined,
+        onStateChanged: (state, err) => {
+          if (state === 'error' && err) {
+            denied.stop();
+            resolve(err);
+          }
+        },
+      });
+      denied.start();
+    });
+    expect(blockedErr).toContain('not allowed');
+
+    // Authorized host connects and bridges a 3 MB payload (> previous 2 MB ceiling).
+    let readyResolve!: () => void;
+    const readyPromise = new Promise<void>((r) => {
+      readyResolve = r;
+    });
+    tunnel = new RelayTunnelClient({
+      relayUrl: `ws://127.0.0.1:${relay.port}`,
+      hostId: 'host-allowed-001',
+      hostSignKeyPair: allowedKey,
+      onVirtualSocket: (socket) => {
+        socket.onMessage((data) => socket.send(`len:${data.length}`));
+      },
+      onStateChanged: (state) => {
+        if (state === 'connected') readyResolve();
+      },
+    });
+    tunnel.start();
+    await readyPromise;
+    expect(tunnel.getStatus().version).toBe('0.9.1');
+
+    const bigPayload = 'A'.repeat(3 * 1024 * 1024);
+    const clientWs = new globalThis.WebSocket(
+      `ws://127.0.0.1:${relay.port}/client?hostId=host-allowed-001`,
+    );
+    const reply = await new Promise<string>((resolve, reject) => {
+      clientWs.addEventListener('open', () => clientWs.send(bigPayload));
+      clientWs.addEventListener('message', (evt) => resolve(String(evt.data)));
+      clientWs.addEventListener('error', () => reject(new Error('big payload ws error')));
+    });
+    expect(reply).toBe(`len:${bigPayload.length}`);
+    clientWs.close();
   });
 });

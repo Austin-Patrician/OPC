@@ -1,6 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
-import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 
 /**
@@ -13,18 +15,52 @@ import { WebSocketServer, type RawData, type WebSocket } from 'ws';
  *   (ECDH P-256 + HKDF-SHA256 + AES-256-GCM) that the relay cannot decrypt or forge.
  */
 
+declare const __BUDDY_RELAY_VERSION__: string | undefined;
+
+export const RELAY_PROTOCOL_VERSION = 1;
+export const DEFAULT_RELAY_MAX_PAYLOAD_BYTES = 24 * 1024 * 1024;
+
+function resolveDefaultRelayVersion(): string {
+  if (typeof __BUDDY_RELAY_VERSION__ === 'string' && __BUDDY_RELAY_VERSION__.trim()) {
+    return __BUDDY_RELAY_VERSION__.trim();
+  }
+  const envVersion = process.env.RELAY_VERSION?.trim();
+  return envVersion || '0.1.0';
+}
+
+function parseAllowListEnv(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .split(/[\s,;]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function parsePositiveIntEnv(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const parsed = Number(raw.trim());
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
 export interface RelayServerOptions {
   host?: string;
   port?: number;
+  version?: string;
   maxPayloadBytes?: number;
   maxClientsPerHost?: number;
   maxHosts?: number;
   heartbeatIntervalMs?: number;
+  /** Optional allowlist of desktop hostIds permitted to register on `/host`. */
+  allowedHostIds?: readonly string[];
+  /** Optional allowlist of desktop ECDSA P-256 SPKI base64url public keys permitted on `/host`. */
+  allowedHostPubs?: readonly string[];
 }
 
 export interface RunningRelayServer {
   readonly port: number;
   readonly host: string;
+  readonly version: string;
+  readonly restricted: boolean;
   getStats(): { hosts: number; clients: number; uptimeSec: number };
   close(): Promise<void>;
 }
@@ -108,10 +144,21 @@ function isValidHostId(value: string | null): value is string {
 export async function createRelayServer(options: RelayServerOptions = {}): Promise<RunningRelayServer> {
   const bindHost = options.host ?? process.env.RELAY_HOST ?? '0.0.0.0';
   const bindPort = options.port ?? Number(process.env.RELAY_PORT ?? 8787);
-  const maxPayloadBytes = options.maxPayloadBytes ?? 2 * 1024 * 1024;
+  const version = options.version ?? resolveDefaultRelayVersion();
+  const maxPayloadBytes =
+    options.maxPayloadBytes ??
+    parsePositiveIntEnv(process.env.RELAY_MAX_PAYLOAD_BYTES) ??
+    DEFAULT_RELAY_MAX_PAYLOAD_BYTES;
   const maxClientsPerHost = options.maxClientsPerHost ?? 16;
   const maxHosts = options.maxHosts ?? 1_000;
   const heartbeatIntervalMs = options.heartbeatIntervalMs ?? 30_000;
+  const allowedHostIds = new Set(
+    options.allowedHostIds ?? parseAllowListEnv(process.env.RELAY_ALLOWED_HOST_IDS),
+  );
+  const allowedHostPubs = new Set(
+    options.allowedHostPubs ?? parseAllowListEnv(process.env.RELAY_ALLOWED_HOST_PUBS),
+  );
+  const restricted = allowedHostIds.size > 0 || allowedHostPubs.size > 0;
   const startedAt = Date.now();
 
   const hosts = new Map<string, HostSession>();
@@ -128,12 +175,29 @@ export async function createRelayServer(options: RelayServerOptions = {}): Promi
 
   const server = http.createServer((req: IncomingMessage, res: ServerResponse) => {
     const reqUrl = new URL(req.url ?? '/', 'http://localhost');
+    if (req.method === 'OPTIONS' && reqUrl.pathname === '/health') {
+      res.writeHead(204, {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, OPTIONS',
+      });
+      res.end();
+      return;
+    }
     if (req.method === 'GET' && reqUrl.pathname === '/health') {
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-store',
+        'Access-Control-Allow-Origin': '*',
       });
-      res.end(JSON.stringify({ ok: true, ...getStats() }));
+      res.end(
+        JSON.stringify({
+          ok: true,
+          version,
+          protocolVersion: RELAY_PROTOCOL_VERSION,
+          restricted,
+          ...getStats(),
+        }),
+      );
       return;
     }
     res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -210,6 +274,18 @@ export async function createRelayServer(options: RelayServerOptions = {}): Promi
             ws.close(4401, 'Invalid signature');
             return;
           }
+          if (allowedHostIds.size > 0 && !allowedHostIds.has(hostId)) {
+            ws.send(JSON.stringify({ type: 'relay.error', message: 'Host ID not allowed on this relay' }));
+            ws.close(4403, 'Host not allowed');
+            return;
+          }
+          if (allowedHostPubs.size > 0 && !allowedHostPubs.has(parsed.hostSignPub!)) {
+            ws.send(
+              JSON.stringify({ type: 'relay.error', message: 'Host identity key not allowed on this relay' }),
+            );
+            ws.close(4403, 'Host not allowed');
+            return;
+          }
           const existing = hosts.get(hostId);
           if (existing && existing.hostSignPub !== parsed.hostSignPub) {
             ws.send(JSON.stringify({ type: 'relay.error', message: 'Host ID already active with another key' }));
@@ -238,7 +314,13 @@ export async function createRelayServer(options: RelayServerOptions = {}): Promi
           };
           authenticatedSession = session;
           hosts.set(hostId, session);
-          ws.send(JSON.stringify({ type: 'relay.ready' }));
+          ws.send(
+            JSON.stringify({
+              type: 'relay.ready',
+              version,
+              protocolVersion: RELAY_PROTOCOL_VERSION,
+            }),
+          );
         });
         return;
       }
@@ -366,6 +448,8 @@ export async function createRelayServer(options: RelayServerOptions = {}): Promi
   return {
     port: actualPort,
     host: bindHost,
+    version,
+    restricted,
     getStats,
     close: async () => {
       clearInterval(heartbeat);
@@ -386,13 +470,19 @@ export async function createRelayServer(options: RelayServerOptions = {}): Promi
   };
 }
 
-const isDirectEntry =
-  typeof process.argv[1] === 'string' && import.meta.url === pathToFileURL(process.argv[1]).href;
+function isDirectCliEntry(): boolean {
+  if (typeof process.argv[1] !== 'string' || !process.argv[1]) return false;
+  try {
+    return realpathSync(path.resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
 
-if (isDirectEntry) {
+if (isDirectCliEntry()) {
   void createRelayServer().then((running) => {
     process.stdout.write(
-      `[buddy-relay] listening on ws://${running.host}:${running.port} (health: /health)\n`,
+      `[buddy-relay] v${running.version} listening on ws://${running.host}:${running.port} (health: /health, restricted: ${running.restricted})\n`,
     );
     const shutdown = () => {
       void running.close().then(() => process.exit(0));

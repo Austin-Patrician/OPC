@@ -118,6 +118,19 @@ function checkOcrAssets(resources) {
   return { ok: true, detail: `${models.length} models + ${ort.length} ORT runtime files` };
 }
 
+function checkRelayBundle(resources) {
+  const relayDir = join(resources, 'relay');
+  const bundlePath = join(relayDir, 'buddy-relay.mjs');
+  const manifestPath = join(relayDir, 'manifest.json');
+  if (!existsSync(bundlePath) || statSync(bundlePath).size === 0 || !existsSync(manifestPath)) {
+    return {
+      ok: false,
+      detail: `incomplete relay bundle (bundle=${existsSync(bundlePath)}, manifest=${existsSync(manifestPath)})`,
+    };
+  }
+  return { ok: true, detail: `buddy-relay.mjs (${statSync(bundlePath).size} bytes)` };
+}
+
 function checkBrandIcons(resources, platform) {
   const brandDir = join(resources, 'brand');
   const required = ['icon.png', 'icon.ico'];
@@ -188,6 +201,7 @@ export function verifyUnpackedDirectory(targetDir, label = targetDir) {
     ['unpacked workers', checkUnpackedWorkers(found.resources)],
     ['native SQLite addons', checkNativeModules(found.resources)],
     ['OCR assets', checkOcrAssets(found.resources)],
+    ['relay bundle', checkRelayBundle(found.resources)],
     ['brand icons', checkBrandIcons(found.resources, found.platform)],
     ['skills & pycache filter', checkSkillsAndCaches(found.resources)],
   ];

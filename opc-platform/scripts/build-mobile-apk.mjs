@@ -11,7 +11,7 @@
  *   node scripts/build-mobile-apk.mjs --skip-sync
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,6 +20,31 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const defaultMobileDir = join(repoRoot, 'apps', 'mobile');
 const defaultAndroidDir = join(defaultMobileDir, 'android');
 const debugApkRelativePath = join('app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk');
+const releaseApkRelativePath = join('app', 'build', 'outputs', 'apk', 'release', 'app-release.apk');
+
+/**
+ * Maps SemVer `X.Y.Z[-prerelease]` to a strictly monotonic Android integer `versionCode`.
+ * Stable builds use channel slot `9`; prereleases map to `0..8` so e.g.
+ * `0.2.0-rc.1 (2001) < 0.2.0 (2009) < 0.2.1 (2019) < 1.0.0 (100009)`.
+ */
+export function computeAndroidVersionCode(rawVersion) {
+  const clean = String(rawVersion || '').trim().replace(/^v/i, '');
+  const match = clean.match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
+  if (!match) {
+    throw new Error(`Invalid SemVer for Android versionCode: "${rawVersion}"`);
+  }
+  const major = Number.parseInt(match[1], 10);
+  const minor = Number.parseInt(match[2], 10);
+  const patch = Number.parseInt(match[3], 10);
+  const prerelease = match[4];
+  let channelSlot = 9;
+  if (prerelease) {
+    const numMatch = prerelease.match(/(\d+)$/);
+    const num = numMatch ? Number.parseInt(numMatch[1], 10) : 0;
+    channelSlot = Math.max(0, Math.min(8, num));
+  }
+  return major * 100_000 + minor * 1_000 + patch * 10 + channelSlot;
+}
 
 export function parseJavaMajorVersion(versionOutput) {
   if (!versionOutput) return null;
@@ -214,9 +239,25 @@ export function ensureLocalProperties({
 }
 
 export function parseCliArgs(argv) {
-  const skipSync = argv.includes('--skip-sync');
-  const help = argv.includes('--help') || argv.includes('-h');
-  return { skipSync, help };
+  let skipSync = false;
+  let help = false;
+  let release = false;
+  let version = '';
+  let outPath = '';
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--skip-sync') skipSync = true;
+    else if (arg === '--help' || arg === '-h') help = true;
+    else if (arg === '--release') release = true;
+    else if (arg === '--version' && argv[i + 1]) {
+      version = argv[i + 1].replace(/^v/i, '').trim();
+      i += 1;
+    } else if (arg === '--out' && argv[i + 1]) {
+      outPath = argv[i + 1].trim();
+      i += 1;
+    }
+  }
+  return { skipSync, help, release, version, outPath };
 }
 
 function runCommandOrThrow(command, args, { cwd, env }) {
@@ -233,27 +274,67 @@ function runCommandOrThrow(command, args, { cwd, env }) {
   }
 }
 
-export function buildGradleInvocation(androidDir = defaultAndroidDir, platform = process.platform) {
+export function buildGradleInvocation(
+  androidDir = defaultAndroidDir,
+  platform = process.platform,
+  { release = false } = {},
+) {
+  const task = release ? 'assembleRelease' : 'assembleDebug';
   if (platform === 'win32') {
     return {
       command: join(androidDir, 'gradlew.bat'),
-      args: ['assembleDebug'],
+      args: [task],
     };
   }
   return {
     command: 'sh',
-    args: [join(androidDir, 'gradlew'), 'assembleDebug'],
+    args: [join(androidDir, 'gradlew'), task],
   };
 }
 
-export function buildMobileDebugApk({ skipSync = false } = {}) {
+function readPackageVersion() {
+  try {
+    const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'));
+    if (typeof pkg.version === 'string' && pkg.version.trim()) return pkg.version.trim();
+  } catch {
+    // Fallback below.
+  }
+  return '0.1.0';
+}
+
+export function buildMobileDebugApk({
+  skipSync = false,
+  release = false,
+  version = '',
+  outPath = '',
+} = {}) {
+  if (release) {
+    const keystorePath = process.env.ANDROID_KEYSTORE_PATH?.trim();
+    if (
+      !keystorePath ||
+      !existsSync(keystorePath) ||
+      !process.env.ANDROID_KEYSTORE_PASSWORD ||
+      !process.env.ANDROID_KEY_ALIAS ||
+      !process.env.ANDROID_KEY_PASSWORD
+    ) {
+      throw new Error(
+        'Signed release APK requires ANDROID_KEYSTORE_PATH (existing file), ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD.',
+      );
+    }
+  }
+
   const jdk21Home = resolveJdk21Home();
   const sdkDir = resolveAndroidSdkDir();
   const localProps = ensureLocalProperties({ androidDir: defaultAndroidDir, sdkDir });
+  const versionName = (version || process.env.BUDDY_VERSION_NAME || readPackageVersion()).replace(/^v/i, '');
+  const versionCode = computeAndroidVersionCode(versionName);
 
   process.stdout.write(`Using JDK 21: ${jdk21Home}\n`);
   process.stdout.write(
     `Using Android SDK: ${localProps.sdkDir}${localProps.written ? ' (wrote local.properties)' : ''}\n`,
+  );
+  process.stdout.write(
+    `Building Buddy Android ${release ? 'RELEASE (signed)' : 'DEBUG'} v${versionName} (versionCode ${versionCode})\n`,
   );
 
   const buildEnv = {
@@ -261,6 +342,8 @@ export function buildMobileDebugApk({ skipSync = false } = {}) {
     JAVA_HOME: jdk21Home,
     ANDROID_HOME: localProps.sdkDir,
     ANDROID_SDK_ROOT: localProps.sdkDir,
+    BUDDY_VERSION_NAME: versionName,
+    BUDDY_VERSION_CODE: String(versionCode),
   };
 
   if (!skipSync) {
@@ -271,32 +354,39 @@ export function buildMobileDebugApk({ skipSync = false } = {}) {
     });
   }
 
-  const gradleCmd = buildGradleInvocation(defaultAndroidDir, process.platform);
+  const gradleCmd = buildGradleInvocation(defaultAndroidDir, process.platform, { release });
   runCommandOrThrow(gradleCmd.command, gradleCmd.args, {
     cwd: defaultAndroidDir,
     env: buildEnv,
   });
 
-  const apkPath = join(defaultAndroidDir, debugApkRelativePath);
-  if (!existsSync(apkPath) || statSync(apkPath).size === 0) {
-    throw new Error(`Expected APK output missing or empty: ${apkPath}`);
+  const builtApkPath = join(defaultAndroidDir, release ? releaseApkRelativePath : debugApkRelativePath);
+  if (!existsSync(builtApkPath) || statSync(builtApkPath).size === 0) {
+    throw new Error(`Expected APK output missing or empty: ${builtApkPath}`);
   }
 
-  const sizeMb = (statSync(apkPath).size / (1024 * 1024)).toFixed(2);
-  process.stdout.write(`\nAPK ready (${sizeMb} MB):\n${apkPath}\n`);
-  return { apkPath, jdk21Home, sdkDir: localProps.sdkDir };
+  let finalApkPath = builtApkPath;
+  if (outPath) {
+    finalApkPath = resolve(repoRoot, outPath);
+    mkdirSync(dirname(finalApkPath), { recursive: true });
+    copyFileSync(builtApkPath, finalApkPath);
+  }
+
+  const sizeMb = (statSync(finalApkPath).size / (1024 * 1024)).toFixed(2);
+  process.stdout.write(`\nAPK ready (${sizeMb} MB):\n${finalApkPath}\n`);
+  return { apkPath: finalApkPath, versionName, versionCode, jdk21Home, sdkDir: localProps.sdkDir };
 }
 
 function runCli() {
-  const { skipSync, help } = parseCliArgs(process.argv.slice(2));
+  const { skipSync, help, release, version, outPath } = parseCliArgs(process.argv.slice(2));
   if (help) {
     process.stdout.write(
-      'Usage: node scripts/build-mobile-apk.mjs [--skip-sync]\n' +
-        'Builds apps/mobile Android debug APK using JDK 21 and local Android SDK.\n',
+      'Usage: node scripts/build-mobile-apk.mjs [--skip-sync] [--release] [--version X.Y.Z] [--out path.apk]\n' +
+        'Builds apps/mobile Android debug or signed release APK using JDK 21 and Android SDK.\n',
     );
     return;
   }
-  buildMobileDebugApk({ skipSync });
+  buildMobileDebugApk({ skipSync, release, version, outPath });
 }
 
 const isEntrypoint =
