@@ -330,11 +330,9 @@ describe('mobile file icons, markdown preview, Meta Muse settings primitives, an
         onUploadFiles={async () => undefined}
         onSend={async () => true}
         onStop={async () => undefined}
-        onOpenBrowser={() => undefined}
         onError={() => undefined}
         uploading={false}
         isBusy={false}
-        canBrowserTakeover={false}
       />,
     );
     expect(emptyHtml).toContain('mobile-safe-bottom');
@@ -353,11 +351,9 @@ describe('mobile file icons, markdown preview, Meta Muse settings primitives, an
         onUploadFiles={async () => undefined}
         onSend={async () => true}
         onStop={async () => undefined}
-        onOpenBrowser={() => undefined}
         onError={() => undefined}
         uploading={false}
         isBusy={false}
-        canBrowserTakeover={false}
       />,
     );
     expect(kbOpenHtml).not.toContain('mobile-safe-bottom');
@@ -380,11 +376,9 @@ describe('mobile file icons, markdown preview, Meta Muse settings primitives, an
         onUploadFiles={async () => undefined}
         onSend={async () => true}
         onStop={async () => undefined}
-        onOpenBrowser={() => undefined}
         onError={() => undefined}
         uploading={false}
         isBusy={false}
-        canBrowserTakeover={false}
       />,
     );
     expect(readyHtml).toContain('buddy-composer-pill');
@@ -410,11 +404,9 @@ describe('mobile file icons, markdown preview, Meta Muse settings primitives, an
         onUploadFiles={async () => undefined}
         onSend={async () => true}
         onStop={async () => undefined}
-        onOpenBrowser={() => undefined}
         onError={() => undefined}
         uploading={false}
         isBusy={true}
-        canBrowserTakeover={false}
       />,
     );
     expect(busyHtml).toContain('aria-label="停止当前执行"');

@@ -3,6 +3,7 @@ import os from 'node:os';
 import {
   generateSigningKeyPair,
   isCapabilityTier,
+  normalizeCapabilityTier,
   type PortableJwk,
   type RemoteCapabilityTier,
   type RemotePairedDevice,
@@ -50,7 +51,7 @@ function toDevice(row: DeviceRow): RemotePairedDevice {
     name: row.name,
     platform: row.platform,
     signPubB64: row.sign_pub_b64,
-    tier: isCapabilityTier(row.tier) ? row.tier : 'standard',
+    tier: normalizeCapabilityTier(row.tier),
     createdAt: row.created_at,
     lastSeenAt: row.last_seen_at,
     lastIp: row.last_ip,
@@ -153,7 +154,7 @@ export class RemoteDeviceRepository {
         customEndpointUrl: typeof raw.customEndpointUrl === 'string' ? raw.customEndpointUrl : '',
         relayUrl: typeof raw.relayUrl === 'string' ? raw.relayUrl : '',
         preventAppSuspension: raw.preventAppSuspension !== false,
-        defaultTier: isCapabilityTier(raw.defaultTier) ? raw.defaultTier : 'standard',
+        defaultTier: normalizeCapabilityTier(raw.defaultTier),
       };
     } catch {
       return { ...DEFAULT_REMOTE_SETTINGS };

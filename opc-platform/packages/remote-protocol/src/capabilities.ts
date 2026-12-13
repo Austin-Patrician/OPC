@@ -1,11 +1,12 @@
-export type RemoteCapabilityTier = 'standard' | 'browser_takeover';
+export type RemoteCapabilityTier = 'standard';
 
 /**
  * Methods exposed to every paired Android device.
  *
  * Security invariant: desktop-local / secret-exposing methods such as
  * `models:getKey`, `app:openLocalPath`, `app:revealLocalPath`, `window:*`,
- * `buddy:*`, `runtime:chooseBinary`, and `shellExecution:set` are NEVER listed here.
+ * `buddy:*`, `runtime:chooseBinary`, `shellExecution:set`, and direct browser
+ * CDP takeover are NEVER listed here.
  */
 export const REMOTE_STANDARD_METHODS = [
   'app.getInfo',
@@ -56,39 +57,27 @@ export const REMOTE_STANDARD_METHODS = [
   'speech.synthesize',
 ] as const;
 
-/**
- * Elevated methods for interactive remote Chrome CDP screencast + touch takeover.
- * Only permitted when the desktop owner explicitly grants `browser_takeover` tier to a device.
- */
-export const REMOTE_BROWSER_TAKEOVER_METHODS = [
-  'browser.status',
-  'remoteBrowser.listTargets',
-  'remoteBrowser.startStream',
-  'remoteBrowser.stopStream',
-  'remoteBrowser.inputEvent',
-  'remoteBrowser.navigate',
-] as const;
-
 export type RemoteStandardMethod = (typeof REMOTE_STANDARD_METHODS)[number];
-export type RemoteBrowserTakeoverMethod = (typeof REMOTE_BROWSER_TAKEOVER_METHODS)[number];
-export type RemoteMethod = RemoteStandardMethod | RemoteBrowserTakeoverMethod;
+export type RemoteMethod = RemoteStandardMethod;
 
 const STANDARD_SET: ReadonlySet<string> = new Set(REMOTE_STANDARD_METHODS);
-const TAKEOVER_SET: ReadonlySet<string> = new Set(REMOTE_BROWSER_TAKEOVER_METHODS);
 
 export function isRemoteMethod(method: string): method is RemoteMethod {
-  return STANDARD_SET.has(method) || TAKEOVER_SET.has(method);
+  return STANDARD_SET.has(method);
 }
 
 export function isMethodAllowedForTier(
   method: string,
-  tier: RemoteCapabilityTier,
+  _tier?: RemoteCapabilityTier,
 ): method is RemoteMethod {
-  if (STANDARD_SET.has(method)) return true;
-  if (tier === 'browser_takeover' && TAKEOVER_SET.has(method)) return true;
-  return false;
+  return STANDARD_SET.has(method);
 }
 
 export function isCapabilityTier(value: unknown): value is RemoteCapabilityTier {
-  return value === 'standard' || value === 'browser_takeover';
+  return value === 'standard';
+}
+
+/** Normalizes any legacy stored tier value (e.g. removed `browser_takeover`) into `'standard'`. */
+export function normalizeCapabilityTier(_value?: unknown): RemoteCapabilityTier {
+  return 'standard';
 }

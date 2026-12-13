@@ -14,7 +14,6 @@ import {
   ArrowUp,
   Camera,
   FolderUp,
-  Globe,
   Loader2,
   Mic,
   Plus,
@@ -101,11 +100,9 @@ interface MobileComposerProps {
   onUploadFiles: (files: FileList | null) => Promise<void>;
   onSend: (text: string, attachments: ChatAttachmentRef[]) => Promise<boolean>;
   onStop: () => Promise<void>;
-  onOpenBrowser: () => void;
   onError: (msg: string | null) => void;
   uploading: boolean;
   isBusy: boolean;
-  canBrowserTakeover: boolean;
 }
 
 type VoicePhase = 'idle' | 'starting' | 'listening' | 'finishing';
@@ -119,11 +116,9 @@ export function MobileComposer({
   onUploadFiles,
   onSend,
   onStop,
-  onOpenBrowser,
   onError,
   uploading,
   isBusy,
-  canBrowserTakeover,
 }: MobileComposerProps) {
   const {
     bridge,
@@ -967,19 +962,6 @@ export function MobileComposer({
           <FolderUp size={16} className="text-[var(--m-ink-secondary)]" />
           {t('相册图片与文档附件', 'Photos & files')}
         </button>
-        {canBrowserTakeover ? (
-          <button
-            type="button"
-            onClick={() => {
-              tools.close();
-              onOpenBrowser();
-            }}
-            className="mobile-touch-target flex w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-[var(--m-ink)] hover:bg-[var(--m-surface-hover)]"
-          >
-            <Globe size={16} className="text-[var(--m-accent)]" />
-            {t('远程接管桌面浏览器', 'Take over desktop browser')}
-          </button>
-        ) : null}
       </>)}
     </div>
   );

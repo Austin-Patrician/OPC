@@ -2,12 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   isMethodAllowedForTier,
   isRemoteMethod,
-  REMOTE_BROWSER_TAKEOVER_METHODS,
+  normalizeCapabilityTier,
   REMOTE_STANDARD_METHODS,
 } from './capabilities';
 
 describe('remote-protocol capabilities allowlist', () => {
-  it('never exposes secret-reading or desktop-local dangerous methods', () => {
+  it('never exposes secret-reading, desktop-local dangerous methods, or removed remoteBrowser takeover RPCs', () => {
     const forbidden = [
       'models.getKey',
       'models:getKey',
@@ -22,22 +22,26 @@ describe('remote-protocol capabilities allowlist', () => {
       'desktop.capturePreview',
       'remote.approvePairing',
       'remote.revokeDevice',
+      'browser.status',
+      'remoteBrowser.listTargets',
+      'remoteBrowser.startStream',
+      'remoteBrowser.stopStream',
+      'remoteBrowser.inputEvent',
+      'remoteBrowser.navigate',
     ];
     for (const method of forbidden) {
       expect(isRemoteMethod(method)).toBe(false);
       expect(isMethodAllowedForTier(method, 'standard')).toBe(false);
-      expect(isMethodAllowedForTier(method, 'browser_takeover')).toBe(false);
     }
   });
 
-  it('strictly gates browser takeover methods to browser_takeover tier', () => {
+  it('allows standard collaboration methods and normalizes legacy tier values to standard', () => {
     for (const method of REMOTE_STANDARD_METHODS) {
+      expect(isRemoteMethod(method)).toBe(true);
       expect(isMethodAllowedForTier(method, 'standard')).toBe(true);
-      expect(isMethodAllowedForTier(method, 'browser_takeover')).toBe(true);
     }
-    for (const method of REMOTE_BROWSER_TAKEOVER_METHODS) {
-      expect(isMethodAllowedForTier(method, 'standard')).toBe(false);
-      expect(isMethodAllowedForTier(method, 'browser_takeover')).toBe(true);
-    }
+    expect(normalizeCapabilityTier('browser_takeover')).toBe('standard');
+    expect(normalizeCapabilityTier('standard')).toBe('standard');
+    expect(normalizeCapabilityTier(undefined)).toBe('standard');
   });
 });

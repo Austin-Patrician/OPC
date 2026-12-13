@@ -359,4 +359,197 @@ describe('RemoteGatewayServer end-to-end E2EE + HTTP', () => {
     });
     expect(uploadAfterRevoke.status).toBe(401);
   });
+
+  it('negotiates chat:delta streaming, preserves sessions during disconnect grace window, and keeps legacy clients compatible', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-remote-delta-'));
+    cleanups.push(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+    const db = openCompanyDatabase(':memory:');
+    cleanups.push(() => { db.close(); });
+
+    const repo = new RemoteDeviceRepository(db, passthroughCipher);
+    repo.updateSettings({ enabled: true, allowLan: false, lanPort: 18_791 });
+    const eventHub = new RemoteEventHub(0);
+    cleanups.push(() => eventHub.dispose());
+
+    const deviceKeyPair = await generateSigningKeyPair();
+    const deviceId = 'android-delta-1';
+    repo.upsertPairedDevice({
+      id: deviceId,
+      name: 'Pixel 9',
+      signPubB64: deviceKeyPair.publicKeyB64,
+      tier: 'standard',
+      lastIp: '127.0.0.1',
+    });
+
+    const onDeviceDisconnected = vi.fn();
+    const rpcRouter = new CoreRpcRouter(
+      {
+        chat: { getSnapshot: () => ({ agents: [], conversations: [], hasOlderMessagesByConversation: {}, typingByConversation: {}, activityByConversation: {} }) } as never,
+        work: {} as never,
+        threads: {} as never,
+        schedules: {} as never,
+        company: {} as never,
+        speech: {} as never,
+        eventHub,
+        workspaceRoot: tmpDir,
+        getAppInfo: () => ({ name: 'Buddy', version: '0.2.7', platform: 'darwin' }) as never,
+        startGoal: vi.fn() as never,
+        signRemoteAssetPath: (p) => p,
+      },
+      [tmpDir],
+    );
+
+    const gateway = new RemoteGatewayServer({
+      repository: repo,
+      rpcRouter,
+      eventHub,
+      uploadDir: tmpDir,
+      appVersion: '0.2.7',
+      deviceDisconnectGraceMs: 120,
+      onDeviceDisconnected,
+    });
+    cleanups.push(() => gateway.dispose());
+    const port = await gateway.start(0);
+
+    const openClient = async (offerDelta: boolean) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+      cleanups.push(() => {
+        if (ws.readyState === WebSocket.OPEN) ws.close();
+      });
+      const wireQueue: RemoteWireMessage[] = [];
+      const wireWaiters: Array<(msg: RemoteWireMessage) => void> = [];
+      ws.on('message', (raw) => {
+        const msg = JSON.parse(String(raw)) as RemoteWireMessage;
+        const waiter = wireWaiters.shift();
+        if (waiter) waiter(msg);
+        else wireQueue.push(msg);
+      });
+      const nextWire = (): Promise<RemoteWireMessage> => {
+        if (wireQueue.length > 0) return Promise.resolve(wireQueue.shift()!);
+        return new Promise((resolve) => wireWaiters.push(resolve));
+      };
+      const challenge = await nextWire();
+      if (challenge.type !== 'auth.challenge') throw new Error('expected challenge');
+      const clientEcdh = await generateEcdhKeyPair();
+      const sig = await signText(
+        deviceKeyPair.privateKeyJwk,
+        buildClientAuthTranscript({
+          nonceB64: challenge.nonceB64,
+          hostId: challenge.hostId,
+          clientEcdhPub: clientEcdh.publicKeyB64,
+          hostEcdhPub: challenge.hostEcdhPub,
+        }),
+      );
+      ws.send(
+        JSON.stringify({
+          type: 'auth.response',
+          deviceId,
+          clientEcdhPub: clientEcdh.publicKeyB64,
+          signatureB64: sig,
+          ...(offerDelta ? { capabilities: { chatDelta: true, snapshotRevision: true, idempotentSend: true } } : {}),
+        } satisfies RemoteWireMessage),
+      );
+      const authOk = await nextWire();
+      if (authOk.type !== 'auth.ok') throw new Error('expected auth.ok');
+      const keys = await deriveDirectionalSessionKeys({
+        ownPrivateKey: clientEcdh.keyPair.privateKey,
+        peerPublicKeyB64: challenge.hostEcdhPub,
+        saltText: buildSessionSalt({
+          nonceB64: challenge.nonceB64,
+          hostId: challenge.hostId,
+          deviceId,
+          clientEcdhPub: clientEcdh.publicKeyB64,
+          hostEcdhPub: challenge.hostEcdhPub,
+        }),
+      });
+      let s2cSeq = 1;
+      const nextFrame = async (): Promise<RemoteFrame> => {
+        const enc = (await nextWire()) as EncryptedEnvelope;
+        const frame = await decryptRemoteFrame(keys, 's2c', s2cSeq, enc);
+        s2cSeq = enc.seq + 1;
+        return frame;
+      };
+      return { ws, authOk, nextFrame };
+    };
+
+    const deltaClient = await openClient(true);
+    expect(deltaClient.authOk.capabilities).toEqual({
+      chatDelta: true,
+      snapshotRevision: true,
+      idempotentSend: true,
+    });
+    expect(deltaClient.authOk.sessionGraceMs).toBe(120);
+
+    // Publish initial snapshot + streaming token tick.
+    const snap1 = {
+      agents: [],
+      conversations: [
+        {
+          id: 'dm-router',
+          title: '助手',
+          kind: 'dm',
+          memberIds: ['router'],
+          lastMessage: '助手: 你好',
+          timestamp: '10:00',
+          messages: [
+            {
+              id: 'm1',
+              kind: 'text',
+              senderId: 'router',
+              senderName: '助手',
+              timestamp: '10:00',
+              text: '你好',
+              content: [{ type: 'markdown', text: '你好' }],
+              streaming: true,
+            },
+          ],
+        },
+      ],
+      hasOlderMessagesByConversation: { 'dm-router': false },
+      typingByConversation: {},
+      activityByConversation: { 'dm-router': { phase: 'typing', updatedAt: 1 } },
+    };
+    eventHub.publish('chat:snapshot', snap1);
+    const evt1 = await deltaClient.nextFrame();
+    expect(evt1.type === 'event' && evt1.topic === 'chat:delta').toBe(true);
+
+    const snap2 = {
+      ...snap1,
+      conversations: [
+        {
+          ...snap1.conversations[0]!,
+          lastMessage: '助手: 你好世界',
+          messages: [
+            {
+              ...snap1.conversations[0]!.messages[0]!,
+              text: '你好世界',
+              content: [{ type: 'markdown', text: '你好世界' }],
+            },
+          ],
+        },
+      ],
+    };
+    eventHub.publish('chat:snapshot', snap2);
+    const evt2 = await deltaClient.nextFrame();
+    expect(evt2.type).toBe('event');
+    if (evt2.type === 'event') {
+      expect(evt2.topic).toBe('chat:delta');
+      expect((evt2.payload as { conversation?: { textAppend?: { delta: string } } }).conversation?.textAppend?.delta).toBe('世界');
+    }
+
+    // Close deltaClient briefly and reconnect within 120ms grace window -> onDeviceDisconnected must NOT fire!
+    deltaClient.ws.close();
+    await new Promise((r) => setTimeout(r, 40));
+    expect(onDeviceDisconnected).not.toHaveBeenCalled();
+
+    const reconnected = await openClient(false);
+    expect(reconnected.authOk.capabilities).toEqual({});
+    await new Promise((r) => setTimeout(r, 140));
+    expect(onDeviceDisconnected).not.toHaveBeenCalled();
+
+    // Closing the last connection and letting the 120ms grace expire triggers cleanup.
+    reconnected.ws.close();
+    await vi.waitFor(() => expect(onDeviceDisconnected).toHaveBeenCalledWith(deviceId), { timeout: 600 });
+  });
 });

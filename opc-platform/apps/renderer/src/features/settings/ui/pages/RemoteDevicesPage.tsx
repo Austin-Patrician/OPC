@@ -8,7 +8,6 @@ import {
   ExternalLink,
   Globe,
   LoaderCircle,
-  MonitorSmartphone,
   QrCode,
   RefreshCw,
   Server,
@@ -23,7 +22,6 @@ import type {
   AndroidApkReleaseInfo,
   RelayDeployProfileView,
   RelayProbeResult,
-  RemoteDeviceTierView,
   RemotePairingRequestItem,
   RemotePairingSessionResult,
   RemoteSettingsView,
@@ -37,16 +35,10 @@ import {
   PageHeader,
   Row,
   Section,
-  Segmented,
   StatusBadge,
   Toggle,
 } from '../kit';
 import { RelayDeployDialog } from './RelayDeployDialog';
-
-const TIER_OPTIONS: readonly { value: RemoteDeviceTierView; label: string }[] = [
-  { value: 'standard', label: '标准控制' },
-  { value: 'browser_takeover', label: '含浏览器接管' },
-];
 
 function formatRelativeTime(at: number | null): string {
   if (!at) return '从未连接';
@@ -382,7 +374,7 @@ export function RemoteDevicesPage() {
         crumbs={['连接与渠道', '手机远程连接']}
         icon={<ChannelBrandIcon channelId="remote" className="size-6 shrink-0" />}
         title="手机远程连接（Android）"
-        description="让你的安卓手机通过端到端加密（ECDH + AES-256-GCM）安全连接本机 Buddy，随时随地对话、审批、预览成品及远程接管浏览器。模型 API Key 永不离开本机。"
+        description="让你的安卓手机通过端到端加密（ECDH + AES-256-GCM）安全连接本机 Buddy，随时随地对话、审批与预览成品。模型 API Key 永不离开本机。"
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -412,24 +404,6 @@ export function RemoteDevicesPage() {
       />
 
       {feedback ? <Note tone={feedback.tone}>{feedback.text}</Note> : null}
-
-      {status?.browserTakeover.active ? (
-        <Note tone="warn">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <span className="flex items-center gap-2 font-medium">
-              <MonitorSmartphone size={16} />
-              设备「{status.browserTakeover.deviceName || status.browserTakeover.deviceId}」正在远程查看/操控本机 Chrome 浏览器
-            </span>
-            <button
-              type="button"
-              className={buttonClass.danger}
-              onClick={() => void window.opc?.remote?.disconnectBrowserTakeover()}
-            >
-              立即切断接管
-            </button>
-          </div>
-        </Note>
-      ) : null}
 
       {status && status.pendingPairings.length > 0 ? (
         <Section
@@ -512,7 +486,7 @@ export function RemoteDevicesPage() {
 
         <Row
           label="远程在线时防止系统挂起"
-          hint="有安卓设备保持连接时阻止应用被系统休眠挂起，确保外网控制稳定响应"
+          hint="有安卓设备在线或中继处于待机连接状态时阻止系统休眠挂起，确保外出 4G/5G 随时连得上"
           disabled={!settings?.enabled}
         >
           <Toggle
@@ -520,18 +494,6 @@ export function RemoteDevicesPage() {
             disabled={loading || saving || !settings?.enabled}
             label="远程在线时防止系统挂起"
             onChange={(preventAppSuspension) => void applyPatch({ preventAppSuspension })}
-          />
-        </Row>
-
-        <Row
-          label="新设备默认权限等级"
-          hint="「含浏览器接管」允许手机在外出时远程看到并触控本机 Chrome 页面（处理扫码登录或人机验证）"
-        >
-          <Segmented
-            value={settings?.defaultTier ?? 'standard'}
-            options={TIER_OPTIONS}
-            label="新设备默认权限等级"
-            onChange={(defaultTier) => void applyPatch({ defaultTier })}
           />
         </Row>
       </Section>
@@ -685,7 +647,7 @@ export function RemoteDevicesPage() {
 
       <Section
         title={`已绑定的安卓设备（${status?.devices.length ?? 0}）`}
-        description="你可以随时单独调整每台手机是否允许远程浏览器接管，或一键移除并立即踢下线。"
+        description="所有已绑定手机均采用端到端加密认证，你可以随时查看在线状态或一键移除并立即踢下线。"
       >
         {!status || status.devices.length === 0 ? (
           <div className="px-4 py-8 text-center text-sm text-ink-tertiary">
@@ -707,12 +669,6 @@ export function RemoteDevicesPage() {
               }
               hint={`最近活跃：${formatRelativeTime(device.lastSeenAt)}${device.lastIp ? ` · ${device.lastIp}` : ''}`}
             >
-              <Segmented
-                value={device.tier}
-                options={TIER_OPTIONS}
-                label={`${device.name} 权限等级`}
-                onChange={(tier) => void window.opc?.remote?.setDeviceTier(device.id, tier)}
-              />
               <button
                 type="button"
                 className={buttonClass.danger}

@@ -44,7 +44,6 @@ describe('MobileShell Meta Muse open 5-tab bar, header & push-reveal drawer', ()
     expect(shouldShowBottomDock({ pathname: '/host', navMode: 'dock', keyboardOpen: false })).toBe(true);
     expect(shouldShowBottomDock({ pathname: '/settings', navMode: 'dock', keyboardOpen: false })).toBe(false);
     expect(shouldShowBottomDock({ pathname: '/settings/appearance', navMode: 'dock', keyboardOpen: false })).toBe(false);
-    expect(shouldShowBottomDock({ pathname: '/browser', navMode: 'dock', keyboardOpen: false })).toBe(false);
     expect(shouldShowBottomDock({ pathname: '/chat', navMode: 'dock', keyboardOpen: true })).toBe(false);
     expect(shouldShowBottomDock({ pathname: '/chat', navMode: 'drawer', keyboardOpen: false })).toBe(false);
   });

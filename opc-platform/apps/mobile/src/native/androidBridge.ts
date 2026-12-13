@@ -4,6 +4,7 @@ import { Haptics, ImpactStyle } from '@capacitor/haptics';
 import { Keyboard } from '@capacitor/keyboard';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { Network } from '@capacitor/network';
+import type { MobileNetworkState, MobileNetworkType } from '../transport/endpointManager';
 
 export interface NativeSpeechEvent {
   type: 'ready' | 'level' | 'partial' | 'final' | 'error' | 'ended';
@@ -27,6 +28,7 @@ export interface NativeSpeechStartResult {
 export interface BuddyNativePlugin {
   startKeepAlive(options: { hostName: string }): Promise<{ ok: boolean }>;
   stopKeepAlive(): Promise<{ ok: boolean }>;
+  openBatteryOptimizationSettings(): Promise<{ ok: boolean }>;
   getPendingShare(): Promise<{ text?: string; url?: string; fileName?: string; mimeType?: string; dataBase64?: string } | null>;
   ensureMicrophonePermission(): Promise<{ granted: boolean }>;
   isNativeSpeechAvailable(): Promise<{ available: boolean; permissionGranted: boolean }>;
@@ -158,6 +160,16 @@ export async function setAndroidKeepAlive(enabled: boolean, hostName: string): P
   }
 }
 
+export async function openAndroidBatteryOptimizationSettings(): Promise<boolean> {
+  if (!isAndroidNative()) return false;
+  try {
+    const res = await BuddyNative.openBatteryOptimizationSettings();
+    return Boolean(res.ok);
+  } catch {
+    return false;
+  }
+}
+
 export async function notifyMobileAlert(input: { title: string; body: string; urgent?: boolean }): Promise<void> {
   if (!isAndroidNative()) return;
   try {
@@ -183,39 +195,101 @@ export async function notifyMobileAlert(input: { title: string; body: string; ur
   }
 }
 
+function normalizeNetworkType(raw: string | undefined, connected: boolean): MobileNetworkType {
+  if (!connected) return 'none';
+  if (raw === 'wifi' || raw === 'cellular' || raw === 'none') return raw;
+  return 'unknown';
+}
+
 export function subscribeAndroidLifecycle(callbacks: {
   onResume: () => void;
-  onNetworkOnline: () => void;
+  onAppStateChange?: (isActive: boolean) => void;
+  onNetworkOnline?: () => void;
+  onNetworkChange?: (status: MobileNetworkState) => void;
   onShare: (payload: { text?: string; url?: string; fileName?: string; mimeType?: string; dataBase64?: string }) => void;
 }): () => void {
-  if (!isAndroidNative()) return () => undefined;
-  const removers: Array<() => Promise<void>> = [];
+  const removers: Array<() => Promise<void> | void> = [];
+
+  if (!isAndroidNative()) {
+    if (typeof window !== 'undefined') {
+      const emitWebNet = (connected: boolean) => {
+        const next: MobileNetworkState = { connected, connectionType: connected ? 'unknown' : 'none' };
+        callbacks.onNetworkChange?.(next);
+        if (connected) callbacks.onNetworkOnline?.();
+      };
+      const onOnline = () => emitWebNet(true);
+      const onOffline = () => emitWebNet(false);
+      window.addEventListener('online', onOnline);
+      window.addEventListener('offline', onOffline);
+      removers.push(() => {
+        window.removeEventListener('online', onOnline);
+        window.removeEventListener('offline', onOffline);
+      });
+      if (typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean') {
+        callbacks.onNetworkChange?.({
+          connected: navigator.onLine,
+          connectionType: navigator.onLine ? 'unknown' : 'none',
+        });
+      }
+    }
+    return () => {
+      for (const remove of removers) void remove();
+    };
+  }
+
+  let disposed = false;
 
   void App.addListener('appStateChange', ({ isActive }) => {
+    if (disposed) return;
+    callbacks.onAppStateChange?.(isActive);
     if (isActive) callbacks.onResume();
-  }).then((handle) => removers.push(() => handle.remove()));
+  }).then((handle) => {
+    if (disposed) void handle.remove();
+    else removers.push(() => handle.remove());
+  });
+
+  const emitNativeNetwork = (status: { connected: boolean; connectionType?: string }) => {
+    if (disposed) return;
+    const normalized: MobileNetworkState = {
+      connected: Boolean(status.connected),
+      connectionType: normalizeNetworkType(status.connectionType, Boolean(status.connected)),
+    };
+    callbacks.onNetworkChange?.(normalized);
+    if (normalized.connected) callbacks.onNetworkOnline?.();
+  };
+
+  void Network.getStatus()
+    .then((initial) => emitNativeNetwork(initial))
+    .catch(() => undefined);
 
   void Network.addListener('networkStatusChange', (status) => {
-    if (status.connected) callbacks.onNetworkOnline();
-  }).then((handle) => removers.push(() => handle.remove()));
+    emitNativeNetwork(status);
+  }).then((handle) => {
+    if (disposed) void handle.remove();
+    else removers.push(() => handle.remove());
+  });
 
   void BuddyNative.getPendingShare()
     .then((pending) => {
-      if (pending && (pending.text || pending.url || pending.dataBase64)) {
+      if (!disposed && pending && (pending.text || pending.url || pending.dataBase64)) {
         callbacks.onShare(pending);
       }
     })
     .catch(() => undefined);
 
   void BuddyNative.addListener('shareReceived', (data) => {
-    callbacks.onShare(data);
+    if (!disposed) callbacks.onShare(data);
   })
-    .then((handle) => removers.push(() => handle.remove()))
+    .then((handle) => {
+      if (disposed) void handle.remove();
+      else removers.push(() => handle.remove());
+    })
     .catch(() => undefined);
 
   return () => {
+    disposed = true;
     for (const remove of removers) {
-      void remove().catch(() => undefined);
+      void Promise.resolve(remove()).catch(() => undefined);
     }
   };
 }

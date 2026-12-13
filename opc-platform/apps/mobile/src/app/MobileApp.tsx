@@ -10,24 +10,26 @@ import { MobileReconnectingPage } from '../pages/MobileReconnectingPage';
 import { MobileSchedulesPage } from '../pages/MobileSchedulesPage';
 import { MobileSettingsPage } from '../pages/MobileSettingsPage';
 import { PairingPage } from '../pages/PairingPage';
-import { RemoteBrowserPage } from '../pages/RemoteBrowserPage';
 import { MobileShell } from './MobileShell';
 import { RemoteProvider, useRemote } from './RemoteContext';
 
 export type MobileGateView = 'pairing' | 'reconnecting' | 'app';
 
-const DISCONNECT_GRACE_MS = 1400;
+export type MobileConnectionBannerMode = 'hidden' | 'reconnecting' | 'offline' | 'stalled';
 
 /**
  * Pure gate resolver deciding whether mobile shows Pairing, the full-screen
- * Reconnecting Buddy stage (hiding the 5-tab bar), or the main workspace shell.
+ * Reconnecting Buddy stage (cold start / explicit offline), or the main workspace shell.
+ *
+ * Once the user has connected at least once (`hasConnectedOnce`), mid-session Wi-Fi <-> 5G
+ * handovers stay inside `'app'` with a non-blocking top status pill instead of covering chat.
  */
 export function resolveMobileGateView(input: {
   paired: boolean;
   phase: ConnectionPhase;
   forcePairing: boolean;
   hasConnectedOnce: boolean;
-  disconnectGraceElapsed: boolean;
+  disconnectGraceElapsed?: boolean;
 }): MobileGateView {
   if (!input.paired || input.phase === 'revoked' || input.forcePairing) {
     return 'pairing';
@@ -35,10 +37,27 @@ export function resolveMobileGateView(input: {
   if (input.phase === 'connected') {
     return 'app';
   }
-  if (!input.hasConnectedOnce || input.phase === 'offline' || input.disconnectGraceElapsed) {
+  if (!input.hasConnectedOnce || input.phase === 'offline') {
     return 'reconnecting';
   }
   return 'app';
+}
+
+/**
+ * Pure resolver for the lightweight, non-blocking top connection pill shown inside `'app'`
+ * during mid-session network transitions (`0~1.5s` stays silent so fast handovers feel seamless).
+ */
+export function resolveConnectionBannerMode(input: {
+  phase: ConnectionPhase;
+  networkOffline: boolean;
+  graceElapsed: boolean;
+  stalled: boolean;
+}): MobileConnectionBannerMode {
+  if (input.phase === 'connected') return 'hidden';
+  if (input.networkOffline) return 'offline';
+  if (!input.graceElapsed) return 'hidden';
+  if (input.stalled) return 'stalled';
+  return 'reconnecting';
 }
 
 function MobileRouterView() {
@@ -51,41 +70,24 @@ function MobileRouterView() {
   const [hasConnectedOnce, setHasConnectedOnce] = useState(
     () => connection.phase === 'connected',
   );
-  const [disconnectGraceElapsed, setDisconnectGraceElapsed] = useState(false);
 
   const routerContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (connection.phase === 'connected') {
       setHasConnectedOnce(true);
-      setDisconnectGraceElapsed(false);
       setForcePairing(false);
       if (connection.host?.hostName) {
         setSavedHostName(connection.host.hostName);
       }
-      return undefined;
     }
-    if (
-      !hasConnectedOnce ||
-      connection.phase === 'offline' ||
-      connection.phase === 'revoked' ||
-      !paired
-    ) {
-      setDisconnectGraceElapsed(false);
-      return undefined;
-    }
-    const timer = window.setTimeout(() => {
-      setDisconnectGraceElapsed(true);
-    }, DISCONNECT_GRACE_MS);
-    return () => window.clearTimeout(timer);
-  }, [connection.host?.hostName, connection.phase, hasConnectedOnce, paired]);
+  }, [connection.host?.hostName, connection.phase]);
 
   const gateView = resolveMobileGateView({
     paired,
     phase: connection.phase,
     forcePairing,
     hasConnectedOnce,
-    disconnectGraceElapsed,
   });
 
   const showReconnectingOverlay = hasConnectedOnce && gateView === 'reconnecting';
@@ -105,7 +107,6 @@ function MobileRouterView() {
           setPaired(true);
           setForcePairing(false);
           setHasConnectedOnce(false);
-          setDisconnectGraceElapsed(false);
         }}
         onCancel={
           paired && connection.phase !== 'revoked'
@@ -157,7 +158,6 @@ function MobileRouterView() {
                 }
               />
             </Route>
-            <Route path="/browser" element={<RemoteBrowserPage />} />
             <Route path="*" element={<Navigate to="/chat" replace />} />
           </Routes>
         </HashRouter>

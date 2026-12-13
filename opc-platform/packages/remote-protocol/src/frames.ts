@@ -68,16 +68,6 @@ export interface RemotePairingRequestView {
   expiresAt: number;
 }
 
-export interface RemoteBrowserTakeoverState {
-  active: boolean;
-  deviceId?: string;
-  deviceName?: string;
-  targetId?: string;
-  url?: string;
-  title?: string;
-  startedAt?: number;
-}
-
 export interface RemoteGatewayStatus {
   settings: RemoteSettings;
   running: boolean;
@@ -97,60 +87,28 @@ export interface RemoteGatewayStatus {
   devices: RemotePairedDevice[];
   onlineDeviceIds: string[];
   pendingPairings: RemotePairingRequestView[];
-  browserTakeover: RemoteBrowserTakeoverState;
   lastError?: string;
-}
-
-export type RemoteBrowserInputEvent =
-  | { kind: 'tap'; normX: number; normY: number }
-  | { kind: 'mouse_down'; normX: number; normY: number; button?: 'left' | 'right' }
-  | { kind: 'mouse_move'; normX: number; normY: number }
-  | { kind: 'mouse_up'; normX: number; normY: number; button?: 'left' | 'right' }
-  | { kind: 'wheel'; normX: number; normY: number; deltaX: number; deltaY: number }
-  | { kind: 'insert_text'; text: string }
-  | {
-      kind: 'key';
-      key:
-        | 'Enter'
-        | 'Backspace'
-        | 'Escape'
-        | 'Tab'
-        | 'ArrowUp'
-        | 'ArrowDown'
-        | 'ArrowLeft'
-        | 'ArrowRight';
-    };
-
-export interface RemoteBrowserTargetView {
-  id: string;
-  title: string;
-  url: string;
-  active: boolean;
-}
-
-export interface RemoteBrowserFramePayload {
-  targetId: string;
-  dataB64: string;
-  mimeType: 'image/jpeg' | 'image/png';
-  width: number;
-  height: number;
-  url: string;
-  title: string;
-  seq: number;
-  timestamp: number;
 }
 
 export type RemoteEventTopic =
   | 'chat:snapshot'
+  | 'chat:delta'
   | 'company:changed'
   | 'work:taskChanged'
   | 'work:progress'
   | 'router:scheduleChanged'
-  | 'remoteBrowser:frame'
-  | 'remoteBrowser:state'
   | 'speech:stream'
   | 'host:status'
   | 'host:endpoints';
+
+export interface RemoteNegotiatedCapabilities {
+  /** Supports incremental `chat:delta` events (with streaming `textAppend`). */
+  chatDelta?: boolean;
+  /** Supports `chat.getSnapshot({ knownRev })` revision-aware delta/unchanged sync. */
+  snapshotRevision?: boolean;
+  /** Supports `chat.sendMessage({ clientMessageId })` server-side idempotency. */
+  idempotentSend?: boolean;
+}
 
 export type RemoteFrame =
   | { type: 'rpc.req'; id: string; method: RemoteMethod; params?: unknown }
@@ -176,6 +134,8 @@ export type RemoteWireMessage =
       clientEcdhPub: string;
       /** Ed25519 signature over `auth:${nonceB64}:${hostId}:${clientEcdhPub}:${hostEcdhPub}` */
       signatureB64: string;
+      /** Optional feature capabilities offered by the mobile client for backwards-compatible negotiation. */
+      capabilities?: RemoteNegotiatedCapabilities;
     }
   | {
       type: 'auth.ok';
@@ -187,6 +147,12 @@ export type RemoteWireMessage =
       httpTokenExpiresAt: number;
       /** Latest host endpoints (LAN / custom / relay) so already-paired phones auto-learn new relay URLs. */
       endpoints?: RemoteEndpoint[];
+      /** Intersected capabilities supported by both host and client on this session. */
+      capabilities?: RemoteNegotiatedCapabilities;
+      /** Current host chat snapshot revision so roaming reconnects can skip redundant full pulls. */
+      chatRev?: number;
+      /** Grace window (ms) the host keeps long-lived device sessions alive across brief network blips. */
+      sessionGraceMs?: number;
     }
   | {
       type: 'auth.error';

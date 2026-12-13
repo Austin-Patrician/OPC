@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./capabilities": "./src/capabilities.ts",
+    "./chatSync": "./src/chatSync.ts",
     "./crypto": "./src/crypto.ts",
     "./frames": "./src/frames.ts"
   },

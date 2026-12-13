@@ -4,7 +4,6 @@ import {
   Copy,
   Eye,
   Film,
-  Globe,
   Loader2,
   Maximize2,
   RefreshCw,
@@ -410,12 +409,8 @@ export function ArtifactFileButton({
 
 export function ApprovalBlockCard({
   block,
-  canBrowserTakeover,
-  onOpenTakeover,
 }: {
   block: Extract<ChatContentBlock, { type: 'approval' }>;
-  canBrowserTakeover: boolean;
-  onOpenTakeover: () => void;
 }) {
   const { bridge, refreshChat } = useRemote();
   const [busy, setBusy] = useState(false);
@@ -526,16 +521,6 @@ export function ApprovalBlockCard({
 
       {pending ? (
         <div className="mt-3 flex flex-wrap gap-2">
-          {isBrowserCard && canBrowserTakeover ? (
-            <button
-              type="button"
-              onClick={onOpenTakeover}
-              className="mobile-touch-target inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-[var(--m-primary-bg)] px-3.5 text-xs font-semibold text-[var(--m-primary-text)]"
-            >
-              <Globe size={15} />
-              接管浏览器画面
-            </button>
-          ) : null}
           <button
             type="button"
             disabled={busy}

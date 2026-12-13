@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { resolveMobileGateView } from '../app/MobileApp';
+import { resolveConnectionBannerMode, resolveMobileGateView } from '../app/MobileApp';
 import { DEFAULT_MOBILE_PREFS, type MobileLanguage } from '../styles/mobileAppearance';
 import type { ConnectionPhase } from '../transport/remoteOpcBridge';
 import { MobileReconnectingPage } from './MobileReconnectingPage';
@@ -105,7 +105,7 @@ describe('Mobile connection gate & dedicated Reconnecting view', () => {
       }),
     ).toBe('app');
 
-    // Brief transient blip after having connected stays in app until grace elapses.
+    // Mid-session roaming/reconnecting after having connected stays in `'app'` (uses non-blocking top pill).
     expect(
       resolveMobileGateView({
         paired: true,
@@ -115,8 +115,6 @@ describe('Mobile connection gate & dedicated Reconnecting view', () => {
         disconnectGraceElapsed: false,
       }),
     ).toBe('app');
-
-    // Sustained disconnect or explicit offline switches to full-screen reconnecting view.
     expect(
       resolveMobileGateView({
         paired: true,
@@ -125,7 +123,17 @@ describe('Mobile connection gate & dedicated Reconnecting view', () => {
         hasConnectedOnce: true,
         disconnectGraceElapsed: true,
       }),
-    ).toBe('reconnecting');
+    ).toBe('app');
+    expect(
+      resolveMobileGateView({
+        paired: true,
+        phase: 'connecting',
+        forcePairing: false,
+        hasConnectedOnce: true,
+      }),
+    ).toBe('app');
+
+    // Explicit offline switches to the dedicated full-screen reconnecting view.
     expect(
       resolveMobileGateView({
         paired: true,
@@ -135,6 +143,48 @@ describe('Mobile connection gate & dedicated Reconnecting view', () => {
         disconnectGraceElapsed: false,
       }),
     ).toBe('reconnecting');
+
+    // Non-blocking connection banner stays silent during brief 1.5s handovers, then surfaces cleanly.
+    expect(
+      resolveConnectionBannerMode({
+        phase: 'connected',
+        networkOffline: false,
+        graceElapsed: true,
+        stalled: true,
+      }),
+    ).toBe('hidden');
+    expect(
+      resolveConnectionBannerMode({
+        phase: 'reconnecting',
+        networkOffline: false,
+        graceElapsed: false,
+        stalled: false,
+      }),
+    ).toBe('hidden');
+    expect(
+      resolveConnectionBannerMode({
+        phase: 'reconnecting',
+        networkOffline: true,
+        graceElapsed: false,
+        stalled: false,
+      }),
+    ).toBe('offline');
+    expect(
+      resolveConnectionBannerMode({
+        phase: 'reconnecting',
+        networkOffline: false,
+        graceElapsed: true,
+        stalled: false,
+      }),
+    ).toBe('reconnecting');
+    expect(
+      resolveConnectionBannerMode({
+        phase: 'reconnecting',
+        networkOffline: false,
+        graceElapsed: true,
+        stalled: true,
+      }),
+    ).toBe('stalled');
   });
 
   it('renders full-screen Reconnecting stage without bottom menu bar in zh-CN and en-US', () => {

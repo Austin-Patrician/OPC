@@ -135,6 +135,24 @@ export function saveMobilePrefs(patch: Partial<MobilePrefs>): MobilePrefs {
   return next;
 }
 
+export type MobileNetworkType = 'wifi' | 'cellular' | 'none' | 'unknown';
+
+export interface MobileNetworkState {
+  connected: boolean;
+  connectionType: MobileNetworkType;
+}
+
+export interface ResolveEndpointOptions {
+  /** Current OS network interface (`cellular` skips private LAN probes immediately). */
+  networkType?: MobileNetworkType;
+  /** When true, probes only LAN endpoints (used for Make-before-Break 5G -> Wi-Fi upgrades). */
+  preferLanOnly?: boolean;
+  /** Per-probe HTTP timeout (ms). */
+  directTimeoutMs?: number;
+  /** Happy Eyeballs head-start window (ms) given to LAN/Custom before falling back to Relay. */
+  lanHeadStartMs?: number;
+}
+
 export interface ResolvedEndpoint {
   endpoint: RemoteEndpoint;
   httpBaseUrl: string | null;
@@ -216,11 +234,18 @@ export function relayClientWsUrl(relayBaseUrl: string, roomId: string): string {
 async function probeHttpEndpoint(
   endpoint: Extract<RemoteEndpoint, { kind: 'lan' | 'custom' }>,
   expectedHostId?: string,
-  timeoutMs = 1_800,
+  timeoutMs = 1_200,
+  externalSignal?: AbortSignal,
 ): Promise<ResolvedEndpoint | null> {
   const startedAt = Date.now();
   const base = endpoint.url.replace(/\/+$/, '');
   const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal?.aborted) {
+    controller.abort();
+  } else {
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+  }
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(`${base}/api/health`, {
@@ -242,27 +267,67 @@ async function probeHttpEndpoint(
     return null;
   } finally {
     clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
   }
 }
 
+function buildRelayResolvedEndpoint(
+  relay: Extract<RemoteEndpoint, { kind: 'relay' }>,
+): ResolvedEndpoint {
+  return {
+    endpoint: relay,
+    httpBaseUrl: null,
+    wsUrl: relayClientWsUrl(relay.url, relay.roomId),
+    latencyMs: 0,
+  };
+}
+
 /**
- * Selects the best reachable endpoint for a paired desktop host:
- * 1. Probes all LAN and custom endpoints in parallel (1.8s budget).
- * 2. Prefers fastest healthy LAN endpoint (zero internet hop), then custom (Tailscale/Tunnel).
- * 3. Falls back to configured E2EE Relay endpoint when direct HTTP paths are unreachable.
+ * Selects the best reachable endpoint for a paired desktop host using
+ * network-aware routing and Happy Eyeballs (RFC 8305) principles:
+ * 1. On cellular (4G/5G), skips private LAN probes completely (0ms straight to Custom/Relay).
+ * 2. When `preferLanOnly` is set (Make-before-Break upgrade), probes LAN exclusively.
+ * 3. On Wi-Fi/unknown with a Relay configured, gives LAN/Custom a short head-start (`450ms`)
+ *    so local Wi-Fi wins in ~20ms while foreign Wi-Fi never stalls for 1.8s on blackholed IPs.
  */
 export async function resolveBestEndpoint(
   endpoints: readonly RemoteEndpoint[],
   expectedHostId?: string,
+  options: ResolveEndpointOptions = {},
 ): Promise<ResolvedEndpoint | null> {
+  const networkType = options.networkType ?? 'unknown';
+  const relay = endpoints.find((ep): ep is Extract<RemoteEndpoint, { kind: 'relay' }> => ep.kind === 'relay');
+  const directTimeoutMs = options.directTimeoutMs ?? (options.preferLanOnly ? 900 : 1_200);
+
+  if (options.preferLanOnly) {
+    const lanOnly = endpoints.filter(
+      (ep): ep is Extract<RemoteEndpoint, { kind: 'lan' }> => ep.kind === 'lan',
+    );
+    if (lanOnly.length === 0) return null;
+    const results = await Promise.all(
+      lanOnly.map((ep) => probeHttpEndpoint(ep, expectedHostId, directTimeoutMs)),
+    );
+    const healthy = results.filter((item): item is ResolvedEndpoint => item !== null);
+    healthy.sort((a, b) => a.latencyMs - b.latencyMs);
+    return healthy[0] ?? null;
+  }
+
+  // On 4G/5G cellular, private LAN IPs are unroutable; skip probing them completely.
   const directEndpoints = endpoints.filter(
-    (ep): ep is Extract<RemoteEndpoint, { kind: 'lan' | 'custom' }> => ep.kind === 'lan' || ep.kind === 'custom',
+    (ep): ep is Extract<RemoteEndpoint, { kind: 'lan' | 'custom' }> =>
+      ep.kind === 'custom' || (ep.kind === 'lan' && networkType !== 'cellular'),
   );
-  const results = await Promise.all(
-    directEndpoints.map((ep) => probeHttpEndpoint(ep, expectedHostId)),
-  );
-  const healthy = results.filter((item): item is ResolvedEndpoint => item !== null);
-  if (healthy.length > 0) {
+
+  if (directEndpoints.length === 0) {
+    return relay ? buildRelayResolvedEndpoint(relay) : null;
+  }
+
+  const probeAbort = new AbortController();
+  const allProbesPromise = Promise.all(
+    directEndpoints.map((ep) => probeHttpEndpoint(ep, expectedHostId, directTimeoutMs, probeAbort.signal)),
+  ).then((results) => {
+    const healthy = results.filter((item): item is ResolvedEndpoint => item !== null);
+    if (healthy.length === 0) return null;
     healthy.sort((a, b) => {
       if (a.endpoint.kind !== b.endpoint.kind) {
         return a.endpoint.kind === 'lan' ? -1 : 1;
@@ -270,19 +335,36 @@ export async function resolveBestEndpoint(
       return a.latencyMs - b.latencyMs;
     });
     return healthy[0]!;
-  }
+  });
 
-  const relay = endpoints.find((ep): ep is Extract<RemoteEndpoint, { kind: 'relay' }> => ep.kind === 'relay');
+  // If a Relay fallback is available, cap the LAN/Custom wait to the Happy Eyeballs head-start window.
+  let directWinner: ResolvedEndpoint | null;
   if (relay) {
-    return {
-      endpoint: relay,
-      httpBaseUrl: null,
-      wsUrl: relayClientWsUrl(relay.url, relay.roomId),
-      latencyMs: 0,
-    };
+    const headStartMs = options.lanHeadStartMs ?? 450;
+    let headStartTimer: ReturnType<typeof setTimeout> | null = null;
+    const headStartPromise = new Promise<'timeout'>((resolve) => {
+      headStartTimer = setTimeout(() => resolve('timeout'), headStartMs);
+    });
+    const raceResult = await Promise.race([allProbesPromise, headStartPromise]);
+    if (headStartTimer) clearTimeout(headStartTimer);
+    if (raceResult === 'timeout') {
+      probeAbort.abort();
+      return buildRelayResolvedEndpoint(relay);
+    }
+    directWinner = raceResult;
+  } else {
+    directWinner = await allProbesPromise;
   }
 
-  // Last resort: if a custom endpoint exists (e.g. strict CORS or proxy blocking /api/health), try its WS directly.
+  if (directWinner) {
+    return directWinner;
+  }
+
+  if (relay) {
+    return buildRelayResolvedEndpoint(relay);
+  }
+
+  // Last resort: if a direct endpoint exists (e.g. strict CORS or proxy blocking /api/health), try its WS directly.
   const custom = directEndpoints.find((ep) => ep.kind === 'custom') ?? directEndpoints[0];
   if (custom) {
     const base = custom.url.replace(/\/+$/, '');

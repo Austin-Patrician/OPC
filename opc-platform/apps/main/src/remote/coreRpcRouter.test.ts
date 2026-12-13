@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { CoreRpcRouter } from './coreRpcRouter';
+import { RemoteEventHub } from './eventHub';
 
 function makeRouter(speechOverrides: Record<string, unknown> = {}) {
   const emitDeviceEvent = vi.fn();
@@ -232,5 +233,126 @@ describe('CoreRpcRouter remote speech streaming', () => {
     await expect(
       router.dispatch('artifacts.deleteBatch', { items: [{ taskId: 't-1' }] }, devA),
     ).rejects.toThrow('artifacts.deleteBatch 条目格式非法');
+  });
+
+  it('deduplicates chat.sendMessage by clientMessageId and serves revision-aware chat.getSnapshot', async () => {
+    const devA = { deviceId: 'dev-a', deviceName: 'Phone A', tier: 'standard' as const };
+    const devB = { deviceId: 'dev-b', deviceName: 'Phone B', tier: 'standard' as const };
+    const eventHub = new RemoteEventHub(0);
+    const sendMessage = vi.fn();
+
+    let snapshot = {
+      agents: [],
+      conversations: [
+        {
+          id: 'dm-router',
+          title: '助手',
+          kind: 'dm',
+          memberIds: ['router'],
+          lastMessage: '你好',
+          timestamp: '10:00',
+          messages: [
+            { id: 'm1', kind: 'text', senderId: 'router', senderName: '助手', timestamp: '10:00', text: '你好' },
+          ],
+        },
+      ],
+      hasOlderMessagesByConversation: { 'dm-router': false },
+      typingByConversation: {},
+      activityByConversation: { 'dm-router': { phase: 'idle', updatedAt: 1 } },
+    };
+
+    const router = new CoreRpcRouter(
+      {
+        chat: {
+          getSnapshot: () => snapshot,
+          ensureAssistant: () => 'dm-router',
+          sendMessage,
+        } as never,
+        work: {} as never,
+        threads: {} as never,
+        schedules: {} as never,
+        company: {} as never,
+        speech: {} as never,
+        eventHub,
+        workspaceRoot: '/tmp',
+        getAppInfo: () => ({ name: 'Buddy', version: '0.1.0', platform: 'darwin' }) as never,
+        startGoal: vi.fn() as never,
+        signRemoteAssetPath: (p) => p,
+      },
+      ['/tmp'],
+    );
+
+    // 1. Idempotent chat.sendMessage per device
+    await expect(
+      router.dispatch(
+        'chat.sendMessage',
+        { conversationId: 'dm-router', text: '帮我查天气', clientMessageId: 'cmsg-1' },
+        devA,
+      ),
+    ).resolves.toEqual({ ok: true });
+    await expect(
+      router.dispatch(
+        'chat.sendMessage',
+        { conversationId: 'dm-router', text: '帮我查天气', clientMessageId: 'cmsg-1' },
+        devA,
+      ),
+    ).resolves.toEqual({ ok: true, deduplicated: true });
+    // Another device using the same id string is scoped independently.
+    await expect(
+      router.dispatch(
+        'chat.sendMessage',
+        { conversationId: 'dm-router', text: '帮我查天气', clientMessageId: 'cmsg-1' },
+        devB,
+      ),
+    ).resolves.toEqual({ ok: true });
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+
+    // 2. Revision-aware chat.getSnapshot: full -> unchanged -> deltas
+    eventHub.publish('chat:snapshot', snapshot);
+    const fullRes = (await router.dispatch('chat.getSnapshot', { knownRev: 0 }, devA)) as {
+      mode: string;
+      rev: number;
+      snapshot?: unknown;
+    };
+    expect(fullRes.mode).toBe('full');
+    expect(fullRes.rev).toBe(1);
+
+    const unchangedRes = (await router.dispatch('chat.getSnapshot', { knownRev: fullRes.rev }, devA)) as {
+      mode: string;
+      rev: number;
+    };
+    expect(unchangedRes).toEqual({ mode: 'unchanged', rev: 1 });
+
+    // Append a streaming delta while phone is roaming.
+    snapshot = {
+      ...snapshot,
+      conversations: [
+        {
+          ...snapshot.conversations[0]!,
+          lastMessage: '助手: 你好世界',
+          messages: [
+            {
+              ...snapshot.conversations[0]!.messages[0]!,
+              text: '你好世界',
+            },
+          ],
+        },
+      ],
+    };
+    eventHub.publish('chat:snapshot', snapshot);
+
+    const deltaRes = (await router.dispatch('chat.getSnapshot', { knownRev: 1 }, devA)) as {
+      mode: string;
+      rev: number;
+      deltas?: Array<{ conversation?: { textAppend?: { delta: string } } }>;
+    };
+    expect(deltaRes.mode).toBe('deltas');
+    expect(deltaRes.rev).toBe(2);
+    expect(deltaRes.deltas?.[0]?.conversation?.textAppend?.delta).toBe('世界');
+
+    // Legacy call without `knownRev` still returns plain ChatSnapshot.
+    const legacy = await router.dispatch('chat.getSnapshot', {}, devA);
+    expect(legacy).toEqual(snapshot);
+    eventHub.dispose();
   });
 });

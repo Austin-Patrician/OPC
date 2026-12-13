@@ -17,8 +17,14 @@ import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 
 declare const __BUDDY_RELAY_VERSION__: string | undefined;
 
-export const RELAY_PROTOCOL_VERSION = 1;
+export const RELAY_PROTOCOL_VERSION = 2;
 export const DEFAULT_RELAY_MAX_PAYLOAD_BYTES = 24 * 1024 * 1024;
+export const DEFAULT_RELAY_HEARTBEAT_MS = 25_000;
+export const DEFAULT_CLIENT_DROPPABLE_HIGH_WATER_BYTES = 256 * 1024;
+export const DEFAULT_CLIENT_HARD_HIGH_WATER_BYTES = 4 * 1024 * 1024;
+export const DEFAULT_HOST_HARD_HIGH_WATER_BYTES = 8 * 1024 * 1024;
+export const DEFAULT_HOST_RECONNECT_GRACE_MS = 15_000;
+export const RELAY_CLOSE_HOST_RECONNECTING = 4410;
 
 function resolveDefaultRelayVersion(): string {
   if (typeof __BUDDY_RELAY_VERSION__ === 'string' && __BUDDY_RELAY_VERSION__.trim()) {
@@ -50,6 +56,14 @@ export interface RelayServerOptions {
   maxClientsPerHost?: number;
   maxHosts?: number;
   heartbeatIntervalMs?: number;
+  /** High-water mark (bytes) above which `droppable: true` frames to a slow client are dropped. */
+  clientDroppableHighWaterBytes?: number;
+  /** Hard buffer cap (bytes) above which a stalled mobile client is terminated to prevent VPS OOM. */
+  clientHardHighWaterBytes?: number;
+  /** Hard buffer cap (bytes) above which a stalled desktop host tunnel is terminated. */
+  hostHardHighWaterBytes?: number;
+  /** Grace window (ms) during which a recently dropped host reports `4410` instead of `4404`. */
+  hostReconnectGraceMs?: number;
   /** Optional allowlist of desktop hostIds permitted to register on `/host`. */
   allowedHostIds?: readonly string[];
   /** Optional allowlist of desktop ECDSA P-256 SPKI base64url public keys permitted on `/host`. */
@@ -61,15 +75,20 @@ export interface RunningRelayServer {
   readonly host: string;
   readonly version: string;
   readonly restricted: boolean;
-  getStats(): { hosts: number; clients: number; uptimeSec: number };
+  getStats(): { hosts: number; clients: number; droppedFrames: number; uptimeSec: number };
   close(): Promise<void>;
+}
+
+interface ClientEntry {
+  ws: WebSocket;
+  alive: boolean;
 }
 
 interface HostSession {
   hostId: string;
   hostSignPub: string;
   ws: WebSocket;
-  clients: Map<string, WebSocket>;
+  clients: Map<string, ClientEntry>;
   alive: boolean;
 }
 
@@ -84,6 +103,8 @@ interface HostOutboundControl {
   type?: string;
   clientConnId?: string;
   payload?: string;
+  droppable?: boolean;
+  ts?: number;
   code?: number;
   reason?: string;
 }
@@ -151,7 +172,14 @@ export async function createRelayServer(options: RelayServerOptions = {}): Promi
     DEFAULT_RELAY_MAX_PAYLOAD_BYTES;
   const maxClientsPerHost = options.maxClientsPerHost ?? 16;
   const maxHosts = options.maxHosts ?? 1_000;
-  const heartbeatIntervalMs = options.heartbeatIntervalMs ?? 30_000;
+  const heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_RELAY_HEARTBEAT_MS;
+  const clientDroppableHighWaterBytes =
+    options.clientDroppableHighWaterBytes ?? DEFAULT_CLIENT_DROPPABLE_HIGH_WATER_BYTES;
+  const clientHardHighWaterBytes =
+    options.clientHardHighWaterBytes ?? DEFAULT_CLIENT_HARD_HIGH_WATER_BYTES;
+  const hostHardHighWaterBytes =
+    options.hostHardHighWaterBytes ?? DEFAULT_HOST_HARD_HIGH_WATER_BYTES;
+  const hostReconnectGraceMs = options.hostReconnectGraceMs ?? DEFAULT_HOST_RECONNECT_GRACE_MS;
   const allowedHostIds = new Set(
     options.allowedHostIds ?? parseAllowListEnv(process.env.RELAY_ALLOWED_HOST_IDS),
   );
@@ -162,6 +190,14 @@ export async function createRelayServer(options: RelayServerOptions = {}): Promi
   const startedAt = Date.now();
 
   const hosts = new Map<string, HostSession>();
+  const recentlyDisconnectedHosts = new Map<string, number>();
+  let droppedFrames = 0;
+
+  const pruneRecentlyDisconnected = (now = Date.now()) => {
+    for (const [id, until] of recentlyDisconnectedHosts) {
+      if (until <= now) recentlyDisconnectedHosts.delete(id);
+    }
+  };
 
   const getStats = () => {
     let clients = 0;
@@ -169,6 +205,7 @@ export async function createRelayServer(options: RelayServerOptions = {}): Promi
     return {
       hosts: hosts.size,
       clients,
+      droppedFrames,
       uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
     };
   };
@@ -207,15 +244,24 @@ export async function createRelayServer(options: RelayServerOptions = {}): Promi
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: maxPayloadBytes,
+    // All relayed application payloads are AES-256-GCM ciphertext (incompressible);
+    // disabling perMessageDeflate avoids wasted CPU and Node.js zlib heap fragmentation.
+    perMessageDeflate: false,
   });
 
-  const closeHostSession = (session: HostSession) => {
+  const closeHostSession = (session: HostSession, markReconnecting = true) => {
     if (hosts.get(session.hostId) === session) {
       hosts.delete(session.hostId);
+      if (markReconnecting && hostReconnectGraceMs > 0) {
+        recentlyDisconnectedHosts.set(session.hostId, Date.now() + hostReconnectGraceMs);
+        if (recentlyDisconnectedHosts.size > maxHosts * 2) {
+          pruneRecentlyDisconnected();
+        }
+      }
     }
-    for (const [, clientWs] of session.clients) {
+    for (const [, entry] of session.clients) {
       try {
-        clientWs.close(1001, 'Host disconnected');
+        entry.ws.close(1001, 'Host disconnected');
       } catch {
         // Ignore close errors.
       }
@@ -298,13 +344,14 @@ export async function createRelayServer(options: RelayServerOptions = {}): Promi
             return;
           }
           if (existing) {
-            closeHostSession(existing);
+            closeHostSession(existing, false);
             try {
               existing.ws.close(4000, 'Replaced by newer host connection');
             } catch {
               // Ignore.
             }
           }
+          recentlyDisconnectedHosts.delete(hostId);
           const session: HostSession = {
             hostId,
             hostSignPub: parsed.hostSignPub!,
@@ -325,22 +372,49 @@ export async function createRelayServer(options: RelayServerOptions = {}): Promi
         return;
       }
 
+      authenticatedSession.alive = true;
+
+      if (parsed.type === 'relay.ping') {
+        if (ws.readyState === ws.OPEN) {
+          ws.send(JSON.stringify({ type: 'relay.pong', ts: typeof parsed.ts === 'number' ? parsed.ts : Date.now() }));
+        }
+        return;
+      }
+
       if (parsed.type === 'relay.data' && typeof parsed.clientConnId === 'string' && typeof parsed.payload === 'string') {
-        const clientWs = authenticatedSession.clients.get(parsed.clientConnId);
+        const entry = authenticatedSession.clients.get(parsed.clientConnId);
+        const clientWs = entry?.ws;
         if (clientWs && clientWs.readyState === clientWs.OPEN) {
+          const buffered = clientWs.bufferedAmount;
+          if (parsed.droppable && buffered > clientDroppableHighWaterBytes) {
+            droppedFrames += 1;
+            return;
+          }
+          if (buffered > clientHardHighWaterBytes) {
+            authenticatedSession.clients.delete(parsed.clientConnId);
+            try {
+              clientWs.terminate();
+            } catch {
+              // Ignore.
+            }
+            if (ws.readyState === ws.OPEN) {
+              ws.send(JSON.stringify({ type: 'relay.client_close', clientConnId: parsed.clientConnId }));
+            }
+            return;
+          }
           clientWs.send(parsed.payload);
         }
         return;
       }
 
       if (parsed.type === 'relay.client_close' && typeof parsed.clientConnId === 'string') {
-        const clientWs = authenticatedSession.clients.get(parsed.clientConnId);
+        const entry = authenticatedSession.clients.get(parsed.clientConnId);
         authenticatedSession.clients.delete(parsed.clientConnId);
-        if (clientWs) {
+        if (entry) {
           try {
             const safeCode =
               typeof parsed.code === 'number' && parsed.code >= 1000 && parsed.code <= 4999 ? parsed.code : 1000;
-            clientWs.close(safeCode, typeof parsed.reason === 'string' ? parsed.reason.slice(0, 100) : '');
+            entry.ws.close(safeCode, typeof parsed.reason === 'string' ? parsed.reason.slice(0, 100) : '');
           } catch {
             // Ignore.
           }
@@ -364,7 +438,13 @@ export async function createRelayServer(options: RelayServerOptions = {}): Promi
   const handleClientConnection = (ws: WebSocket, hostId: string, remoteIp: string) => {
     const hostSession = hosts.get(hostId);
     if (!hostSession || hostSession.ws.readyState !== hostSession.ws.OPEN) {
-      ws.close(4404, 'Host offline');
+      const graceUntil = recentlyDisconnectedHosts.get(hostId);
+      if (graceUntil && graceUntil > Date.now()) {
+        ws.close(RELAY_CLOSE_HOST_RECONNECTING, 'Host reconnecting');
+      } else {
+        if (graceUntil) recentlyDisconnectedHosts.delete(hostId);
+        ws.close(4404, 'Host offline');
+      }
       return;
     }
     if (hostSession.clients.size >= maxClientsPerHost) {
@@ -373,12 +453,27 @@ export async function createRelayServer(options: RelayServerOptions = {}): Promi
     }
 
     const clientConnId = randomUUID();
-    hostSession.clients.set(clientConnId, ws);
+    const clientEntry: ClientEntry = { ws, alive: true };
+    hostSession.clients.set(clientConnId, clientEntry);
     hostSession.ws.send(JSON.stringify({ type: 'relay.client_open', clientConnId, remoteIp }));
 
+    ws.on('pong', () => {
+      clientEntry.alive = true;
+    });
+
     ws.on('message', (raw) => {
+      clientEntry.alive = true;
       const payload = rawDataToString(raw);
       if (hostSession.ws.readyState === hostSession.ws.OPEN) {
+        if (hostSession.ws.bufferedAmount > hostHardHighWaterBytes) {
+          try {
+            hostSession.ws.terminate();
+          } catch {
+            // Ignore.
+          }
+          closeHostSession(hostSession);
+          return;
+        }
         hostSession.ws.send(JSON.stringify({ type: 'relay.data', clientConnId, payload }));
       }
     });
@@ -414,7 +509,8 @@ export async function createRelayServer(options: RelayServerOptions = {}): Promi
   });
 
   const heartbeat = setInterval(() => {
-    for (const session of hosts.values()) {
+    pruneRecentlyDisconnected();
+    for (const session of [...hosts.values()]) {
       if (!session.alive) {
         try {
           session.ws.terminate();
@@ -429,6 +525,26 @@ export async function createRelayServer(options: RelayServerOptions = {}): Promi
         session.ws.ping();
       } catch {
         // Ignore.
+      }
+      for (const [clientConnId, client] of [...session.clients.entries()]) {
+        if (!client.alive) {
+          session.clients.delete(clientConnId);
+          try {
+            client.ws.terminate();
+          } catch {
+            // Ignore.
+          }
+          if (session.ws.readyState === session.ws.OPEN) {
+            session.ws.send(JSON.stringify({ type: 'relay.client_close', clientConnId }));
+          }
+          continue;
+        }
+        client.alive = false;
+        try {
+          client.ws.ping();
+        } catch {
+          // Ignore.
+        }
       }
     }
   }, heartbeatIntervalMs);
@@ -454,7 +570,7 @@ export async function createRelayServer(options: RelayServerOptions = {}): Promi
     close: async () => {
       clearInterval(heartbeat);
       for (const session of [...hosts.values()]) {
-        closeHostSession(session);
+        closeHostSession(session, false);
         try {
           session.ws.close(1001, 'Relay shutting down');
         } catch {

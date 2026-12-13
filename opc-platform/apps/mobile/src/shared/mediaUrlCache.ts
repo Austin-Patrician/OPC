@@ -31,6 +31,21 @@ export function deleteCachedMediaUrl(key: string): void {
   cacheStore.delete(key);
 }
 
+/**
+ * Evicts cached LAN/HTTP signed media URLs when roaming onto a Relay-only path
+ * (preserving inline `data:` cache entries so images never flash broken before RPC fallback).
+ */
+export function invalidateHttpMediaUrls(): number {
+  let removed = 0;
+  for (const [key, entry] of cacheStore) {
+    if (/^https?:\/\//i.test(entry.url)) {
+      cacheStore.delete(key);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
 /** Backwards-compatible map view kept for tests/diagnostics. */
 export const mediaUrlCache = {
   get: getCachedMediaUrl,

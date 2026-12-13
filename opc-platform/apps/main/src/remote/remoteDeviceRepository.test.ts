@@ -25,18 +25,18 @@ describe('RemoteDeviceRepository & safe schema init', () => {
       lanPort: 19_001,
       customEndpointUrl: 'https://buddy.tail1234.ts.net/',
       relayUrl: 'https://relay.example.com/',
-      defaultTier: 'browser_takeover',
+      defaultTier: 'standard',
     });
     expect(updated.enabled).toBe(true);
     expect(updated.lanPort).toBe(19_001);
     expect(updated.customEndpointUrl).toBe('https://buddy.tail1234.ts.net');
     expect(updated.relayUrl).toBe('wss://relay.example.com');
-    expect(updated.defaultTier).toBe('browser_takeover');
+    expect(updated.defaultTier).toBe('standard');
 
     db.close();
   });
 
-  it('persists host identity, paired devices, tier changes, and revocations', async () => {
+  it('persists host identity, paired devices, normalizes legacy browser_takeover rows, and handles revocations', async () => {
     const db = openCompanyDatabase(':memory:');
     const repo = new RemoteDeviceRepository(db, passthroughCipher);
 
@@ -55,8 +55,9 @@ describe('RemoteDeviceRepository & safe schema init', () => {
     expect(dev.tier).toBe('standard');
     expect(repo.listDevices()).toHaveLength(1);
 
-    const elevated = repo.setDeviceTier('android-pixel-9', 'browser_takeover');
-    expect(elevated.tier).toBe('browser_takeover');
+    // Simulate a legacy DB row storing the removed `browser_takeover` tier -> reads cleanly as `'standard'`.
+    db.prepare("UPDATE remote_paired_device SET tier = 'browser_takeover' WHERE id = ?").run('android-pixel-9');
+    expect(repo.getDevice('android-pixel-9')?.tier).toBe('standard');
 
     expect(repo.revokeDevice('android-pixel-9')).toBe(true);
     expect(repo.listDevices()).toHaveLength(0);

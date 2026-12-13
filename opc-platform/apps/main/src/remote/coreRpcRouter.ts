@@ -22,13 +22,11 @@ import type {
   SendMessageInput,
 } from '@opc/shared/ipc';
 import type {
-  RemoteBrowserInputEvent,
   RemoteCapabilityTier,
   RemoteEventTopic,
   RemoteMethod,
 } from '@opc/remote-protocol';
 import { isMethodAllowedForTier } from '@opc/remote-protocol';
-import type { BrowserBroker } from '../browser/broker';
 import type { ChatService } from '../chat/chatService';
 import {
   CHAT_MEDIA_ORIGIN,
@@ -45,7 +43,7 @@ import type { DocPreviewService } from '../preview/docPreviewService';
 import { DOC_ORIGIN } from '../preview/docTypes';
 import { readImageArtifact } from '../work/artifacts';
 import type { WorkService } from '../work/workService';
-import type { RemoteBrowserStream } from './remoteBrowserStream';
+import type { RemoteEventHub } from './eventHub';
 
 export interface CoreRpcRouterDeps {
   chat: ChatService;
@@ -58,8 +56,7 @@ export interface CoreRpcRouterDeps {
   getAppInfo: () => AppInfo;
   startGoal: (goal: string) => Promise<WorkThread>;
   docPreview?: DocPreviewService;
-  browser?: BrowserBroker;
-  remoteBrowserStream?: RemoteBrowserStream;
+  eventHub?: RemoteEventHub;
   routerControls?: {
     interrupt(reason?: string): Promise<{ ok: boolean; abortedThreads: number }>;
     getContextStats(): Promise<unknown>;
@@ -123,11 +120,35 @@ function validateRemoteAttachments(attachments: readonly ChatAttachmentRef[], al
  * Transport-agnostic, capability-allowlisted RPC dispatcher for paired Android clients.
  * Reuses the exact main-process services without exposing desktop-only / secret APIs.
  */
+const IDEMPOTENT_SEND_TTL_MS = 10 * 60_000;
+const IDEMPOTENT_SEND_MAX_ENTRIES = 500;
+
 export class CoreRpcRouter {
+  private readonly recentClientMessages = new Map<string, number>();
+
   constructor(
     private readonly deps: CoreRpcRouterDeps,
     private readonly allowedUploadRoots: readonly string[],
   ) {}
+
+  private checkAndRecordClientMessage(deviceId: string, clientMessageId: string): boolean {
+    const now = Date.now();
+    if (this.recentClientMessages.size >= IDEMPOTENT_SEND_MAX_ENTRIES) {
+      for (const [key, expiresAt] of this.recentClientMessages) {
+        if (expiresAt <= now || this.recentClientMessages.size >= IDEMPOTENT_SEND_MAX_ENTRIES) {
+          this.recentClientMessages.delete(key);
+        }
+        if (this.recentClientMessages.size < IDEMPOTENT_SEND_MAX_ENTRIES) break;
+      }
+    }
+    const dedupeKey = `${deviceId}:${clientMessageId}`;
+    const existingExpiry = this.recentClientMessages.get(dedupeKey);
+    if (existingExpiry !== undefined && existingExpiry > now) {
+      return true;
+    }
+    this.recentClientMessages.set(dedupeKey, now + IDEMPOTENT_SEND_TTL_MS);
+    return false;
+  }
 
   async dispatch(method: string, params: unknown, ctx: RemoteRpcContext): Promise<unknown> {
     if (!isMethodAllowedForTier(method, ctx.tier)) {
@@ -156,8 +177,16 @@ export class CoreRpcRouter {
       case 'company.get':
         return this.deps.company.get();
 
-      case 'chat.getSnapshot':
-        return this.deps.chat.getSnapshot();
+      case 'chat.getSnapshot': {
+        const snapshot = this.deps.chat.getSnapshot();
+        if (typeof p.knownRev === 'number' && Number.isFinite(p.knownRev)) {
+          if (this.deps.eventHub) {
+            return this.deps.eventHub.getChatSyncSince(p.knownRev, snapshot);
+          }
+          return { mode: 'full', rev: 0, snapshot };
+        }
+        return snapshot;
+      }
 
       case 'chat.ensureAssistant':
         return this.deps.chat.ensureAssistant();
@@ -176,11 +205,18 @@ export class CoreRpcRouter {
         const conversationId = String(p.conversationId ?? '').trim() || this.deps.chat.ensureAssistant();
         const text = typeof p.text === 'string' ? p.text : '';
         const attachments = Array.isArray(p.attachments) ? (p.attachments as ChatAttachmentRef[]) : undefined;
+        const clientMessageId =
+          typeof p.clientMessageId === 'string' && p.clientMessageId.trim()
+            ? p.clientMessageId.trim().slice(0, 120)
+            : '';
         if (!text.trim() && (!attachments || attachments.length === 0)) {
           throw new Error('消息内容不能为空');
         }
         if (attachments && attachments.length > 0) {
           validateRemoteAttachments(attachments, this.allowedUploadRoots);
+        }
+        if (clientMessageId && this.checkAndRecordClientMessage(ctx.deviceId, clientMessageId)) {
+          return { ok: true, deduplicated: true };
         }
         const input: SendMessageInput = {
           conversationId,
@@ -563,47 +599,6 @@ export class CoreRpcRouter {
           ...(out.error ? { error: out.error } : {}),
           ...(out.bytes ? { audioBase64: Buffer.from(out.bytes).toString('base64') } : {}),
         };
-      }
-
-      case 'browser.status':
-        return this.deps.browser?.status() ?? null;
-
-      case 'remoteBrowser.listTargets':
-        return this.deps.remoteBrowserStream?.listTargets(p.launchIfStopped === true) ?? [];
-
-      case 'remoteBrowser.startStream': {
-        if (!this.deps.remoteBrowserStream) throw new Error('远程浏览器接管服务未就绪');
-        return this.deps.remoteBrowserStream.startStream({
-          deviceId: ctx.deviceId,
-          deviceName: ctx.deviceName,
-          ...(typeof p.targetId === 'string' ? { targetId: p.targetId } : {}),
-          ...(typeof p.maxWidth === 'number' ? { maxWidth: p.maxWidth } : {}),
-          ...(typeof p.maxHeight === 'number' ? { maxHeight: p.maxHeight } : {}),
-          ...(typeof p.quality === 'number' ? { quality: p.quality } : {}),
-        });
-      }
-
-      case 'remoteBrowser.stopStream':
-        await this.deps.remoteBrowserStream?.stopStream(ctx.deviceId);
-        return { ok: true };
-
-      case 'remoteBrowser.inputEvent': {
-        if (!this.deps.remoteBrowserStream) throw new Error('远程浏览器接管服务未就绪');
-        await this.deps.remoteBrowserStream.sendInput(ctx.deviceId, p as unknown as RemoteBrowserInputEvent);
-        return { ok: true };
-      }
-
-      case 'remoteBrowser.navigate': {
-        if (!this.deps.remoteBrowserStream) throw new Error('远程浏览器接管服务未就绪');
-        const action =
-          p.action === 'back' || p.action === 'forward' || p.action === 'reload'
-            ? p.action
-            : typeof p.url === 'string'
-              ? { url: p.url }
-              : null;
-        if (!action) throw new Error('无效的浏览器导航指令');
-        await this.deps.remoteBrowserStream.navigate(ctx.deviceId, action);
-        return { ok: true };
       }
     }
   }

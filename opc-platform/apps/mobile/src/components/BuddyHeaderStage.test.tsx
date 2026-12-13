@@ -69,7 +69,6 @@ vi.mock('../app/RemoteContext', () => ({
         updatedAt: Date.now() - 32_000,
       },
     },
-    browserTakeover: { active: false },
     prefs: {
       ...DEFAULT_MOBILE_PREFS,
       language: 'zh-CN',

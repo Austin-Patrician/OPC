@@ -7,12 +7,14 @@ import {
   useRef,
   useState,
 } from 'react';
+import { Loader2, RefreshCw, WifiOff } from 'lucide-react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { BuddyHeaderStage } from '../components/BuddyHeaderStage';
 import { MobileNavigationDrawer } from '../components/MobileNavigationDrawer';
 import { MobileSearchSheet } from '../components/MobileSearchSheet';
 import { hapticTap } from '../native/androidBridge';
 import { useMobileI18n } from '../shared/mobileI18n';
+import { resolveConnectionBannerMode } from './MobileApp';
 import { getOrderedTabs } from './mobileNavigation';
 import { useRemote } from './RemoteContext';
 
@@ -33,7 +35,6 @@ export function shouldShowBottomDock(input: {
   keyboardOpen: boolean;
 }): boolean {
   if (input.navMode !== 'dock' || input.keyboardOpen) return false;
-  if (input.pathname.startsWith('/browser')) return false;
   if (input.pathname.startsWith('/settings')) return false;
   return true;
 }
@@ -41,10 +42,12 @@ export function shouldShowBottomDock(input: {
 export function MobileShell() {
   const location = useLocation();
   const navigate = useNavigate();
-  const { bridge, connection, prefs, keyboardOpen, refreshChat } = useRemote();
+  const { bridge, connection, outbox = [], prefs, keyboardOpen, refreshChat } = useRemote();
   const { isEn, t } = useMobileI18n();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [bannerGraceElapsed, setBannerGraceElapsed] = useState(false);
+  const [bannerStalled, setBannerStalled] = useState(false);
 
   const stageContentRef = useRef<HTMLDivElement | null>(null);
   const confirmResetDialogRef = useRef<HTMLDialogElement | null>(null);
@@ -52,6 +55,29 @@ export function MobileShell() {
   const swipeRef = useRef<{ x: number; y: number; active: boolean; mode: 'open' | 'close' } | null>(
     null,
   );
+
+  // Silent grace window (1.5s) hides fast Wi-Fi <-> 5G handovers; after 15s escalates to stalled pill.
+  useEffect(() => {
+    if (connection.phase === 'connected') {
+      setBannerGraceElapsed(false);
+      setBannerStalled(false);
+      return undefined;
+    }
+    const graceTimer = window.setTimeout(() => setBannerGraceElapsed(true), 1_500);
+    const stallTimer = window.setTimeout(() => setBannerStalled(true), 15_000);
+    return () => {
+      window.clearTimeout(graceTimer);
+      window.clearTimeout(stallTimer);
+    };
+  }, [connection.phase]);
+
+  const connectionBannerMode = resolveConnectionBannerMode({
+    phase: connection.phase,
+    networkOffline: Boolean(connection.networkOffline),
+    graceElapsed: bannerGraceElapsed,
+    stalled: bannerStalled,
+  });
+  const queuedCount = outbox.filter((item) => item.status !== 'failed').length;
 
   const closeDrawer = useCallback(() => setDrawerOpen(false), []);
   const openDrawer = useCallback(() => setDrawerOpen(true), []);
@@ -170,6 +196,78 @@ export function MobileShell() {
                   onOpenDrawer={openDrawer}
                   onRequestNewChat={requestNewChat}
                 />
+              ) : null}
+
+              {connectionBannerMode !== 'hidden' ? (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="pointer-events-none fixed inset-x-0 top-[calc(env(safe-area-inset-top,0px)+3.5rem)] z-30 flex justify-center px-3"
+                >
+                  <div className="m-float-pill pointer-events-auto inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--m-border)] bg-[var(--m-surface)]/95 px-3.5 py-1.5 text-[12px] font-medium text-[var(--m-ink)] shadow-[var(--m-shadow-popover)] backdrop-blur-md">
+                    {connectionBannerMode === 'offline' ? (
+                      <>
+                        <WifiOff size={13} className="shrink-0 text-[var(--m-danger)]" aria-hidden="true" />
+                        <span className="truncate">
+                          {queuedCount > 0
+                            ? t(`网络已断开，${queuedCount} 条消息待发送`, `Offline · ${queuedCount} message(s) queued`)
+                            : t('网络已断开，恢复后自动重连', 'Network offline · Will reconnect automatically')}
+                        </span>
+                      </>
+                    ) : connectionBannerMode === 'stalled' ? (
+                      <>
+                        <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-[var(--m-warning)]" />
+                        <span className="truncate">
+                          {queuedCount > 0
+                            ? t(`暂未连上桌面端 · ${queuedCount} 条待发`, `Desktop unreachable · ${queuedCount} queued`)
+                            : t('暂未连上桌面端', 'Desktop unreachable')}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void hapticTap('light');
+                            void bridge.reconnectNow();
+                          }}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--m-surface-muted)] px-2.5 py-0.5 text-[11.5px] font-semibold text-[var(--m-action-link)] active:scale-95"
+                        >
+                          <RefreshCw size={11} aria-hidden="true" />
+                          {t('重试', 'Retry')}
+                        </button>
+                        {!location.pathname.startsWith('/host') ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void hapticTap('light');
+                              navigate('/host');
+                            }}
+                            className="shrink-0 text-[11.5px] font-medium text-[var(--m-ink-secondary)] active:opacity-70"
+                          >
+                            {t('主机', 'Host')}
+                          </button>
+                        ) : null}
+                      </>
+                    ) : (
+                      <>
+                        <Loader2 size={13} className="shrink-0 animate-spin text-[var(--m-warning)]" aria-hidden="true" />
+                        <span className="truncate">
+                          {queuedCount > 0
+                            ? t(`网络切换中，正在重连 · ${queuedCount} 条待发`, `Reconnecting · ${queuedCount} queued`)
+                            : t('网络切换中，正在重连…', 'Switching network, reconnecting…')}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void hapticTap('light');
+                            void bridge.reconnectNow();
+                          }}
+                          className="shrink-0 text-[11.5px] font-semibold text-[var(--m-action-link)] active:opacity-70"
+                        >
+                          {t('重试', 'Retry')}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
               ) : null}
 
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden">

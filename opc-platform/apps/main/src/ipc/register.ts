@@ -2615,7 +2615,6 @@ export function registerIpc({
       }
       return remote.revokeDevice(deviceId);
     });
-    ipcMain.handle(IPC.remote.disconnectBrowserTakeover, () => remote.disconnectBrowserTakeover());
   }
   if (relayDeploy) {
     ipcMain.handle(IPC.remote.getRelayDeployProfile, () => relayDeploy.getSavedProfile());
@@ -2669,7 +2668,6 @@ export function registerIpc({
       IPC.remote.rejectPairing,
       IPC.remote.setDeviceTier,
       IPC.remote.revokeDevice,
-      IPC.remote.disconnectBrowserTakeover,
       IPC.remote.getRelayDeployProfile,
       IPC.remote.getRelayInstallGuide,
       IPC.remote.deployRelay,

@@ -28,7 +28,6 @@ import {
   type RelayDeployResult,
   type RelayInstallGuideView,
   type RelayProbeResult,
-  type RemoteBrowserTakeoverView,
   type RemoteDeviceTierView,
   type RemotePairedDeviceView,
   type RemotePairingCompletion,
@@ -1040,8 +1039,6 @@ const bridge: OpcBridge = {
       ipcRenderer.invoke(IPC.remote.setDeviceTier, { deviceId, tier }) as Promise<RemotePairedDeviceView>,
     revokeDevice: (deviceId: string) =>
       ipcRenderer.invoke(IPC.remote.revokeDevice, deviceId) as Promise<boolean>,
-    disconnectBrowserTakeover: () =>
-      ipcRenderer.invoke(IPC.remote.disconnectBrowserTakeover) as Promise<void>,
     getRelayDeployProfile: () =>
       ipcRenderer.invoke(IPC.remote.getRelayDeployProfile) as Promise<RelayDeployProfileView | null>,
     getRelayInstallGuide: (options?: { relayPort?: number; domain?: string; mirrorPrefix?: string }) =>
@@ -1072,13 +1069,6 @@ const bridge: OpcBridge = {
       const handler = (_event: IpcRendererEvent, result: RemotePairingCompletion) => listener(result);
       ipcRenderer.on(IPC.remote.pairingCompletedEvent, handler);
       return () => ipcRenderer.off(IPC.remote.pairingCompletedEvent, handler);
-    },
-    onBrowserTakeover: (listener: (state: RemoteBrowserTakeoverView) => void) => {
-      const handler = (_event: IpcRendererEvent, state: RemoteBrowserTakeoverView) => listener(state);
-      ipcRenderer.on(IPC.remote.browserTakeoverEvent, handler);
-      return () => {
-        ipcRenderer.off(IPC.remote.browserTakeoverEvent, handler);
-      };
     },
     onRelayDeployProgress: (listener: (event: RelayDeployProgressEvent) => void) => {
       const handler = (_event: IpcRendererEvent, payload: RelayDeployProgressEvent) => listener(payload);

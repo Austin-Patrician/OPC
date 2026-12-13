@@ -120,7 +120,6 @@ import { AppUpdateService } from './update/updateService';
 import { getAppInfo } from './appInfo';
 import { RemoteDeviceRepository } from './remote/remoteDeviceRepository';
 import { RemoteEventHub } from './remote/eventHub';
-import { RemoteBrowserStream } from './remote/remoteBrowserStream';
 import { CoreRpcRouter } from './remote/coreRpcRouter';
 import { RemoteGatewayServer } from './remote/remoteGatewayServer';
 import { RelayDeployService } from './remote/relayDeployService';
@@ -1408,16 +1407,6 @@ async function bootstrap(): Promise<void> {
   const remoteUploadDir = path.join(channelAttachmentsDir, 'remote');
   let remotePowerBlockerId: number | null = null;
   const remoteGatewayRef: { current: RemoteGatewayServer | null } = { current: null };
-  const remoteBrowserStream = new RemoteBrowserStream({
-    browser: browserBroker ?? undefined,
-    onFrame: (deviceId, frame) => {
-      remoteGatewayRef.current?.sendDeviceEvent(deviceId, 'remoteBrowser:frame', frame);
-    },
-    onStateChanged: (state) => {
-      remoteGatewayRef.current?.notifyBrowserTakeoverState(state);
-    },
-    isBackpressured: (deviceId) => remoteGatewayRef.current?.isDeviceBackpressured(deviceId) ?? false,
-  });
   const mobileReleaseRef: { current: MobileReleaseService | null } = { current: null };
   const remoteRpcRouter = new CoreRpcRouter(
     {
@@ -1431,8 +1420,7 @@ async function bootstrap(): Promise<void> {
       getAppInfo,
       startGoal,
       docPreview,
-      browser: browserBroker ?? undefined,
-      remoteBrowserStream,
+      eventHub: remoteEventHub,
       routerControls,
       signRemoteAssetPath: (pathname, deviceId) => {
         if (!remoteGatewayRef.current) throw new Error('RemoteGatewayServer not initialized');
@@ -1475,7 +1463,6 @@ async function bootstrap(): Promise<void> {
     uploadDir: remoteUploadDir,
     docPreview,
     docProtocolOptions,
-    remoteBrowserStream,
     appVersion: app.getVersion(),
     resolveApkDownloadToken: (token) => mobileReleaseRef.current?.resolveDownloadToken(token) ?? null,
     onDeviceDisconnected: (deviceId) => {
@@ -1501,7 +1488,6 @@ async function bootstrap(): Promise<void> {
       });
     },
     onPairingCompleted: (sessionId, error) => broadcastRemote(IPC.remote.pairingCompletedEvent, { sessionId, error }),
-    onBrowserTakeoverChanged: (state) => broadcastRemote(IPC.remote.browserTakeoverEvent, state),
   });
   remoteGatewayRef.current = remoteGateway;
 

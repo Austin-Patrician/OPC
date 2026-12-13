@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowDown, History, Loader2, Sparkles, X } from 'lucide-react';
+import { ArrowDown, Clock, History, Loader2, RefreshCw, Sparkles, X } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { ChatAttachmentRef, Message } from '@opc/shared/domain';
 import type { DocPreviewSource } from '@opc/shared/ipc';
@@ -63,6 +63,10 @@ export function MobileChatPage() {
     prefs,
     pendingShare,
     consumePendingShare,
+    outbox,
+    enqueueOutgoingMessage,
+    retryOutboxItem,
+    cancelOutboxItem,
     loadOlderMessages,
     loadingOlder,
   } = useRemote();
@@ -94,7 +98,6 @@ export function MobileChatPage() {
   const isBusy =
     Boolean(activity) &&
     ['thinking', 'delegating', 'working', 'organizing', 'typing'].includes(activity!.phase);
-  const canBrowserTakeover = connection.tier === 'browser_takeover';
   const showTimestamps = prefs.showTimestamps ?? true;
   const autoScrollChat = prefs.autoScrollChat ?? true;
   const compactDensity = prefs.compactMessageDensity ?? false;
@@ -170,34 +173,31 @@ export function MobileChatPage() {
   };
 
   const handleSend = useCallback(async (draft: string, attachments: ChatAttachmentRef[]) => {
-    if (connection.phase !== 'connected') {
-      setBannerError(t('当前未连接到桌面端，请等待重连后再发送', 'Not connected to desktop Buddy yet'));
+    if (connection.phase === 'revoked' || connection.phase === 'unpaired' || !connection.host) {
+      setBannerError(t('当前未配对桌面端，请先完成配对', 'Not paired with desktop Buddy yet'));
       return false;
     }
     void hapticTap('light');
     setBannerError(null);
-    try {
-      const conversationId =
-        conversation?.id || (await bridge.call<string>('chat.ensureAssistant'));
-      setAtBottom(true);
-      await bridge.call('chat.sendMessage', {
-        conversationId,
-        text: draft.trim(),
-        ...(attachments.length > 0 ? { attachments } : {}),
-      });
-      if (attachments.length > 0) {
-        const sentIds = new Set(attachments.map((attachment) => attachment.id));
-        setStagedAttachments((current) =>
-          current.filter((attachment) => !sentIds.has(attachment.id)),
-        );
-      }
-      requestAnimationFrame(() => listEndRef.current?.scrollIntoView({ behavior: 'smooth' }));
-      return true;
-    } catch (err) {
-      setBannerError(err instanceof Error ? err.message : String(err));
+    setAtBottom(true);
+    const accepted = await enqueueOutgoingMessage({
+      conversationId: conversation?.id,
+      text: draft,
+      attachments,
+    });
+    if (!accepted) {
+      setBannerError(t('消息发送失败，请重试', 'Failed to queue message'));
       return false;
     }
-  }, [bridge, connection.phase, conversation?.id, t]);
+    if (attachments.length > 0) {
+      const sentIds = new Set(attachments.map((attachment) => attachment.id));
+      setStagedAttachments((current) =>
+        current.filter((attachment) => !sentIds.has(attachment.id)),
+      );
+    }
+    requestAnimationFrame(() => listEndRef.current?.scrollIntoView({ behavior: 'smooth' }));
+    return true;
+  }, [connection.host, connection.phase, conversation?.id, enqueueOutgoingMessage, t]);
 
   // Consume Idea / deep-link prefill payload from router location.state once.
   useEffect(() => {
@@ -223,7 +223,6 @@ export function MobileChatPage() {
     await bridge.call('chat.interrupt', { reason: '手机端点击停止' }).catch(() => undefined);
   };
 
-  const openBrowser = useCallback(() => navigate('/browser'), [navigate]);
   const previewImage = useCallback(
     (src: string, title: string) => setImageModal({ src, title }),
     [],
@@ -267,7 +266,7 @@ export function MobileChatPage() {
             compactDensity ? 'space-y-3' : 'space-y-5'
           }`}
         >
-          {messages.length === 0 ? (
+          {messages.length === 0 && outbox.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center py-6 text-center">
               <MobileBuddyMark
                 size="xl"
@@ -331,12 +330,63 @@ export function MobileChatPage() {
                 useBubbleAgent={useBubbleAgent}
                 showTimestamps={showTimestamps}
                 compactDensity={compactDensity}
-                canBrowserTakeover={canBrowserTakeover}
                 onPreviewImage={previewImage}
                 onPreviewDoc={previewDoc}
-                onOpenBrowser={openBrowser}
                 onError={setBannerError}
               />
+
+              {outbox.length > 0 ? (
+                <div className="space-y-2.5 pt-1">
+                  {outbox.map((item) => (
+                    <div key={item.clientMessageId} className="flex flex-col items-end gap-1">
+                      <div className="max-w-[85%] rounded-[20px] rounded-br-md bg-[var(--m-bubble-user)]/80 px-4 py-2.5 text-[0.9375rem] leading-relaxed text-[var(--m-bubble-user-ink)] opacity-90">
+                        {item.text ? (
+                          <div className="whitespace-pre-wrap break-words">{item.text}</div>
+                        ) : null}
+                        {item.attachments && item.attachments.length > 0 ? (
+                          <div className="mt-1 text-xs opacity-80">
+                            {t(`附带 ${item.attachments.length} 个文件`, `${item.attachments.length} attachment(s)`)}
+                          </div>
+                        ) : null}
+                      </div>
+                      <div className="flex items-center gap-2 pr-1 text-[11px] text-[var(--m-ink-tertiary)]">
+                        {item.status === 'failed' ? (
+                          <>
+                            <span className="text-[var(--m-danger)]">
+                              {item.error || t('发送失败', 'Failed to send')}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => retryOutboxItem(item.clientMessageId)}
+                              className="inline-flex items-center gap-0.5 font-semibold text-[var(--m-action-link)]"
+                            >
+                              <RefreshCw size={11} />
+                              {t('重试', 'Retry')}
+                            </button>
+                          </>
+                        ) : item.status === 'sending' ? (
+                          <span className="inline-flex items-center gap-1">
+                            <Loader2 size={11} className="animate-spin" />
+                            {t('发送中…', 'Sending…')}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1">
+                            <Clock size={11} />
+                            {t('等待网络恢复自动发送…', 'Queued · Will send once reconnected…')}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => cancelOutboxItem(item.clientMessageId)}
+                          className="text-[var(--m-ink-quaternary)] hover:text-[var(--m-ink)]"
+                        >
+                          {t('取消', 'Cancel')}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
             </>
           )}
           <div ref={listEndRef} className="h-2 shrink-0" />
@@ -368,11 +418,9 @@ export function MobileChatPage() {
           onUploadFiles={handleUploadFiles}
           onSend={handleSend}
           onStop={handleStop}
-          onOpenBrowser={openBrowser}
           onError={setBannerError}
           uploading={uploading}
           isBusy={isBusy}
-          canBrowserTakeover={canBrowserTakeover}
         />
       </div>
 
@@ -421,10 +469,8 @@ interface MobileMessageListProps {
   useBubbleAgent: boolean;
   showTimestamps: boolean;
   compactDensity: boolean;
-  canBrowserTakeover: boolean;
   onPreviewImage: (src: string, title: string) => void;
   onPreviewDoc: (source: DocPreviewSource, title: string) => void;
-  onOpenBrowser: () => void;
   onError: (message: string | null) => void;
 }
 
@@ -435,10 +481,8 @@ const MobileMessageList = memo(function MobileMessageList({
   useBubbleAgent,
   showTimestamps,
   compactDensity,
-  canBrowserTakeover,
   onPreviewImage,
   onPreviewDoc,
-  onOpenBrowser,
   onError,
 }: MobileMessageListProps) {
   let lastShownTime = '';
@@ -591,8 +635,6 @@ const MobileMessageList = memo(function MobileMessageList({
                         <ApprovalBlockCard
                           key={block.reportId}
                           block={block}
-                          canBrowserTakeover={canBrowserTakeover}
-                          onOpenTakeover={onOpenBrowser}
                         />
                       );
                     }

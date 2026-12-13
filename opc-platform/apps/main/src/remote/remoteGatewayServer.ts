@@ -15,12 +15,12 @@ import {
   verifyTextSignature,
   type EncryptedEnvelope,
   type PairingQrPayload,
-  type RemoteBrowserTakeoverState,
   type RemoteCapabilityTier,
   type RemoteEndpoint,
   type RemoteEventTopic,
   type RemoteFrame,
   type RemoteGatewayStatus,
+  type RemoteNegotiatedCapabilities,
   type RemotePairedDevice,
   type RemotePairingRequestView,
   type RemotePairingSessionView,
@@ -39,9 +39,13 @@ import { handleChatMediaRequest } from '../chat/mediaProtocol';
 import { handleDocAssetRequest, type DocProtocolOptions } from '../preview/docProtocol';
 import type { DocPreviewService } from '../preview/docPreviewService';
 import type { CoreRpcRouter } from './coreRpcRouter';
-import type { RemoteEventHub } from './eventHub';
-import { RelayTunnelClient, type RelayState, type VirtualRemoteSocket } from './relayTunnelClient';
-import type { RemoteBrowserStream } from './remoteBrowserStream';
+import type { ChatHubUpdate, RemoteEventHub } from './eventHub';
+import {
+  RelayTunnelClient,
+  type RelayState,
+  type VirtualRemoteSocket,
+  type VirtualSocketSendOptions,
+} from './relayTunnelClient';
 import {
   discoverLanIpv4Addresses,
   type HostIdentity,
@@ -55,19 +59,19 @@ export interface RemoteGatewayDeps {
   uploadDir: string;
   docPreview?: DocPreviewService;
   docProtocolOptions?: DocProtocolOptions;
-  remoteBrowserStream?: RemoteBrowserStream;
   appVersion: string;
   /** Optional hook to engage/release Electron powerSaveBlocker while phones are connected. */
   setPowerSaveActive?: (active: boolean) => void;
-  /** Optional listener for desktop UI updates (status, incoming pairing requests, browser takeover). */
+  /** Optional listener for desktop UI updates (status, incoming pairing requests). */
   onStatusChanged?: (status: RemoteGatewayStatus) => void;
   onPairingRequest?: (request: RemotePairingRequestView) => void;
   onPairingCompleted?: (sessionId: string, error?: string) => void;
-  onBrowserTakeoverChanged?: (state: RemoteBrowserTakeoverState) => void;
   /** Optional test hook: auto-approve pairing requests without desktop UI prompt. */
   autoApprovePairingForTest?: boolean;
-  /** Optional cleanup hook fired when a device's last encrypted connection closes. */
+  /** Optional cleanup hook fired when a device's last encrypted connection closes (after grace window). */
   onDeviceDisconnected?: (deviceId: string) => void;
+  /** Grace window (ms) before tearing down device-scoped sessions (e.g. browser takeover) on transient drops. */
+  deviceDisconnectGraceMs?: number;
   /** Optional resolver for short-lived LAN Android APK download tokens. */
   resolveApkDownloadToken?: (token: string) => { filePath: string; fileName: string } | null;
 }
@@ -93,6 +97,7 @@ interface AuthenticatedConnection {
   deviceId: string;
   deviceName: string;
   tier: RemoteCapabilityTier;
+  capabilities: RemoteNegotiatedCapabilities;
   socket: VirtualRemoteSocket;
   keys: NodeDirectionalSessionKeys;
   nextSendSeq: number;
@@ -108,6 +113,7 @@ const HTTP_TOKEN_TTL_MS = 12 * 60 * 60_000;
 const ASSET_SIG_TTL_MS = 15 * 60_000;
 const MAX_BACKPRESSURE_BYTES = 256 * 1024;
 const MAX_JSON_BODY_BYTES = 2 * 1024 * 1024;
+const DEFAULT_DEVICE_DISCONNECT_GRACE_MS = 10_000;
 
 function normalizeIp(raw: string | undefined): string {
   if (!raw) return 'unknown';
@@ -188,6 +194,7 @@ function wrapWsAsVirtualSocket(ws: WebSocket, remoteIp: string): VirtualRemoteSo
   return {
     id,
     remoteIp,
+    transport: 'lan',
     get bufferedAmount() {
       return ws.bufferedAmount;
     },
@@ -249,15 +256,23 @@ export class RemoteGatewayServer {
   private readonly pairingSessions = new Map<string, ActivePairingSession>();
   private readonly pendingPairings = new Map<string, PendingPairingRequest>();
   private readonly connections = new Map<string, AuthenticatedConnection>();
+  private readonly disconnectGraceTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly httpTokens = new Map<string, { deviceId: string; expiresAt: number }>();
   private unsubscribeEvents: (() => void) | null = null;
+  private unsubscribeChatUpdates: (() => void) | null = null;
+  private readonly deviceDisconnectGraceMs: number;
   private eventSeq = 0;
   private stopped = false;
 
   constructor(private readonly deps: RemoteGatewayDeps) {
     this.bundledRelayVersion = deps.appVersion;
+    this.deviceDisconnectGraceMs = deps.deviceDisconnectGraceMs ?? DEFAULT_DEVICE_DISCONNECT_GRACE_MS;
     this.unsubscribeEvents = this.deps.eventHub.subscribe((topic, payload) => {
+      if (topic === 'chat:snapshot') return;
       this.broadcastEvent(topic, payload);
+    });
+    this.unsubscribeChatUpdates = this.deps.eventHub.subscribeChatUpdates((update) => {
+      this.broadcastChatUpdate(update);
     });
   }
 
@@ -321,7 +336,6 @@ export class RemoteGatewayServer {
       devices,
       onlineDeviceIds,
       pendingPairings: [...this.pendingPairings.values()].map((item) => item.view),
-      browserTakeover: this.deps.remoteBrowserStream?.getState() ?? { active: false },
       ...(this.lastError ? { lastError: this.lastError } : {}),
     };
   }
@@ -404,12 +418,16 @@ export class RemoteGatewayServer {
 
   async stop(): Promise<void> {
     this.stopped = true;
-    await this.deps.remoteBrowserStream?.stopStream().catch(() => undefined);
     this.relayClient?.stop();
     this.relayClient = null;
     this.relayState = 'disabled';
     this.relayError = undefined;
     this.relayVersion = undefined;
+
+    for (const timer of this.disconnectGraceTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.disconnectGraceTimers.clear();
 
     for (const conn of [...this.connections.values()]) {
       conn.socket.close(1001, 'gateway_stopped');
@@ -442,6 +460,8 @@ export class RemoteGatewayServer {
   async dispose(): Promise<void> {
     this.unsubscribeEvents?.();
     this.unsubscribeEvents = null;
+    this.unsubscribeChatUpdates?.();
+    this.unsubscribeChatUpdates = null;
     await this.stop();
   }
 
@@ -521,9 +541,6 @@ export class RemoteGatewayServer {
         conn.tier = tier;
       }
     }
-    if (tier !== 'browser_takeover') {
-      void this.deps.remoteBrowserStream?.stopStream(deviceId);
-    }
     this.emitStatusChanged();
     return updated;
   }
@@ -570,8 +587,8 @@ export class RemoteGatewayServer {
   }
 
   async revokeDevice(deviceId: string): Promise<boolean> {
+    this.clearDisconnectGrace(deviceId);
     const revoked = this.deps.repository.revokeDevice(deviceId);
-    await this.deps.remoteBrowserStream?.stopStream(deviceId).catch(() => undefined);
     for (const [token, info] of [...this.httpTokens.entries()]) {
       if (info.deviceId === deviceId) {
         this.httpTokens.delete(token);
@@ -588,12 +605,7 @@ export class RemoteGatewayServer {
     return revoked;
   }
 
-  async disconnectBrowserTakeover(): Promise<void> {
-    await this.deps.remoteBrowserStream?.stopStream();
-    this.emitStatusChanged();
-  }
-
-  /** Direct frame push from RemoteBrowserStream to a single device. */
+  /** Direct event push (e.g. speech stream) to a single paired device. */
   sendDeviceEvent(deviceId: string, topic: RemoteEventTopic, payload: unknown): void {
     for (const conn of this.connections.values()) {
       if (conn.deviceId !== deviceId) continue;
@@ -613,12 +625,6 @@ export class RemoteGatewayServer {
       }
     }
     return false;
-  }
-
-  notifyBrowserTakeoverState(state: RemoteBrowserTakeoverState): void {
-    this.deps.onBrowserTakeoverChanged?.(state);
-    this.broadcastEvent('remoteBrowser:state', state);
-    this.emitStatusChanged();
   }
 
   // ── Internal HTTP handling ──────────────────────────────────────────────
@@ -849,6 +855,7 @@ export class RemoteGatewayServer {
       this.deps.onPairingCompleted?.(session.sessionId, '保存配对失败，请刷新二维码后重试。');
       throw error;
     }
+    this.syncPowerSaveState();
     this.emitStatusChanged();
     this.sendJson(res, 200, {
       ok: true,
@@ -1000,12 +1007,21 @@ export class RemoteGatewayServer {
 
             clearTimeout(authTimer);
             const { httpToken, expiresAt: httpTokenExpiresAt } = this.issueHttpTokenForDevice(device.id);
+            const offered = wire.capabilities ?? {};
+            const capabilities: RemoteNegotiatedCapabilities = {
+              ...(offered.chatDelta ? { chatDelta: true } : {}),
+              ...(offered.snapshotRevision ? { snapshotRevision: true } : {}),
+              ...(offered.idempotentSend ? { idempotentSend: true } : {}),
+            };
+
+            this.clearDisconnectGrace(device.id);
 
             authed = {
               connId: socket.id,
               deviceId: device.id,
               deviceName: device.name,
               tier: device.tier,
+              capabilities,
               socket,
               keys,
               nextSendSeq: 1,
@@ -1028,6 +1044,9 @@ export class RemoteGatewayServer {
                 httpToken,
                 httpTokenExpiresAt,
                 endpoints: this.buildAdvertisedEndpoints(this.deps.repository.getSettings()),
+                capabilities,
+                chatRev: this.deps.eventHub.getChatRevision(),
+                sessionGraceMs: this.deviceDisconnectGraceMs,
               } satisfies RemoteWireMessage),
             );
             return;
@@ -1063,8 +1082,7 @@ export class RemoteGatewayServer {
         // transitions (e.g., opening System Photo Picker) never invalidate active upload tokens.
         const stillOnline = [...this.connections.values()].some((c) => c.deviceId === current.deviceId);
         if (!stillOnline) {
-          void this.deps.remoteBrowserStream?.stopStream(current.deviceId);
-          this.deps.onDeviceDisconnected?.(current.deviceId);
+          this.scheduleDeviceDisconnectCleanup(current.deviceId);
         }
         if (!this.stopped) {
           this.syncPowerSaveState();
@@ -1106,19 +1124,47 @@ export class RemoteGatewayServer {
     }
   }
 
-  private enqueueEncryptedFrame(conn: AuthenticatedConnection, frame: RemoteFrame): void {
+  private enqueueEncryptedFrame(
+    conn: AuthenticatedConnection,
+    frame: RemoteFrame,
+    sendOptions?: VirtualSocketSendOptions,
+  ): void {
     const seq = conn.nextSendSeq++;
     conn.sendChain = conn.sendChain
       .then(() => {
         if (!this.connections.has(conn.connId)) return;
         const envelope = encryptNodeRemoteFrame(conn.keys, 's2c', seq, frame);
         if (this.connections.has(conn.connId)) {
-          conn.socket.send(JSON.stringify(envelope));
+          conn.socket.send(JSON.stringify(envelope), sendOptions);
         }
       })
       .catch((error) => {
         console.warn('[remote:ws] encrypt failed', error);
       });
+  }
+
+  private broadcastChatUpdate(update: ChatHubUpdate): void {
+    if (this.connections.size === 0) return;
+    const seq = ++this.eventSeq;
+    const deltaFrame: RemoteFrame = {
+      type: 'event',
+      topic: 'chat:delta',
+      seq,
+      payload: update.delta ?? {
+        baseRev: Math.max(0, update.rev - 1),
+        rev: update.rev,
+        fullSnapshot: update.snapshot,
+      },
+    };
+    const legacyFrame: RemoteFrame = {
+      type: 'event',
+      topic: 'chat:snapshot',
+      seq,
+      payload: update.snapshot,
+    };
+    for (const conn of this.connections.values()) {
+      this.enqueueEncryptedFrame(conn, conn.capabilities.chatDelta ? deltaFrame : legacyFrame);
+    }
   }
 
   private broadcastEvent(topic: RemoteEventTopic, payload: unknown): void {
@@ -1128,6 +1174,31 @@ export class RemoteGatewayServer {
     for (const conn of this.connections.values()) {
       this.enqueueEncryptedFrame(conn, frame);
     }
+  }
+
+  private clearDisconnectGrace(deviceId: string): void {
+    const timer = this.disconnectGraceTimers.get(deviceId);
+    if (timer) {
+      clearTimeout(timer);
+      this.disconnectGraceTimers.delete(deviceId);
+    }
+  }
+
+  private scheduleDeviceDisconnectCleanup(deviceId: string): void {
+    this.clearDisconnectGrace(deviceId);
+    const finalize = () => {
+      this.disconnectGraceTimers.delete(deviceId);
+      const stillOnline = [...this.connections.values()].some((c) => c.deviceId === deviceId);
+      if (stillOnline) return;
+      this.deps.onDeviceDisconnected?.(deviceId);
+    };
+    if (this.stopped || this.deviceDisconnectGraceMs <= 0) {
+      finalize();
+      return;
+    }
+    const timer = setTimeout(finalize, this.deviceDisconnectGraceMs);
+    timer.unref?.();
+    this.disconnectGraceTimers.set(deviceId, timer);
   }
 
   private buildAdvertisedEndpoints(settings: RemoteSettings): RemoteEndpoint[] {
@@ -1172,6 +1243,7 @@ export class RemoteGatewayServer {
         } else if (state === 'disabled') {
           this.relayVersion = undefined;
         }
+        this.syncPowerSaveState();
         this.emitStatusChanged();
       },
     });
@@ -1180,7 +1252,12 @@ export class RemoteGatewayServer {
 
   private syncPowerSaveState(): void {
     const settings = this.deps.repository.getSettings();
-    const shouldHold = settings.enabled && settings.preventAppSuspension && this.connections.size > 0;
+    const hasPairedDevices = this.deps.repository.listDevices(false).some((d) => d.revokedAt === null);
+    const relayStandbyReady = this.relayState === 'connected' && hasPairedDevices;
+    const shouldHold =
+      settings.enabled &&
+      settings.preventAppSuspension &&
+      (this.connections.size > 0 || relayStandbyReady);
     this.deps.setPowerSaveActive?.(shouldHold);
   }
 

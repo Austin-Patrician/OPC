@@ -1,7 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Bell,
-  Globe,
   Languages,
   Mic,
   MonitorSmartphone,
@@ -24,7 +23,12 @@ import {
 import { navigateWithTransition } from '../app/mobileNavigation';
 import { useRemote } from '../app/RemoteContext';
 import { MobileBuddyMark } from '../components/MobileBuddyMark';
-import { getMobileAppVersionInfo, hapticTap } from '../native/androidBridge';
+import {
+  getMobileAppVersionInfo,
+  hapticTap,
+  isAndroidNative,
+  openAndroidBatteryOptimizationSettings,
+} from '../native/androidBridge';
 import { mediaUrlCache } from '../shared/mediaUrlCache';
 import { writeLibraryPins } from '../shared/mobileFileActions';
 import {
@@ -832,6 +836,19 @@ export function MobileSettingsPage() {
             checked={prefs.keepAliveEnabled}
             onToggle={() => handleSelect('keepAliveEnabled', !prefs.keepAliveEnabled)}
           />
+          {isAndroidNative() ? (
+            <SettingsLinkRow
+              title={t('系统电池优化白名单', 'Battery optimization whitelist')}
+              subtitle={t(
+                '将 Buddy 设为“不受限制”，减少国产机型熄屏后冻结断连',
+                'Allow unrestricted background activity to reduce Doze disconnects',
+              )}
+              onClick={() => {
+                void hapticTap('light');
+                void openAndroidBatteryOptimizationSettings();
+              }}
+            />
+          ) : null}
         </SettingsSectionGroup>
 
         <SettingsSectionGroup label={t('导航形态', 'Navigation mode')}>
@@ -1168,17 +1185,12 @@ export function MobileSettingsPage() {
         />
       </SettingsSectionGroup>
 
-      {/* Menu Card 3: Remote Host, Browser & Privacy */}
+      {/* Menu Card 3: Remote Host & Privacy */}
       <SettingsSectionGroup>
         <SettingsLinkRow
           icon={<MonitorSmartphone size={20} strokeWidth={1.8} />}
           title={t('电脑主机与连接', 'Host & Connection')}
           onClick={() => goSubpage('/host', { fromSettings: true })}
-        />
-        <SettingsLinkRow
-          icon={<Globe size={20} strokeWidth={1.8} />}
-          title={t('远程浏览器接管', 'Desktop Browser Takeover')}
-          onClick={() => goSubpage('/browser')}
         />
         <SettingsLinkRow
           icon={<ShieldCheck size={20} strokeWidth={1.8} />}

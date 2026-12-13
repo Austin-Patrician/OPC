@@ -1,11 +1,15 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Globe, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { RemoteEndpoint } from '@opc/remote-protocol';
 import { navigateWithTransition } from '../app/mobileNavigation';
 import { useOpenDrawer } from '../app/MobileShell';
 import { useRemote } from '../app/RemoteContext';
-import { hapticTap } from '../native/androidBridge';
+import {
+  hapticTap,
+  isAndroidNative,
+  openAndroidBatteryOptimizationSettings,
+} from '../native/androidBridge';
 import { useMobileI18n } from '../shared/mobileI18n';
 import {
   SettingsActionRow,
@@ -169,26 +173,9 @@ export function HostSettingsPage({ onUnpaired }: { onUnpaired: () => void }) {
                 `Latency ${connection.rttMs ? `${connection.rttMs} ms` : '--'}`,
               )}
             </span>
-            <span>·</span>
-            <span>
-              {connection.tier === 'browser_takeover'
-                ? t('已授权浏览器接管', 'Browser takeover authorized')
-                : t('标准协作权限', 'Standard collaboration')}
-            </span>
           </div>
         </div>
       </section>
-
-      {connection.tier === 'browser_takeover' ? (
-        <SettingsSectionGroup>
-          <SettingsLinkRow
-            icon={<Globe size={20} strokeWidth={1.8} className="text-[var(--m-action-link)]" />}
-            title={t('接管桌面 Chrome 浏览器', 'Control Desktop Chrome')}
-            subtitle={t('实时触控电脑浏览器页面与输入验证码', 'Interact with desktop browser tabs and sign-ins live')}
-            onClick={() => navigate('/browser')}
-          />
-        </SettingsSectionGroup>
-      ) : null}
 
       <SettingsSectionGroup label={t('连接明细', 'Connection Details')}>
         <SettingsInfoRow label={t('当前通道', 'Active Channel')} value={channelLabel} />
@@ -251,6 +238,19 @@ export function HostSettingsPage({ onUnpaired }: { onUnpaired: () => void }) {
           checked={prefs.keepAliveEnabled}
           onToggle={() => updatePrefs({ keepAliveEnabled: !prefs.keepAliveEnabled })}
         />
+        {isAndroidNative() ? (
+          <SettingsLinkRow
+            title={t('系统电池优化白名单', 'Battery Optimization Whitelist')}
+            subtitle={t(
+              '设为不受限制，降低锁屏/切换应用时的系统断连概率',
+              'Exclude Buddy from battery restrictions for more stable background links',
+            )}
+            onClick={() => {
+              void hapticTap('light');
+              void openAndroidBatteryOptimizationSettings();
+            }}
+          />
+        ) : null}
         <SettingsLinkRow
           title={t('外观与通用设置', 'Appearance & General Settings')}
           onClick={() => navigateWithTransition(navigate, '/settings', 'forward')}

@@ -490,7 +490,6 @@ export const IPC = {
     rejectPairing: "remote:rejectPairing",
     setDeviceTier: "remote:setDeviceTier",
     revokeDevice: "remote:revokeDevice",
-    disconnectBrowserTakeover: "remote:disconnectBrowserTakeover",
     getRelayDeployProfile: "remote:getRelayDeployProfile",
     getRelayInstallGuide: "remote:getRelayInstallGuide",
     deployRelay: "remote:deployRelay",
@@ -500,7 +499,6 @@ export const IPC = {
     changedEvent: "remote:changed",
     pairingRequestEvent: "remote:pairingRequest",
     pairingCompletedEvent: "remote:pairingCompleted",
-    browserTakeoverEvent: "remote:browserTakeover",
     relayDeployProgressEvent: "remote:relayDeployProgress",
   },
 } as const;
@@ -2377,7 +2375,7 @@ export interface ThreadsBridge {
   close(threadId: string): Promise<WorkThread>;
 }
 
-export type RemoteDeviceTierView = "standard" | "browser_takeover";
+export type RemoteDeviceTierView = "standard";
 
 export interface RemoteSettingsView {
   enabled: boolean;
@@ -2413,16 +2411,6 @@ export interface RemotePairingRequestItem {
   expiresAt: number;
 }
 
-export interface RemoteBrowserTakeoverView {
-  active: boolean;
-  deviceId?: string;
-  deviceName?: string;
-  targetId?: string;
-  url?: string;
-  title?: string;
-  startedAt?: number;
-}
-
 export interface RemoteStatusView {
   settings: RemoteSettingsView;
   running: boolean;
@@ -2439,7 +2427,6 @@ export interface RemoteStatusView {
   devices: RemotePairedDeviceView[];
   onlineDeviceIds: string[];
   pendingPairings: RemotePairingRequestItem[];
-  browserTakeover: RemoteBrowserTakeoverView;
   lastError?: string;
 }
 
@@ -2562,7 +2549,6 @@ export interface RemoteBridge {
   rejectPairing(requestId: string): Promise<boolean>;
   setDeviceTier(deviceId: string, tier: RemoteDeviceTierView): Promise<RemotePairedDeviceView>;
   revokeDevice(deviceId: string): Promise<boolean>;
-  disconnectBrowserTakeover(): Promise<void>;
   getRelayDeployProfile(): Promise<RelayDeployProfileView | null>;
   getRelayInstallGuide(options?: { relayPort?: number; domain?: string; mirrorPrefix?: string }): Promise<RelayInstallGuideView>;
   deployRelay(input: RelayDeployRequest): Promise<RelayDeployResult>;
@@ -2572,6 +2558,5 @@ export interface RemoteBridge {
   onChanged(listener: (status: RemoteStatusView) => void): () => void;
   onPairingRequest(listener: (request: RemotePairingRequestItem) => void): () => void;
   onPairingCompleted(listener: (result: RemotePairingCompletion) => void): () => void;
-  onBrowserTakeover(listener: (state: RemoteBrowserTakeoverView) => void): () => void;
   onRelayDeployProgress(listener: (event: RelayDeployProgressEvent) => void): () => void;
 }
