@@ -28,14 +28,31 @@ import {
 } from '../transport/endpointManager';
 import { RemoteOpcBridge, type ConnectionSnapshot } from '../transport/remoteOpcBridge';
 import {
+  cancelAndroidApkDownload,
+  canInstallAndroidPackages,
+  downloadAndInstallAndroidApk,
+  getMobileAppVersionInfo,
+  installDownloadedAndroidApk,
   isAndroidNative,
   notifyMobileAlert,
+  openExternalUrl,
   setAndroidKeepAlive,
   setHapticsPreference,
   subscribeAndroidKeyboard,
   subscribeAndroidLifecycle,
+  subscribeApkDownloadProgress,
 } from '../native/androidBridge';
 import { invalidateHttpMediaUrls } from '../shared/mediaUrlCache';
+import {
+  checkMobileUpdate,
+  loadDismissedMobileUpdateVersion,
+  loadLastMobileUpdateCheckAt,
+  resolveMobileUpdateDownloadUrl,
+  saveDismissedMobileUpdateVersion,
+  saveLastMobileUpdateCheckAt,
+  shouldAutoCheckMobileUpdate,
+  type MobileUpdateCheckResult,
+} from '../shared/mobileUpdates';
 import { applyMobileAppearance } from '../styles/mobileAppearance';
 import { ensureMobileFontLoaded } from '../styles/mobileFontLoader';
 
@@ -57,6 +74,30 @@ export interface PendingOutboxItem {
   error?: string;
 }
 
+export type MobileUpdatePhase =
+  | 'idle'
+  | 'preparing'
+  | 'downloading'
+  | 'verifying'
+  | 'installing'
+  | 'permission_required'
+  | 'error';
+
+export interface MobileUpdateState {
+  appVersion: string;
+  checking: boolean;
+  result: MobileUpdateCheckResult | null;
+  phase: MobileUpdatePhase;
+  percent: number | null;
+  receivedBytes: number;
+  totalBytes: number;
+  notice: string | null;
+  viaLan: boolean;
+  fallbackUrl: string | null;
+  pendingFilePath: string | null;
+  dismissedVersion: string | null;
+}
+
 interface RemoteContextValue {
   bridge: RemoteOpcBridge;
   connection: ConnectionSnapshot;
@@ -71,6 +112,16 @@ interface RemoteContextValue {
   keyboardOpen: boolean;
   pendingShare: IncomingSharePayload | null;
   outbox: PendingOutboxItem[];
+  mobileUpdate: MobileUpdateState;
+  checkForAppUpdate: (options?: {
+    refresh?: boolean;
+    silent?: boolean;
+  }) => Promise<MobileUpdateCheckResult | null>;
+  startAppUpdateInstall: () => Promise<void>;
+  retryPendingApkInstall: () => Promise<void>;
+  cancelAppUpdateDownload: () => Promise<void>;
+  openAppUpdateInBrowser: () => Promise<void>;
+  dismissUpdateBanner: (version: string) => void;
   enqueueOutgoingMessage: (input: {
     conversationId?: string;
     text: string;
@@ -174,6 +225,27 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [pendingShare, setPendingShare] = useState<IncomingSharePayload | null>(null);
   const [outbox, setOutbox] = useState<PendingOutboxItem[]>(() => loadPersistedOutbox());
+  const [mobileUpdate, setMobileUpdate] = useState<MobileUpdateState>(() => ({
+    appVersion: '0.1.0',
+    checking: false,
+    result: null,
+    phase: 'idle',
+    percent: null,
+    receivedBytes: 0,
+    totalBytes: 0,
+    notice: null,
+    viaLan: false,
+    fallbackUrl: null,
+    pendingFilePath: null,
+    dismissedVersion: loadDismissedMobileUpdateVersion(),
+  }));
+
+  const mobileUpdateRef = useRef<MobileUpdateState>(mobileUpdate);
+  mobileUpdateRef.current = mobileUpdate;
+  const appVersionReadyRef = useRef(false);
+  const autoCheckedThisSessionRef = useRef(false);
+  const checkingUpdateRef = useRef(false);
+  const installingUpdateRef = useRef(false);
 
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
@@ -646,6 +718,23 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
         } else if (loadPairedHost()) {
           void bridge.reconnectNow();
         }
+        // If the user just returned from Android "Install unknown apps" settings, resume install automatically.
+        if (mobileUpdateRef.current.phase === 'permission_required' && !installingUpdateRef.current) {
+          void canInstallAndroidPackages().then((granted) => {
+            if (!granted) return;
+            const pendingPath = mobileUpdateRef.current.pendingFilePath ?? undefined;
+            void installDownloadedAndroidApk(pendingPath).then((res) => {
+              if (res.ok) {
+                setMobileUpdate((prev) => ({
+                  ...prev,
+                  phase: 'installing',
+                  percent: 100,
+                  notice: '已授权，正在拉起系统安装界面…',
+                }));
+              }
+            });
+          });
+        }
       },
       onNetworkChange: (status) => {
         bridge.setNetworkStatus(status);
@@ -802,6 +891,265 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
     [bridge, chatSnapshot?.conversations, loadingOlder],
   );
 
+  const checkForAppUpdate = useCallback(
+    async (options?: { refresh?: boolean; silent?: boolean }): Promise<MobileUpdateCheckResult | null> => {
+      if (checkingUpdateRef.current) return mobileUpdateRef.current.result;
+      const refresh = options?.refresh ?? true;
+      const silent = options?.silent ?? false;
+      checkingUpdateRef.current = true;
+      setMobileUpdate((prev) => ({
+        ...prev,
+        checking: true,
+        ...(silent ? {} : { notice: null }),
+      }));
+      try {
+        const version = mobileUpdateRef.current.appVersion;
+        const res = await checkMobileUpdate(bridge, version, refresh);
+        if (res.available) {
+          saveLastMobileUpdateCheckAt(Date.now());
+        }
+        setMobileUpdate((prev) => ({
+          ...prev,
+          checking: false,
+          result: res,
+          fallbackUrl: res.lanDownloadUrl ?? res.githubDownloadUrl ?? res.releaseUrl ?? prev.fallbackUrl,
+          notice: silent
+            ? prev.notice
+            : res.error && !res.available
+              ? res.error
+              : !res.hasUpdate && res.latestVersion
+                ? `当前已是最新版本（v${version}）`
+                : null,
+        }));
+        return res;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setMobileUpdate((prev) => ({
+          ...prev,
+          checking: false,
+          ...(silent ? {} : { notice: msg }),
+        }));
+        return null;
+      } finally {
+        checkingUpdateRef.current = false;
+      }
+    },
+    [bridge],
+  );
+
+  const retryPendingApkInstall = useCallback(async () => {
+    if (installingUpdateRef.current) return;
+    installingUpdateRef.current = true;
+    try {
+      const pendingPath = mobileUpdateRef.current.pendingFilePath ?? undefined;
+      const res = await installDownloadedAndroidApk(pendingPath);
+      if (res.ok) {
+        setMobileUpdate((prev) => ({
+          ...prev,
+          phase: 'installing',
+          percent: 100,
+          notice: '已拉起系统安装界面，按提示确认即可完成覆盖升级',
+        }));
+      } else if (res.permissionRequired) {
+        setMobileUpdate((prev) => ({
+          ...prev,
+          phase: 'permission_required',
+          pendingFilePath: res.filePath ?? prev.pendingFilePath,
+          notice: res.message || '请在系统设置中允许 Buddy 安装未知应用，返回后将自动继续安装',
+        }));
+      } else {
+        setMobileUpdate((prev) => ({
+          ...prev,
+          phase: 'error',
+          notice: res.message || '无法拉起系统安装器，请重新下载或改用浏览器下载',
+        }));
+      }
+    } finally {
+      installingUpdateRef.current = false;
+    }
+  }, []);
+
+  const startAppUpdateInstall = useCallback(async () => {
+    const current = mobileUpdateRef.current;
+    if (!current.result || installingUpdateRef.current) return;
+    if (current.phase === 'permission_required' && current.pendingFilePath) {
+      await retryPendingApkInstall();
+      return;
+    }
+    installingUpdateRef.current = true;
+    setMobileUpdate((prev) => ({
+      ...prev,
+      phase: 'preparing',
+      percent: null,
+      receivedBytes: 0,
+      totalBytes: prev.result?.size ?? 0,
+      notice: '正在准备安装包下载通道…',
+    }));
+    try {
+      const target = await resolveMobileUpdateDownloadUrl(bridge, current.result);
+      if (!target) {
+        setMobileUpdate((prev) => ({
+          ...prev,
+          phase: 'error',
+          notice: '未找到可用的安装包下载地址',
+        }));
+        return;
+      }
+      setMobileUpdate((prev) => ({
+        ...prev,
+        viaLan: target.viaLan,
+        fallbackUrl: target.url,
+        notice: target.viaLan ? '正在通过局域网电脑高速下载安装包…' : '正在下载新版安装包…',
+      }));
+
+      const isDirectApk =
+        /\.apk(?:$|[?#])/i.test(target.url) || target.url.includes('/api/download/android-apk');
+
+      if (isAndroidNative() && isDirectApk) {
+        const res = await downloadAndInstallAndroidApk({
+          url: target.url,
+          fileName: target.fileName ?? current.result.fileName,
+          expectedSha256: target.sha256,
+        });
+        if (res.ok) {
+          setMobileUpdate((prev) => ({
+            ...prev,
+            phase: 'installing',
+            percent: 100,
+            pendingFilePath: res.filePath ?? prev.pendingFilePath,
+            notice: '安装包校验通过，已拉起系统安装界面',
+          }));
+        } else if (res.permissionRequired) {
+          setMobileUpdate((prev) => ({
+            ...prev,
+            phase: 'permission_required',
+            percent: 100,
+            pendingFilePath: res.filePath ?? prev.pendingFilePath,
+            notice: res.message || '请在系统设置中允许 Buddy 安装未知应用，返回后将自动继续安装',
+          }));
+        } else if (res.cancelled) {
+          setMobileUpdate((prev) => ({
+            ...prev,
+            phase: 'idle',
+            percent: null,
+            notice: '已取消更新下载',
+          }));
+        } else {
+          setMobileUpdate((prev) => ({
+            ...prev,
+            phase: 'error',
+            notice: res.message || '应用内下载失败，可重试或改用浏览器下载',
+          }));
+        }
+        return;
+      }
+
+      const opened = await openExternalUrl(target.url);
+      setMobileUpdate((prev) => ({
+        ...prev,
+        phase: opened ? 'idle' : 'error',
+        notice: opened
+          ? target.viaLan
+            ? '已在系统浏览器打开局域网高速下载链接'
+            : '已在系统浏览器打开安装包下载链接'
+          : '无法打开下载链接，请稍后重试',
+      }));
+    } catch (err) {
+      setMobileUpdate((prev) => ({
+        ...prev,
+        phase: 'error',
+        notice: err instanceof Error ? err.message : String(err),
+      }));
+    } finally {
+      installingUpdateRef.current = false;
+    }
+  }, [bridge, retryPendingApkInstall]);
+
+  const cancelAppUpdateDownload = useCallback(async () => {
+    await cancelAndroidApkDownload();
+    setMobileUpdate((prev) => ({
+      ...prev,
+      phase: 'idle',
+      percent: null,
+      notice: '已取消下载',
+    }));
+  }, []);
+
+  const openAppUpdateInBrowser = useCallback(async () => {
+    const current = mobileUpdateRef.current;
+    const url =
+      current.fallbackUrl ??
+      current.result?.lanDownloadUrl ??
+      current.result?.githubDownloadUrl ??
+      current.result?.releaseUrl;
+    if (!url) return;
+    await openExternalUrl(url);
+  }, []);
+
+  const dismissUpdateBanner = useCallback((version: string) => {
+    saveDismissedMobileUpdateVersion(version);
+    setMobileUpdate((prev) => ({ ...prev, dismissedVersion: version }));
+  }, []);
+
+  // Load native app version once & subscribe to native APK download progress events.
+  useEffect(() => {
+    let alive = true;
+    void getMobileAppVersionInfo('0.1.0').then((info) => {
+      if (!alive) return;
+      appVersionReadyRef.current = true;
+      setMobileUpdate((prev) => ({ ...prev, appVersion: info.version }));
+    });
+    const unsubProgress = subscribeApkDownloadProgress((evt) => {
+      if (!alive) return;
+      setMobileUpdate((prev) => {
+        if (evt.phase === 'cancelled') {
+          return { ...prev, phase: 'idle', percent: null };
+        }
+        return {
+          ...prev,
+          phase: evt.phase,
+          percent:
+            typeof evt.percent === 'number'
+              ? evt.percent >= 0
+                ? Math.min(100, evt.percent)
+                : null
+              : prev.percent,
+          receivedBytes:
+            typeof evt.receivedBytes === 'number' ? evt.receivedBytes : prev.receivedBytes,
+          totalBytes:
+            typeof evt.totalBytes === 'number' && evt.totalBytes > 0
+              ? evt.totalBytes
+              : prev.totalBytes,
+          ...(evt.message ? { notice: evt.message } : {}),
+        };
+      });
+    });
+    return () => {
+      alive = false;
+      unsubProgress();
+    };
+  }, []);
+
+  // Silent background update check (once per 6 hours): prefers connected desktop proxy, falls back to direct GitHub after 5s.
+  useEffect(() => {
+    if (autoCheckedThisSessionRef.current) return undefined;
+    if (!shouldAutoCheckMobileUpdate(loadLastMobileUpdateCheckAt())) {
+      autoCheckedThisSessionRef.current = true;
+      return undefined;
+    }
+    const triggerCheck = () => {
+      if (autoCheckedThisSessionRef.current || !appVersionReadyRef.current) return;
+      autoCheckedThisSessionRef.current = true;
+      void checkForAppUpdate({ refresh: false, silent: true });
+    };
+    if (connection.phase === 'connected') {
+      const timer = window.setTimeout(triggerCheck, 1_200);
+      return () => window.clearTimeout(timer);
+    }
+    const fallbackTimer = window.setTimeout(triggerCheck, 5_000);
+    return () => window.clearTimeout(fallbackTimer);
+  }, [checkForAppUpdate, connection.phase, mobileUpdate.appVersion]);
+
   const companyProfile = hostProfile?.hostId === connection.host?.hostId ? hostProfile?.profile ?? null : null;
   const assistantDisplayName = companyProfile?.assistantName?.trim() || 'Buddy';
 
@@ -820,6 +1168,13 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
       keyboardOpen,
       pendingShare,
       outbox,
+      mobileUpdate,
+      checkForAppUpdate,
+      startAppUpdateInstall,
+      retryPendingApkInstall,
+      cancelAppUpdateDownload,
+      openAppUpdateInBrowser,
+      dismissUpdateBanner,
       enqueueOutgoingMessage,
       retryOutboxItem,
       cancelOutboxItem,
@@ -838,14 +1193,19 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
       activeThreads,
       assistantDisplayName,
       bridge,
+      cancelAppUpdateDownload,
       cancelOutboxItem,
       chatSnapshot,
+      checkForAppUpdate,
       companyProfile,
       connection,
+      dismissUpdateBanner,
       enqueueOutgoingMessage,
       keyboardOpen,
       loadOlderMessages,
       loadingOlder,
+      mobileUpdate,
+      openAppUpdateInBrowser,
       outbox,
       pendingShare,
       prefs,
@@ -853,8 +1213,10 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
       refreshTasks,
       resolvedTheme,
       retryOutboxItem,
+      retryPendingApkInstall,
       signalBuddySent,
       signalBuddyTyping,
+      startAppUpdateInstall,
       syncChatFromHost,
       tasks,
     ],

@@ -247,6 +247,8 @@ describe('RelayDeployService', () => {
 
     const guide = await service.getInstallGuide({ relayPort: 9876, domain: 'relay.test.cn' });
     expect(guide.bundledVersion).toBe('0.4.2');
+    expect(guide.shellCommand).toContain('releases/download/relay-latest/buddy-relay-install.sh');
+    expect(guide.shellCommand).not.toContain('releases/latest/download/buddy-relay-install.sh');
     expect(guide.shellCommand).toContain('--port 9876');
     expect(guide.shellCommand).toContain('MY_PUB_KEY_123');
     expect(guide.shellCommand).toContain('relay.test.cn');

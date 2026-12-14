@@ -13,7 +13,7 @@ Open **Buddy Desktop → Settings → 手机远程连接 → 一键部署到我�
 ## Option 2: One-Line Linux VPS Install
 
 ```bash
-curl -fsSL https://github.com/Austin-Patrician/OPC/releases/latest/download/buddy-relay-install.sh | sudo bash -s -- \
+curl -fsSL https://github.com/Austin-Patrician/OPC/releases/download/relay-latest/buddy-relay-install.sh | sudo bash -s -- \
   --port 8787 \
   --allow-host-pub "<YOUR_HOST_SIGN_PUB>"
 ```

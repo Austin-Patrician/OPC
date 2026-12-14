@@ -1854,3 +1854,65 @@ html:active-view-transition-type(backward)::view-transition-new(root) {
     transform: translateY(0) scale(1);
   }
 }
+
+/* Native semantic <progress> bar for in-app Android APK update downloads */
+progress.m-update-progress {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  container-type: inline-size;
+  --progress-bar-radius: 999px;
+  --progress-bar-indeterminate-size: 32%;
+  --progress-bar-indeterminate-animation-duration: 1.4s;
+  border-radius: var(--progress-bar-radius);
+  background: var(--m-surface-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  progress.m-update-progress {
+    --progress-bar-indeterminate-animation-duration: 10s;
+  }
+}
+
+progress.m-update-progress:dir(rtl) {
+  --progress-bar-indeterminate-animation: m-update-progress-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear reverse;
+}
+
+progress.m-update-progress:indeterminate {
+  --progress-bar-animation: var(
+    --progress-bar-indeterminate-animation,
+    m-update-progress-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear
+  );
+}
+
+progress.m-update-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+progress.m-update-progress::-webkit-progress-value {
+  background: var(--m-action-link);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.25s ease-out;
+  animation: var(--progress-bar-animation, revert-rule);
+}
+
+progress.m-update-progress::-moz-progress-bar {
+  background: var(--m-action-link);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.25s ease-out;
+  animation: var(--progress-bar-animation, revert-rule);
+}
+
+@keyframes m-update-progress-indeterminate {
+  from,
+  to {
+    inline-size: var(--progress-bar-indeterminate-size);
+    margin-right: auto;
+  }
+  from {
+    translate: -100%;
+  }
+  to {
+    translate: 100cqi;
+  }
+}

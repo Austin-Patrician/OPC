@@ -1,0 +1,210 @@
+name: Release Buddy Android
+
+on:
+  push:
+    tags:
+      - "android-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. android-v0.2.9, or existing desktop tag v0.2.9 to attach APK). Required when publish_release is true."
+        required: false
+        type: string
+      publish_release:
+        description: "Publish signed Android APK to GitHub Releases (leave false for downloadable artifact only)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release-${{ github.event_name == 'push' && github.ref_name || (inputs.tag != '' && inputs.tag || github.ref_name) }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      checkout_ref: ${{ steps.meta.outputs.checkout_ref }}
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      is_attach_tag: ${{ steps.meta.outputs.is_attach_tag }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - id: meta
+        name: Resolve Android release version and publish mode
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF: ${{ github.ref }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            RAW_TAG="$REF_NAME"
+            CHECKOUT_REF="$REF_NAME"
+            SHOULD_PUBLISH="true"
+          else
+            SHOULD_PUBLISH="$([[ "$INPUT_PUBLISH" == "true" ]] && echo "true" || echo "false")"
+            if [[ -n "$INPUT_TAG" ]]; then
+              RAW_TAG="$INPUT_TAG"
+              CHECKOUT_REF="$([[ "$SHOULD_PUBLISH" == "true" ]] && echo "$INPUT_TAG" || echo "$GITHUB_REF")"
+            else
+              if [[ "$SHOULD_PUBLISH" == "true" ]]; then
+                echo "Input 'tag' (e.g. android-v0.2.9) is required when publish_release is true" >&2
+                exit 1
+              fi
+              PKG_VERSION="$(node -e "const fs=require('fs'); const p=JSON.parse(fs.readFileSync('opc-platform/apps/mobile/package.json','utf8')); console.log(p.version || JSON.parse(fs.readFileSync('opc-platform/package.json','utf8')).version)")"
+              RAW_TAG="android-v${PKG_VERSION}"
+              CHECKOUT_REF="$GITHUB_REF"
+            fi
+          fi
+
+          if [[ "$RAW_TAG" =~ ^android-v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+            VERSION="${BASH_REMATCH[1]}"
+            IS_ATTACH_TAG="false"
+          elif [[ "$RAW_TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+            VERSION="${BASH_REMATCH[1]}"
+            IS_ATTACH_TAG="true"
+          else
+            echo "Android release tag '$RAW_TAG' must match android-vX.Y.Z[-prerelease] (or vX.Y.Z when attaching to an existing desktop release)" >&2
+            exit 1
+          fi
+          IS_PRERELEASE="$([[ "$VERSION" == *-* ]] && echo "true" || echo "false")"
+
+          echo "checkout_ref=$CHECKOUT_REF" >> "$GITHUB_OUTPUT"
+          echo "tag=$RAW_TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "is_attach_tag=$IS_ATTACH_TAG" >> "$GITHUB_OUTPUT"
+          echo "should_publish=$SHOULD_PUBLISH" >> "$GITHUB_OUTPUT"
+
+  build-android:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.15.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+          cache-dependency-path: opc-platform/pnpm-lock.yaml
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Install dependencies
+        working-directory: opc-platform
+        run: pnpm install --frozen-lockfile
+      - name: Verify mobile types and tests
+        working-directory: opc-platform
+        run: |
+          pnpm --filter @opc/shared typecheck
+          pnpm --filter @opc/remote-protocol typecheck
+          pnpm --filter @opc/mobile typecheck
+          pnpm exec vitest run scripts/build-mobile-apk.test.mjs apps/mobile/
+      - name: Sync mobile package version
+        working-directory: opc-platform
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          node -e "const fs=require('fs'); for (const file of ['package.json','apps/mobile/package.json']) { const p=JSON.parse(fs.readFileSync(file,'utf8')); p.version=process.env.RELEASE_VERSION; fs.writeFileSync(file, JSON.stringify(p, null, 2)+'\n'); }"
+      - name: Build Android APK (signed Release when keystore secrets are configured)
+        working-directory: opc-platform
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          SHOULD_PUBLISH: ${{ needs.prepare.outputs.should_publish }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" ]]; then
+            export ANDROID_KEYSTORE_PATH="${RUNNER_TEMP}/buddy-release.jks"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$ANDROID_KEYSTORE_PATH"
+            node scripts/build-mobile-apk.mjs \
+              --release \
+              --version "$RELEASE_VERSION" \
+              --out "release/Buddy-${RELEASE_VERSION}-android.apk"
+          elif [[ "$SHOULD_PUBLISH" == "true" ]]; then
+            echo "ERROR: Publishing an Android Release requires ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD secrets so users can upgrade in-place without losing pairing keys." >&2
+            exit 1
+          else
+            echo "WARNING: ANDROID_KEYSTORE_BASE64 not set; building unsigned debug APK for dry-run workflow artifact."
+            node scripts/build-mobile-apk.mjs \
+              --version "$RELEASE_VERSION" \
+              --out "release/Buddy-${RELEASE_VERSION}-android-debug.apk"
+          fi
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/buddy-release.jks"
+      - name: Generate Android checksums
+        working-directory: opc-platform/release
+        run: find . -maxdepth 1 -type f -name 'Buddy-*-android*.apk' -printf '%f\0' | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: buddy-android-${{ needs.prepare.outputs.version }}
+          retention-days: 14
+          path: |
+            opc-platform/release/Buddy-*-android*.apk
+            opc-platform/release/SHA256SUMS.txt
+          if-no-files-found: error
+      - name: Publish Android GitHub Release
+        if: ${{ needs.prepare.outputs.should_publish == 'true' }}
+        working-directory: opc-platform/release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
+          IS_ATTACH_TAG: ${{ needs.prepare.outputs.is_attach_tag }}
+        run: |
+          set -euo pipefail
+          APK_FILE="Buddy-${RELEASE_VERSION}-android.apk"
+          test -f "$APK_FILE"
+
+          if [[ "$IS_ATTACH_TAG" == "true" ]] && gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # Attach APK onto an existing desktop release while merging SHA256SUMS.txt safely.
+            EXISTING_SUMS="${RUNNER_TEMP}/existing-SHA256SUMS.txt"
+            rm -f "$EXISTING_SUMS"
+            if gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "SHA256SUMS.txt" --output "$EXISTING_SUMS" 2>/dev/null; then
+              grep -v -F "  ${APK_FILE}" "$EXISTING_SUMS" > "${RUNNER_TEMP}/merged-SHA256SUMS.txt" || true
+              cat SHA256SUMS.txt >> "${RUNNER_TEMP}/merged-SHA256SUMS.txt"
+              LC_ALL=C sort -u "${RUNNER_TEMP}/merged-SHA256SUMS.txt" > SHA256SUMS.txt
+            fi
+            gh release upload "$RELEASE_TAG" "$APK_FILE" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+            exit 0
+          fi
+
+          PRERELEASE_FLAG=""
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            IS_DRAFT="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq .draft)"
+            test "$IS_DRAFT" = "true" || { echo "Release $RELEASE_TAG is already published" >&2; exit 1; }
+          else
+            gh release create "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Buddy Android ${RELEASE_VERSION}" \
+              --generate-notes \
+              --draft \
+              --latest=false \
+              $PRERELEASE_FLAG
+          fi
+          gh release upload "$RELEASE_TAG" "$APK_FILE" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false

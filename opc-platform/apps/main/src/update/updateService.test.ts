@@ -353,6 +353,32 @@ describe('AppUpdateService', () => {
           return bytesResponse(
             JSON.stringify([
               {
+                tag_name: 'android-v0.9.9',
+                name: 'Buddy Android 0.9.9',
+                body: 'Android only',
+                published_at: '2026-12-01T10:00:00Z',
+                html_url: 'https://github.com/Austin-Patrician/OPC/releases/tag/android-v0.9.9',
+                draft: false,
+                prerelease: false,
+                assets: [
+                  {
+                    name: 'Buddy-0.9.9-android.apk',
+                    size: 20_000_000,
+                    browser_download_url: 'https://downloads.example/0.9.9/Buddy-0.9.9-android.apk',
+                  },
+                ],
+              },
+              {
+                tag_name: 'relay-latest',
+                name: 'Buddy Relay Latest (0.9.9)',
+                body: 'Rolling relay pointer',
+                published_at: '2026-12-01T10:00:00Z',
+                html_url: 'https://github.com/Austin-Patrician/OPC/releases/tag/relay-latest',
+                draft: false,
+                prerelease: false,
+                assets: [],
+              },
+              {
                 tag_name: `v${releaseVersion}`,
                 name: `Buddy ${releaseVersion}`,
                 body: 'Fix & polish',
@@ -414,10 +440,12 @@ describe('AppUpdateService', () => {
       onUpdatePrompt: (snap) => prompts.push(snap),
     });
 
-    // Initial background check discovers v0.2.0 and notifies once.
+    // Initial background check discovers v0.2.0 and notifies once (ignoring android-v0.9.9 & relay-latest).
     const first = await service.check({ manual: false });
     expect(first.state).toBe('available');
     expect(first.availableVersion).toBe('0.2.0');
+    const desktopReleases = await service.listReleases(false);
+    expect(desktopReleases.map((item) => item.version)).toEqual(['0.2.0']);
     expect(first.promptVisible).toBe(true);
     expect(prompts).toHaveLength(1);
 

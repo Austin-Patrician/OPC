@@ -846,7 +846,7 @@ export function RemoteDevicesPage() {
             <button
               type="button"
               className={buttonClass.secondary}
-              onClick={() => void window.opc?.updates?.openReleasePage(apkInfo.releaseUrl)}
+              onClick={() => void window.opc?.app.openExternal(apkInfo.releaseUrl!)}
             >
               <ExternalLink size={13} />
               GitHub 发布页

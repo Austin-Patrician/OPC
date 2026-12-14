@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { AppUpdatePreferences, AppUpdateRelease } from '@opc/shared/domain';
 import {
   compareVersions,
+  isDesktopReleaseTag,
   parseSha256Sums,
   resolveInstallMode,
   selectNewestStableRelease,
@@ -33,12 +34,20 @@ describe('compareVersions & selectNewestStableRelease', () => {
     expect(compareVersions('0.2.0-beta.10', '0.2.0-beta.2')).toBe(1);
   });
 
-  it('ignores pre-releases and finds highest stable release above current version', () => {
+  it('ignores pre-releases and non-desktop tags (android-v*, relay-v*, relay-latest) when selecting Desktop updates', () => {
+    expect(isDesktopReleaseTag('v0.2.9')).toBe(true);
+    expect(isDesktopReleaseTag('android-v0.9.0')).toBe(false);
+    expect(isDesktopReleaseTag('relay-v0.9.0')).toBe(false);
+    expect(isDesktopReleaseTag('relay-latest')).toBe(false);
+
     const releases = [
       makeRelease('0.3.0-beta.1', { prerelease: true }),
-      makeRelease('0.1.5'),
-      makeRelease('0.2.1'),
-      makeRelease('0.2.0'),
+      { ...makeRelease('0.9.0'), tagName: 'android-v0.9.0' },
+      { ...makeRelease('0.9.1'), tagName: 'relay-v0.9.1' },
+      { ...makeRelease('relay-latest'), tagName: 'relay-latest' },
+      { ...makeRelease('0.1.5'), tagName: 'v0.1.5' },
+      { ...makeRelease('0.2.1'), tagName: 'v0.2.1' },
+      { ...makeRelease('0.2.0'), tagName: 'v0.2.0' },
     ];
     expect(selectNewestStableRelease(releases, '0.1.0')?.version).toBe('0.2.1');
     expect(selectNewestStableRelease(releases, '0.2.1')).toBeUndefined();

@@ -59,10 +59,49 @@ const SAMPLE_RELEASES: ReleaseRecord[] = [
 ];
 
 describe('MobileReleaseService', () => {
-  it('prefers newest stable release containing Buddy-*-android.apk', () => {
+  it('prefers newest stable release containing Buddy-*-android.apk including standalone android-v* tags', () => {
     const picked = selectLatestAndroidRelease(SAMPLE_RELEASES);
-    expect(picked?.release.version).toBe('0.2.1');
+    expect(picked?.version).toBe('0.2.1');
     expect(picked?.asset.name).toBe('Buddy-0.2.1-android.apk');
+
+    const withStandalone = [
+      {
+        version: '0.4.0',
+        tagName: 'relay-v0.4.0',
+        title: 'Buddy Relay 0.4.0',
+        notes: 'relay only',
+        publishedAt: '2026-12-12T00:00:00Z',
+        htmlUrl: 'https://github.com/Austin-Patrician/OPC/releases/tag/relay-v0.4.0',
+        prerelease: false,
+        assets: [
+          {
+            name: 'buddy-relay-0.4.0.mjs',
+            size: 54_000,
+            downloadUrl: 'https://example.com/buddy-relay-0.4.0.mjs',
+          },
+        ],
+      },
+      {
+        version: '0.3.0',
+        tagName: 'android-v0.3.0',
+        title: 'Buddy Android 0.3.0',
+        notes: 'android standalone',
+        publishedAt: '2026-12-11T00:00:00Z',
+        htmlUrl: 'https://github.com/Austin-Patrician/OPC/releases/tag/android-v0.3.0',
+        prerelease: false,
+        assets: [
+          {
+            name: 'Buddy-0.3.0-android.apk',
+            size: 21_000_000,
+            downloadUrl: 'https://example.com/Buddy-0.3.0-android.apk',
+          },
+        ],
+      },
+      ...SAMPLE_RELEASES,
+    ];
+    const pickedStandalone = selectLatestAndroidRelease(withStandalone);
+    expect(pickedStandalone?.version).toBe('0.3.0');
+    expect(pickedStandalone?.asset.name).toBe('Buddy-0.3.0-android.apk');
   });
 
   it('downloads, caches, and issues verifiable short-lived LAN download tokens', async () => {

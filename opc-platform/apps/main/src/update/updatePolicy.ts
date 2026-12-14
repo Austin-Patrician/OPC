@@ -63,13 +63,28 @@ export function compareVersions(left: string, right: string): number {
   return 0;
 }
 
-/** Picks the highest stable (non-prerelease) release strictly newer than `currentVersion`. */
-export function selectNewestStableRelease<T extends AppUpdateRelease>(
+/**
+ * Identifies Desktop release tags (`vX.Y.Z[-prerelease]`) while excluding component-scoped
+ * tags such as `android-v*`, `relay-v*`, and rolling pointers like `relay-latest`.
+ * Legacy fixtures without `tagName` default to `true`.
+ */
+export function isDesktopReleaseTag(tagName?: string): boolean {
+  if (!tagName) return true;
+  return /^v\d/i.test(tagName.trim());
+}
+
+/** Picks the highest stable (non-prerelease) Desktop release strictly newer than `currentVersion`. */
+export function selectNewestStableRelease<T extends AppUpdateRelease & { tagName?: string }>(
   releases: readonly T[],
   currentVersion: string,
 ): T | undefined {
   return releases
-    .filter((release) => !release.prerelease && compareVersions(release.version, currentVersion) > 0)
+    .filter(
+      (release) =>
+        isDesktopReleaseTag(release.tagName) &&
+        !release.prerelease &&
+        compareVersions(release.version, currentVersion) > 0,
+    )
     .sort((left, right) => compareVersions(right.version, left.version))
     .at(0);
 }

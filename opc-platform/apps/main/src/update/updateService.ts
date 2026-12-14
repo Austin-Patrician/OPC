@@ -10,6 +10,7 @@ import {
 import { REPOSITORY_URL, type ReleaseClient, type ReleaseRecord } from './releaseClient';
 import {
   DEFAULT_REMIND_LATER_MS,
+  isDesktopReleaseTag,
   resolveInstallMode,
   selectNewestStableRelease,
   selectPlatformInstallerAsset,
@@ -283,7 +284,9 @@ export class AppUpdateService {
       let releaseMeta: ReleaseRecord | undefined;
       try {
         const releases = await this.releaseClient.fetchReleases(manual);
-        releaseMeta = releases.find((item) => item.version === version);
+        releaseMeta = releases.find(
+          (item) => isDesktopReleaseTag(item.tagName) && item.version === version,
+        );
       } catch {
         // Ignore REST API failures (e.g. rate limits) and fall back to UpdateInfo metadata.
       }
@@ -678,7 +681,9 @@ export class AppUpdateService {
 
   listReleases = async (refresh = false): Promise<AppUpdateRelease[]> => {
     const releases = await this.releaseClient.fetchReleases(refresh);
-    return releases.map(({ assets: _assets, ...summary }) => summary);
+    return releases
+      .filter((release) => isDesktopReleaseTag(release.tagName))
+      .map(({ assets: _assets, tagName: _tagName, ...summary }) => summary);
   };
 
   openReleasePage = async (version?: string): Promise<{ ok: boolean; error?: string }> => {

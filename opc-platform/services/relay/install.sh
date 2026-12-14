@@ -6,7 +6,7 @@
 # as optional automatic HTTPS/WSS via Caddy when `--domain` is provided.
 #
 # Usage:
-#   curl -fsSL https://github.com/Austin-Patrician/OPC/releases/latest/download/buddy-relay-install.sh | sudo bash -s -- \
+#   curl -fsSL https://github.com/Austin-Patrician/OPC/releases/download/relay-latest/buddy-relay-install.sh | sudo bash -s -- \
 #     --port 8787 \
 #     --allow-host-pub "<YOUR_DESKTOP_HOST_SIGN_PUB>"
 #
@@ -151,32 +151,73 @@ resolve_download_url() {
 
 download_release_bundle() {
   local dest_file="$1"
-  local tag_path="releases/latest/download"
-  local asset_version=""
+  local release_tag=""
+  local bundle_name=""
+  local bundle_url=""
+  local sums_url=""
+  local tmp_bundle="${dest_file}.tmp"
+  local tmp_sums="/tmp/buddy-relay-sha256sums.txt"
 
   if [[ "$TARGET_VERSION" != "latest" ]]; then
-    asset_version="$TARGET_VERSION"
-    tag_path="releases/download/v${asset_version}"
+    local clean_ver="${TARGET_VERSION#relay-}"
+    clean_ver="${clean_ver#v}"
+    bundle_name="buddy-relay-${clean_ver}.mjs"
+    local relay_tag="relay-v${clean_ver}"
+    local legacy_tag="v${clean_ver}"
+    local relay_url legacy_url
+    relay_url="$(resolve_download_url "https://github.com/${REPO}/releases/download/${relay_tag}/${bundle_name}")"
+    legacy_url="$(resolve_download_url "https://github.com/${REPO}/releases/download/${legacy_tag}/${bundle_name}")"
+
+    log "Downloading ${bundle_name} (${relay_tag})..."
+    if curl -fsSL --connect-timeout 10 --max-time 120 -o "$tmp_bundle" "$relay_url"; then
+      release_tag="$relay_tag"
+      sums_url="$(resolve_download_url "https://github.com/${REPO}/releases/download/${relay_tag}/SHA256SUMS.txt")"
+    else
+      log "Tag ${relay_tag} not found; trying legacy tag ${legacy_tag}..."
+      curl -fsSL --connect-timeout 10 --max-time 120 -o "$tmp_bundle" "$legacy_url" || die "Download failed: $relay_url (and fallback $legacy_url)"
+      release_tag="$legacy_tag"
+      sums_url="$(resolve_download_url "https://github.com/${REPO}/releases/download/${legacy_tag}/SHA256SUMS.txt")"
+    fi
   else
-    log "Checking latest Buddy release tag..."
-    local api_url
-    api_url="$(resolve_download_url "https://api.github.com/repos/${REPO}/releases/latest")"
-    asset_version="$(curl -fsSL --connect-timeout 10 "$api_url" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v\([^"]*\)".*/\1/p' | head -n 1)"
-    [[ -n "$asset_version" ]] || die "Could not determine latest version from GitHub Releases. Pass --version X.Y.Z or deploy via Buddy Desktop SSH wizard."
-    tag_path="releases/download/v${asset_version}"
+    log "Checking latest Buddy Relay release..."
+    local api_url resolved_meta
+    api_url="$(resolve_download_url "https://api.github.com/repos/${REPO}/releases?per_page=30")"
+    resolved_meta="$(curl -fsSL --connect-timeout 10 "$api_url" | "$NODE_BIN" -e '
+      const fs = require("fs");
+      const raw = fs.readFileSync(0, "utf8");
+      const list = JSON.parse(raw);
+      if (!Array.isArray(list)) process.exit(1);
+      const bundleRe = /^buddy-relay-.+\.mjs$/;
+      const pickFrom = (pred) => {
+        for (const rel of list) {
+          if (!rel || rel.draft || rel.prerelease || typeof rel.tag_name !== "string") continue;
+          if (!pred(rel.tag_name)) continue;
+          const assets = Array.isArray(rel.assets) ? rel.assets : [];
+          const asset = assets.find((a) => a && typeof a.name === "string" && bundleRe.test(a.name));
+          if (asset) return `${rel.tag_name}\t${asset.name}`;
+        }
+        return "";
+      };
+      const hit =
+        pickFrom((tag) => /^relay-v/i.test(tag)) ||
+        pickFrom((tag) => tag === "relay-latest") ||
+        pickFrom((tag) => /^v\d/i.test(tag));
+      if (!hit) process.exit(1);
+      process.stdout.write(hit);
+    ')" || die "Could not locate a Buddy Relay release bundle on GitHub Releases. Pass --version X.Y.Z or deploy via Buddy Desktop SSH wizard."
+
+    release_tag="${resolved_meta%%$'\t'*}"
+    bundle_name="${resolved_meta#*$'\t'}"
+    [[ -n "$release_tag" && -n "$bundle_name" ]] || die "Could not parse Buddy Relay release metadata."
+
+    bundle_url="$(resolve_download_url "https://github.com/${REPO}/releases/download/${release_tag}/${bundle_name}")"
+    sums_url="$(resolve_download_url "https://github.com/${REPO}/releases/download/${release_tag}/SHA256SUMS.txt")"
+
+    log "Downloading ${bundle_name} (${release_tag})..."
+    curl -fsSL --connect-timeout 10 --max-time 120 -o "$tmp_bundle" "$bundle_url" || die "Download failed: $bundle_url"
   fi
 
-  local bundle_name="buddy-relay-${asset_version}.mjs"
-  local bundle_url sums_url tmp_bundle tmp_sums
-  bundle_url="$(resolve_download_url "https://github.com/${REPO}/${tag_path}/${bundle_name}")"
-  sums_url="$(resolve_download_url "https://github.com/${REPO}/${tag_path}/SHA256SUMS.txt")"
-  tmp_bundle="${dest_file}.tmp"
-  tmp_sums="/tmp/buddy-relay-sha256sums.txt"
-
-  log "Downloading ${bundle_name}..."
-  curl -fsSL --connect-timeout 10 --max-time 120 -o "$tmp_bundle" "$bundle_url" || die "Download failed: $bundle_url"
-
-  if curl -fsSL --connect-timeout 10 --max-time 30 -o "$tmp_sums" "$sums_url" 2>/dev/null; then
+  if [[ -n "$sums_url" ]] && curl -fsSL --connect-timeout 10 --max-time 30 -o "$tmp_sums" "$sums_url" 2>/dev/null; then
     local expected actual
     expected="$(awk -v f="$bundle_name" '$2 == f || $2 == ("*" f) { print $1; exit }' "$tmp_sums")"
     rm -f "$tmp_sums"
@@ -305,7 +346,7 @@ case "$CMD" in
   update)
     source "${INSTALL_DIR}/.env" 2>/dev/null || true
     MIRROR="${BUDDY_GH_MIRROR:-}"
-    RAW_URL="https://github.com/Austin-Patrician/OPC/releases/latest/download/buddy-relay-install.sh"
+    RAW_URL="https://github.com/Austin-Patrician/OPC/releases/download/relay-latest/buddy-relay-install.sh"
     URL="${MIRROR:+${MIRROR%/}/}${RAW_URL}"
     curl -fsSL "$URL" | bash -s -- \
       --port "${RELAY_PORT:-8787}" \

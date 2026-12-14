@@ -446,7 +446,7 @@ export class RelayDeployService {
     const domain = normalizeRelayDomain(options?.domain);
     const { hostSignPub } = await this.deps.getHostIdentity();
     const mirror = options?.mirrorPrefix?.trim().replace(/\/+$/, '') ?? '';
-    const scriptRawUrl = `https://github.com/${REPOSITORY_SLUG}/releases/latest/download/buddy-relay-install.sh`;
+    const scriptRawUrl = `https://github.com/${REPOSITORY_SLUG}/releases/download/relay-latest/buddy-relay-install.sh`;
     const scriptUrl = mirror ? `${mirror}/${scriptRawUrl}` : scriptRawUrl;
 
     const args = [`--port ${relayPort}`, `--allow-host-pub ${shellQuote(hostSignPub)}`];

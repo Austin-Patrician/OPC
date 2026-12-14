@@ -1,0 +1,231 @@
+name: Release Buddy Relay
+
+on:
+  push:
+    tags:
+      - "relay-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. relay-v0.2.9). Required when publish_release is true."
+        required: false
+        type: string
+      publish_release:
+        description: "Publish Relay bundle, install script, and multi-arch GHCR image (leave false for downloadable artifact only)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: relay-release-${{ github.event_name == 'push' && github.ref_name || (inputs.tag != '' && inputs.tag || github.ref_name) }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      checkout_ref: ${{ steps.meta.outputs.checkout_ref }}
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - id: meta
+        name: Resolve Relay release version and publish mode
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF: ${{ github.ref }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            RAW_TAG="$REF_NAME"
+            CHECKOUT_REF="$REF_NAME"
+            SHOULD_PUBLISH="true"
+          else
+            SHOULD_PUBLISH="$([[ "$INPUT_PUBLISH" == "true" ]] && echo "true" || echo "false")"
+            if [[ -n "$INPUT_TAG" ]]; then
+              RAW_TAG="$INPUT_TAG"
+              CHECKOUT_REF="$([[ "$SHOULD_PUBLISH" == "true" ]] && echo "$INPUT_TAG" || echo "$GITHUB_REF")"
+            else
+              if [[ "$SHOULD_PUBLISH" == "true" ]]; then
+                echo "Input 'tag' (e.g. relay-v0.2.9) is required when publish_release is true" >&2
+                exit 1
+              fi
+              PKG_VERSION="$(node -e "const fs=require('fs'); console.log(JSON.parse(fs.readFileSync('opc-platform/package.json','utf8')).version)")"
+              RAW_TAG="relay-v${PKG_VERSION}"
+              CHECKOUT_REF="$GITHUB_REF"
+            fi
+          fi
+
+          if [[ "$RAW_TAG" =~ ^relay-v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+            VERSION="${BASH_REMATCH[1]}"
+          elif [[ "$RAW_TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+            VERSION="${BASH_REMATCH[1]}"
+          else
+            echo "Relay release tag '$RAW_TAG' must match relay-vX.Y.Z[-prerelease]" >&2
+            exit 1
+          fi
+          IS_PRERELEASE="$([[ "$VERSION" == *-* ]] && echo "true" || echo "false")"
+
+          echo "checkout_ref=$CHECKOUT_REF" >> "$GITHUB_OUTPUT"
+          echo "tag=$RAW_TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "should_publish=$SHOULD_PUBLISH" >> "$GITHUB_OUTPUT"
+
+  build-relay:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.15.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+          cache-dependency-path: opc-platform/pnpm-lock.yaml
+      - name: Install dependencies
+        working-directory: opc-platform
+        run: pnpm install --frozen-lockfile
+      - name: Verify Relay types and tests
+        working-directory: opc-platform
+        run: |
+          pnpm --filter @opc/relay typecheck
+          pnpm exec vitest run services/relay/ scripts/releaseScripts.test.mjs
+      - name: Build standalone relay bundle & release helper files
+        working-directory: opc-platform
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/build-relay-bundle.mjs --version "${RELEASE_VERSION}" --out release --release-files
+          test -f "release/buddy-relay-${RELEASE_VERSION}.mjs"
+          test -f "release/buddy-relay-install.sh"
+          test -f "release/buddy-relay-docker-compose.yml"
+      - name: Generate Relay checksums
+        working-directory: opc-platform/release
+        run: find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%f\0' | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: buddy-relay-${{ needs.prepare.outputs.version }}
+          retention-days: 14
+          path: |
+            opc-platform/release/buddy-relay-*.mjs
+            opc-platform/release/buddy-relay-install.sh
+            opc-platform/release/buddy-relay-docker-compose.yml
+            opc-platform/release/SHA256SUMS.txt
+          if-no-files-found: error
+      - name: Resolve lowercase GHCR repository owner
+        if: ${{ needs.prepare.outputs.should_publish == 'true' }}
+        id: ghcr
+        run: echo "owner=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v3
+        if: ${{ needs.prepare.outputs.should_publish == 'true' }}
+      - uses: docker/setup-buildx-action@v3
+        if: ${{ needs.prepare.outputs.should_publish == 'true' }}
+      - uses: docker/login-action@v3
+        if: ${{ needs.prepare.outputs.should_publish == 'true' }}
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        if: ${{ needs.prepare.outputs.should_publish == 'true' }}
+        with:
+          context: opc-platform/services/relay
+          file: opc-platform/services/relay/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            RELAY_VERSION=${{ needs.prepare.outputs.version }}
+          tags: |
+            ghcr.io/${{ steps.ghcr.outputs.owner }}/buddy-relay:${{ needs.prepare.outputs.version }}
+            ghcr.io/${{ steps.ghcr.outputs.owner }}/buddy-relay:${{ needs.prepare.outputs.is_prerelease == 'true' && 'prerelease' || 'latest' }}
+      - name: Publish Relay GitHub Release (and update relay-latest stable pointer)
+        if: ${{ needs.prepare.outputs.should_publish == 'true' }}
+        working-directory: opc-platform/release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          PRERELEASE_FLAG=""
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            IS_DRAFT="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq .draft)"
+            test "$IS_DRAFT" = "true" || { echo "Release $RELEASE_TAG is already published" >&2; exit 1; }
+          else
+            gh release create "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Buddy Relay ${RELEASE_VERSION}" \
+              --generate-notes \
+              --draft \
+              --latest=false \
+              $PRERELEASE_FLAG
+          fi
+          gh release upload "$RELEASE_TAG" \
+            "buddy-relay-${RELEASE_VERSION}.mjs" \
+            buddy-relay-install.sh \
+            buddy-relay-docker-compose.yml \
+            SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+
+          # Maintain rolling non-latest `relay-latest` release for stable one-line install script URLs.
+          if [[ "$IS_PRERELEASE" == "false" ]]; then
+            COMMIT_SHA="$(git rev-parse HEAD)"
+            NOTES="Rolling pointer for the latest stable Buddy Relay (${RELEASE_TAG}). Do not mark as repository Latest (reserved for Desktop)."
+            if gh release view relay-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              # Advance the rolling relay-latest git tag to the current release commit.
+              gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/relay-latest" \
+                -f sha="$COMMIT_SHA" -F force=true >/dev/null || true
+              # Remove superseded versioned .mjs bundles so relay-latest stays clean.
+              OLD_BUNDLES="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/relay-latest" --jq '.assets[].name' | grep -E '^buddy-relay-.*\.mjs$' || true)"
+              for old_file in $OLD_BUNDLES; do
+                if [[ "$old_file" != "buddy-relay-${RELEASE_VERSION}.mjs" ]]; then
+                  gh release delete-asset relay-latest "$old_file" --repo "$GITHUB_REPOSITORY" --yes || true
+                fi
+              done
+              gh release edit relay-latest \
+                --repo "$GITHUB_REPOSITORY" \
+                --target "$COMMIT_SHA" \
+                --title "Buddy Relay Latest (${RELEASE_VERSION})" \
+                --notes "$NOTES" \
+                --draft=false \
+                --latest=false
+            else
+              gh release create relay-latest \
+                --repo "$GITHUB_REPOSITORY" \
+                --target "$COMMIT_SHA" \
+                --title "Buddy Relay Latest (${RELEASE_VERSION})" \
+                --notes "$NOTES" \
+                --latest=false
+            fi
+            gh release upload relay-latest \
+              "buddy-relay-${RELEASE_VERSION}.mjs" \
+              buddy-relay-install.sh \
+              buddy-relay-docker-compose.yml \
+              SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+          fi

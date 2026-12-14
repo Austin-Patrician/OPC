@@ -25,10 +25,39 @@ export interface NativeSpeechStartResult {
   error?: string;
 }
 
+export interface NativeApkDownloadEvent {
+  phase: 'downloading' | 'verifying' | 'installing' | 'permission_required' | 'cancelled' | 'error';
+  receivedBytes?: number;
+  totalBytes?: number;
+  percent?: number;
+  message?: string;
+}
+
+export interface NativeApkInstallResult {
+  ok: boolean;
+  installing?: boolean;
+  permissionRequired?: boolean;
+  cancelled?: boolean;
+  filePath?: string;
+  sha256?: string;
+  error?: string;
+  message?: string;
+}
+
 export interface BuddyNativePlugin {
   startKeepAlive(options: { hostName: string }): Promise<{ ok: boolean }>;
   stopKeepAlive(): Promise<{ ok: boolean }>;
   openBatteryOptimizationSettings(): Promise<{ ok: boolean }>;
+  openExternalUrl(options: { url: string }): Promise<{ ok: boolean; error?: string }>;
+  canInstallPackages(): Promise<{ granted: boolean }>;
+  openUnknownSourcesSettings(): Promise<{ ok: boolean }>;
+  downloadAndInstallApk(options: {
+    url: string;
+    fileName?: string;
+    expectedSha256?: string;
+  }): Promise<NativeApkInstallResult>;
+  installDownloadedApk(options?: { filePath?: string }): Promise<NativeApkInstallResult>;
+  cancelApkDownload(): Promise<{ ok: boolean }>;
   getPendingShare(): Promise<{ text?: string; url?: string; fileName?: string; mimeType?: string; dataBase64?: string } | null>;
   ensureMicrophonePermission(): Promise<{ granted: boolean }>;
   isNativeSpeechAvailable(): Promise<{ available: boolean; permissionGranted: boolean }>;
@@ -42,6 +71,10 @@ export interface BuddyNativePlugin {
   addListener(
     eventName: 'nativeSpeechEvent',
     listenerFunc: (event: NativeSpeechEvent) => void,
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener(
+    eventName: 'apkDownloadProgress',
+    listenerFunc: (event: NativeApkDownloadEvent) => void,
   ): Promise<{ remove: () => Promise<void> }>;
 }
 
@@ -168,6 +201,107 @@ export async function openAndroidBatteryOptimizationSettings(): Promise<boolean>
   } catch {
     return false;
   }
+}
+
+export async function openExternalUrl(url: string): Promise<boolean> {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (isAndroidNative()) {
+    try {
+      const res = await BuddyNative.openExternalUrl({ url: trimmed });
+      if (res.ok) return true;
+    } catch {
+      // Fall back to window.open below.
+    }
+  }
+  if (typeof window !== 'undefined') {
+    window.open(trimmed, '_blank', 'noopener,noreferrer');
+    return true;
+  }
+  return false;
+}
+
+export async function canInstallAndroidPackages(): Promise<boolean> {
+  if (!isAndroidNative()) return false;
+  try {
+    const res = await BuddyNative.canInstallPackages();
+    return Boolean(res.granted);
+  } catch {
+    return false;
+  }
+}
+
+export async function openUnknownSourcesSettings(): Promise<boolean> {
+  if (!isAndroidNative()) return false;
+  try {
+    const res = await BuddyNative.openUnknownSourcesSettings();
+    return Boolean(res.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function downloadAndInstallAndroidApk(options: {
+  url: string;
+  fileName?: string;
+  expectedSha256?: string;
+}): Promise<NativeApkInstallResult> {
+  if (!isAndroidNative()) {
+    return { ok: false, error: 'not_android_native', message: '当前环境不支持原生安装' };
+  }
+  try {
+    return await BuddyNative.downloadAndInstallApk(options);
+  } catch (err) {
+    return {
+      ok: false,
+      error: 'native_bridge_error',
+      message: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export async function installDownloadedAndroidApk(filePath?: string): Promise<NativeApkInstallResult> {
+  if (!isAndroidNative()) {
+    return { ok: false, error: 'not_android_native', message: '当前环境不支持原生安装' };
+  }
+  try {
+    return await BuddyNative.installDownloadedApk(filePath ? { filePath } : {});
+  } catch (err) {
+    return {
+      ok: false,
+      error: 'native_bridge_error',
+      message: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export async function cancelAndroidApkDownload(): Promise<void> {
+  if (!isAndroidNative()) return;
+  await BuddyNative.cancelApkDownload().catch(() => undefined);
+}
+
+export function subscribeApkDownloadProgress(
+  listener: (event: NativeApkDownloadEvent) => void,
+): () => void {
+  if (!isAndroidNative()) return () => undefined;
+  let active = true;
+  let remover: (() => Promise<void>) | null = null;
+  void BuddyNative.addListener('apkDownloadProgress', (event) => {
+    if (active) listener(event);
+  })
+    .then((handle) => {
+      if (!active) {
+        void handle.remove().catch(() => undefined);
+        return;
+      }
+      remover = () => handle.remove();
+    })
+    .catch(() => undefined);
+
+  return () => {
+    active = false;
+    if (remover) void remover().catch(() => undefined);
+  };
 }
 
 export async function notifyMobileAlert(input: { title: string; body: string; urgent?: boolean }): Promise<void> {

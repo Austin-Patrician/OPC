@@ -6,7 +6,7 @@ import type { AppUpdateRelease } from '@opc/shared/domain';
 import type { NetworkClient } from '../network/networkClient';
 import { parseSha256Sums } from './updatePolicy';
 
-export const RELEASES_API_URL = 'https://api.github.com/repos/Austin-Patrician/OPC/releases?per_page=20';
+export const RELEASES_API_URL = 'https://api.github.com/repos/Austin-Patrician/OPC/releases?per_page=30';
 export const REPOSITORY_URL = 'https://github.com/Austin-Patrician/OPC';
 const CACHE_MAX_AGE_MS = 15 * 60 * 1_000;
 
@@ -17,6 +17,8 @@ export interface ReleaseAssetRecord {
 }
 
 export interface ReleaseRecord extends AppUpdateRelease {
+  /** Raw GitHub release `tag_name` (e.g. `v0.2.9`, `android-v0.2.9`, `relay-v0.2.9`). */
+  tagName?: string;
   assets: ReleaseAssetRecord[];
 }
 
@@ -62,12 +64,14 @@ export function parseGithubReleasesPayload(payload: unknown): ReleaseRecord[] {
           ];
         })
       : [];
-    const version = raw.tag_name.replace(/^v/i, '').trim();
+    const tagName = raw.tag_name.trim();
+    const version = tagName.replace(/^(?:(?:android|relay)-)?v/i, '').trim();
     if (!version) return [];
     const rawTitle = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : '';
     return [
       {
         version,
+        tagName,
         title: rawTitle || `Buddy v${version}`,
         notes: typeof raw.body === 'string' ? raw.body : '',
         publishedAt: typeof raw.published_at === 'string' ? raw.published_at : '',

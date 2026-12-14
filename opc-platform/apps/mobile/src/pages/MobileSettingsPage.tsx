@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Bell,
+  Download,
   Languages,
   Mic,
   MonitorSmartphone,
@@ -24,18 +25,12 @@ import { navigateWithTransition } from '../app/mobileNavigation';
 import { useRemote } from '../app/RemoteContext';
 import { MobileBuddyMark } from '../components/MobileBuddyMark';
 import {
-  getMobileAppVersionInfo,
   hapticTap,
   isAndroidNative,
   openAndroidBatteryOptimizationSettings,
 } from '../native/androidBridge';
 import { mediaUrlCache } from '../shared/mediaUrlCache';
 import { writeLibraryPins } from '../shared/mobileFileActions';
-import {
-  checkMobileUpdate,
-  resolveMobileUpdateDownloadUrl,
-  type MobileUpdateCheckResult,
-} from '../shared/mobileUpdates';
 import {
   useMobileI18n,
   type MobileLanguage,
@@ -115,6 +110,10 @@ const PREVIEW_AVATAR_BACKDROP: Record<MobileAvatarBackdrop, string> = {
 
 const FIXED_LOCALE_SAMPLE_DATE = new Date('2026-12-06T14:30:00Z');
 
+function formatApkMb(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 /**
  * Meta Muse Settings Hub & Subpages:
  * - Hub (`/settings`): top Context & Host Hero card + grouped rounded-[24px] white icon rows
@@ -123,68 +122,68 @@ const FIXED_LOCALE_SAMPLE_DATE = new Date('2026-12-06T14:30:00Z');
 export function MobileSettingsPage() {
   const navigate = useNavigate();
   const { section } = useParams<{ section?: string }>();
-  const { bridge, assistantDisplayName, connection, prefs, updatePrefs } = useRemote();
+  const {
+    bridge,
+    assistantDisplayName,
+    connection,
+    prefs,
+    updatePrefs,
+    mobileUpdate,
+    checkForAppUpdate,
+    startAppUpdateInstall,
+    retryPendingApkInstall,
+    cancelAppUpdateDownload,
+    openAppUpdateInBrowser,
+    dismissUpdateBanner,
+  } = useRemote();
   const { lang, isEn, t } = useMobileI18n();
 
   const [contextStats, setContextStats] = useState<RouterContextStats | null>(null);
   const [compactStatus, setCompactStatus] = useState<string | null>(null);
   const [cacheStatus, setCacheStatus] = useState<string | null>(null);
-  const [appVersion, setAppVersion] = useState('0.1.0');
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [downloadingUpdate, setDownloadingUpdate] = useState(false);
-  const [updateResult, setUpdateResult] = useState<MobileUpdateCheckResult | null>(null);
-  const [updateNotice, setUpdateNotice] = useState<string | null>(null);
 
-  useEffect(() => {
-    let alive = true;
-    void getMobileAppVersionInfo('0.1.0').then((info) => {
-      if (alive) setAppVersion(info.version);
-    });
-    return () => {
-      alive = false;
-    };
-  }, []);
+  const appVersion = mobileUpdate?.appVersion ?? '0.1.0';
+  const checkingUpdate = Boolean(mobileUpdate?.checking);
+  const updateResult = mobileUpdate?.result ?? null;
+  const updatePhase = mobileUpdate?.phase ?? 'idle';
+  const updateNotice = mobileUpdate?.notice ?? null;
+  const updatePercent = mobileUpdate?.percent ?? null;
+  const updateReceivedBytes = mobileUpdate?.receivedBytes ?? 0;
+  const updateTotalBytes = mobileUpdate?.totalBytes ?? 0;
+  const updateDismissedVersion = mobileUpdate?.dismissedVersion ?? null;
+  const isUpdateDownloading =
+    updatePhase === 'preparing' || updatePhase === 'downloading' || updatePhase === 'verifying';
+  const hasAppUpdate = Boolean(updateResult?.hasUpdate && updateResult.latestVersion);
+  const updateProgressText = (() => {
+    if (updatePhase === 'preparing') return t('正在准备安装包…', 'Preparing APK…');
+    if (updatePhase === 'verifying') return t('正在校验安装包完整性…', 'Verifying APK checksum…');
+    if (updatePhase === 'downloading') {
+      const pct = updatePercent !== null ? `${updatePercent}%` : '';
+      if (updateTotalBytes > 0) {
+        return `${formatApkMb(updateReceivedBytes)} / ${formatApkMb(updateTotalBytes)}${pct ? ` · ${pct}` : ''}`;
+      }
+      if (updateReceivedBytes > 0) {
+        return formatApkMb(updateReceivedBytes);
+      }
+      return t('正在下载安装包…', 'Downloading APK…');
+    }
+    return null;
+  })();
 
   const handleCheckUpdate = async (refresh = true) => {
     if (checkingUpdate) return;
-    setCheckingUpdate(true);
-    setUpdateNotice(null);
     void hapticTap('light');
-    try {
-      const res = await checkMobileUpdate(bridge, appVersion, refresh);
-      setUpdateResult(res);
-      if (res.error && !res.available) {
-        setUpdateNotice(res.error);
-      } else if (!res.hasUpdate && res.latestVersion) {
-        setUpdateNotice(
-          t(`当前已是最新版本（v${appVersion}）`, `You are up to date (v${appVersion})`),
-        );
-      }
-    } finally {
-      setCheckingUpdate(false);
-    }
+    await checkForAppUpdate({ refresh, silent: false });
   };
 
-  const handleDownloadUpdate = async () => {
-    if (!updateResult || downloadingUpdate) return;
-    setDownloadingUpdate(true);
-    setUpdateNotice(null);
+  const handleInstallOrRetryUpdate = async () => {
+    if (isUpdateDownloading) return;
     void hapticTap('medium');
-    try {
-      const target = await resolveMobileUpdateDownloadUrl(bridge, updateResult);
-      if (!target) {
-        setUpdateNotice(t('未找到可用的安装包下载地址', 'No download URL available'));
-        return;
-      }
-      setUpdateNotice(
-        target.viaLan
-          ? t('正在通过局域网电脑高速下载安装包…', 'Downloading verified APK over LAN…')
-          : t('正在浏览器打开安装包下载链接…', 'Opening APK download link in browser…'),
-      );
-      window.open(target.url, '_blank', 'noopener,noreferrer');
-    } finally {
-      setDownloadingUpdate(false);
+    if (updatePhase === 'permission_required') {
+      await retryPendingApkInstall();
+      return;
     }
+    await startAppUpdateInstall();
   };
   const [tabResetStatus, setTabResetStatus] = useState<string | null>(null);
   const [compacting, setCompacting] = useState(false);
@@ -937,24 +936,72 @@ export function MobileSettingsPage() {
             label={
               checkingUpdate
                 ? t('正在检查更新…', 'Checking for updates…')
-                : updateResult?.hasUpdate && updateResult.latestVersion
-                  ? downloadingUpdate
-                    ? t('正在准备安装包…', 'Preparing APK download…')
-                    : t(
-                        `发现新版本 v${updateResult.latestVersion} · 点击下载更新`,
-                        `Update available v${updateResult.latestVersion} · Download`,
-                      )
-                  : t('检查安卓端更新', 'Check for app updates')
+                : isUpdateDownloading
+                  ? updateProgressText || t('正在下载安装包…', 'Downloading APK…')
+                  : updatePhase === 'permission_required'
+                    ? t('已下载就绪 · 点击继续安装', 'Downloaded · Tap to continue install')
+                    : hasAppUpdate
+                      ? updatePhase === 'error'
+                        ? t(
+                            `重试下载 v${updateResult!.latestVersion}`,
+                            `Retry download v${updateResult!.latestVersion}`,
+                          )
+                        : t(
+                            `发现新版本 v${updateResult!.latestVersion} · 立即更新`,
+                            `Update available v${updateResult!.latestVersion} · Install now`,
+                          )
+                      : t('检查安卓端更新', 'Check for app updates')
             }
             tone="accent"
+            disabled={checkingUpdate || isUpdateDownloading}
             onClick={() => {
-              if (updateResult?.hasUpdate) {
-                void handleDownloadUpdate();
+              if (hasAppUpdate) {
+                void handleInstallOrRetryUpdate();
               } else {
                 void handleCheckUpdate(true);
               }
             }}
           />
+          {isUpdateDownloading ? (
+            <div className="space-y-2 px-5 py-3.5">
+              <progress
+                className="m-update-progress block h-1.5 w-full"
+                max={100}
+                {...(updatePercent !== null ? { value: updatePercent } : {})}
+                aria-label={t('安卓安装包下载进度', 'Android APK download progress')}
+              />
+              <div className="flex items-center justify-between gap-2 text-xs text-[var(--m-ink-tertiary)]">
+                <span className="tabular-nums">{updateProgressText}</span>
+                {updatePhase === 'downloading' ? (
+                  <button
+                    type="button"
+                    onClick={() => void cancelAppUpdateDownload()}
+                    className="font-medium text-[var(--m-danger)] active:opacity-70"
+                  >
+                    {t('取消下载', 'Cancel')}
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+          {hasAppUpdate && (updatePhase === 'error' || updatePhase === 'permission_required') ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-xs">
+              <button
+                type="button"
+                onClick={() => void openAppUpdateInBrowser()}
+                className="font-medium text-[var(--m-action-link)] active:opacity-70"
+              >
+                {t('改用浏览器下载', 'Download in browser instead')}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCheckUpdate(true)}
+                className="text-[var(--m-ink-tertiary)] active:opacity-70"
+              >
+                {t('重新检查', 'Check again')}
+              </button>
+            </div>
+          ) : null}
           <SettingsInfoRow
             label={t('通信加密', 'Encryption')}
             value="ECDH P-256 + AES-256-GCM"
@@ -967,7 +1014,11 @@ export function MobileSettingsPage() {
         </SettingsSectionGroup>
 
         {updateNotice ? (
-          <div className="px-5 pt-2 text-center text-xs font-medium text-[var(--m-ink-secondary)]">
+          <div
+            role="status"
+            aria-live="polite"
+            className="px-5 pt-2 text-center text-xs font-medium text-[var(--m-ink-secondary)]"
+          >
             {updateNotice}
           </div>
         ) : null}
@@ -1147,6 +1198,115 @@ export function MobileSettingsPage() {
         </div>
       </section>
 
+      {/* In-App Android Update Banner Card */}
+      {hasAppUpdate &&
+      (updateDismissedVersion !== updateResult!.latestVersion ||
+        isUpdateDownloading ||
+        updatePhase === 'permission_required' ||
+        updatePhase === 'error') ? (
+        <section className="mt-4 px-4">
+          <div className="m-muse-card p-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex min-w-0 items-start gap-3">
+                <span className="mt-0.5 inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-[var(--m-accent-soft)] text-[var(--m-action-link)]">
+                  <Download size={18} strokeWidth={2} />
+                </span>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[15.5px] font-semibold text-[var(--m-ink)]">
+                      {t(
+                        `发现安卓新版本 v${updateResult!.latestVersion}`,
+                        `Buddy Android v${updateResult!.latestVersion} available`,
+                      )}
+                    </span>
+                    {updateResult?.size ? (
+                      <span className="rounded-full bg-[var(--m-surface-muted)] px-2 py-0.5 font-mono text-[11px] text-[var(--m-ink-tertiary)] tabular-nums">
+                        {formatApkMb(updateResult.size)}
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="mt-0.5 line-clamp-2 text-[13px] text-[var(--m-ink-tertiary)]">
+                    {updateNotice ||
+                      t(
+                        `当前版本 v${appVersion}，支持原地覆盖升级且保留电脑配对密钥。`,
+                        `Current v${appVersion}. In-place upgrade keeps your desktop pairing keys.`,
+                      )}
+                  </p>
+                </div>
+              </div>
+              {!isUpdateDownloading && updateResult?.latestVersion ? (
+                <button
+                  type="button"
+                  aria-label={t('稍后提醒', 'Dismiss update banner')}
+                  onClick={() => dismissUpdateBanner(updateResult.latestVersion!)}
+                  className="inline-flex size-7 shrink-0 items-center justify-center rounded-full text-[var(--m-ink-quaternary)] active:bg-[var(--m-surface-hover)]"
+                >
+                  <X size={15} />
+                </button>
+              ) : null}
+            </div>
+
+            {isUpdateDownloading ? (
+              <div className="mt-3 space-y-1.5">
+                <progress
+                  className="m-update-progress block h-1.5 w-full"
+                  max={100}
+                  {...(updatePercent !== null ? { value: updatePercent } : {})}
+                  aria-label={t('安卓安装包下载进度', 'Android APK download progress')}
+                />
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="flex items-center justify-between gap-2 text-xs text-[var(--m-ink-tertiary)]"
+                >
+                  <span className="tabular-nums">{updateProgressText}</span>
+                  {updatePhase === 'downloading' ? (
+                    <button
+                      type="button"
+                      onClick={() => void cancelAppUpdateDownload()}
+                      className="font-medium text-[var(--m-danger)] active:opacity-70"
+                    >
+                      {t('取消', 'Cancel')}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            ) : (
+              <div className="mt-3.5 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleInstallOrRetryUpdate()}
+                  className="rounded-full bg-[var(--m-primary-bg)] px-4 py-2 text-[13.5px] font-medium text-[var(--m-primary-text)] active:opacity-80"
+                >
+                  {updatePhase === 'permission_required'
+                    ? t('继续安装', 'Continue install')
+                    : updatePhase === 'error'
+                      ? t('重试更新', 'Retry')
+                      : t('立即更新', 'Update now')}
+                </button>
+                {updatePhase === 'error' ? (
+                  <button
+                    type="button"
+                    onClick={() => void openAppUpdateInBrowser()}
+                    className="rounded-full bg-[var(--m-surface-muted)] px-3.5 py-2 text-[13px] font-medium text-[var(--m-ink-secondary)] active:opacity-75"
+                  >
+                    {t('改用浏览器下载', 'Open in browser')}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => dismissUpdateBanner(updateResult!.latestVersion!)}
+                    className="rounded-full px-3 py-2 text-[13px] text-[var(--m-ink-tertiary)] active:opacity-70"
+                  >
+                    {t('稍后', 'Later')}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+      ) : null}
+
       {/* Menu Card 1: Personalization & Language (Meta Muse clean icon + single-line title rows) */}
       <SettingsSectionGroup>
         <SettingsLinkRow
@@ -1195,6 +1355,7 @@ export function MobileSettingsPage() {
         <SettingsLinkRow
           icon={<ShieldCheck size={20} strokeWidth={1.8} />}
           title={t('存储与数据安全', 'Storage & Privacy')}
+          value={hasAppUpdate && updateResult?.latestVersion ? `v${updateResult.latestVersion}` : undefined}
           onClick={() => goSubpage('/settings/data')}
         />
       </SettingsSectionGroup>

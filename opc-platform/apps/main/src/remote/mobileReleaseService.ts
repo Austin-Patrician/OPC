@@ -6,7 +6,19 @@ import type { ReleaseAssetRecord, ReleaseClient, ReleaseRecord } from '../update
 import { compareVersions } from '../update/updatePolicy';
 
 const APK_TOKEN_TTL_MS = 15 * 60 * 1_000;
-const ANDROID_APK_PATTERN = /^Buddy-.+-android\.apk$/i;
+const ANDROID_APK_PATTERN = /^Buddy-(.+)-android\.apk$/i;
+const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+
+export function resolveAndroidReleaseVersion(
+  release: Pick<ReleaseRecord, 'version' | 'tagName'>,
+  assetName: string,
+): string {
+  const fromTag = (release.tagName ?? release.version).trim().replace(/^(?:android-)?v/i, '');
+  if (SEMVER_PATTERN.test(fromTag)) return fromTag;
+  const fromAsset = assetName.match(ANDROID_APK_PATTERN)?.[1]?.trim().replace(/^v/i, '');
+  if (fromAsset && SEMVER_PATTERN.test(fromAsset)) return fromAsset;
+  return release.version.trim().replace(/^(?:android-)?v/i, '');
+}
 
 export interface MobileReleaseServiceDeps {
   releaseClient: Pick<ReleaseClient, 'fetchReleases' | 'downloadVerifiedAsset'>;
@@ -23,17 +35,23 @@ interface LanDownloadGrant {
 
 export function selectLatestAndroidRelease(
   releases: readonly ReleaseRecord[],
-): { release: ReleaseRecord; asset: ReleaseAssetRecord } | null {
-  const candidates: Array<{ release: ReleaseRecord; asset: ReleaseAssetRecord }> = [];
+): { release: ReleaseRecord; asset: ReleaseAssetRecord; version: string } | null {
+  const candidates: Array<{ release: ReleaseRecord; asset: ReleaseAssetRecord; version: string }> = [];
   for (const release of releases) {
     const asset = release.assets.find((item) => ANDROID_APK_PATTERN.test(item.name));
-    if (asset) candidates.push({ release, asset });
+    if (asset) {
+      candidates.push({
+        release,
+        asset,
+        version: resolveAndroidReleaseVersion(release, asset.name),
+      });
+    }
   }
   if (candidates.length === 0) return null;
 
   const stable = candidates.filter((entry) => !entry.release.prerelease);
   const pool = stable.length > 0 ? stable : candidates;
-  pool.sort((a, b) => compareVersions(b.release.version, a.release.version));
+  pool.sort((a, b) => compareVersions(b.version, a.version));
   return pool[0] ?? null;
 }
 
@@ -78,7 +96,7 @@ export class MobileReleaseService {
 
       return {
         available: true,
-        version: selected.release.version,
+        version: selected.version,
         fileName: selected.asset.name,
         size: selected.asset.size,
         releaseUrl: selected.release.htmlUrl,
@@ -138,7 +156,7 @@ export class MobileReleaseService {
 
       return {
         available: true,
-        version: selected.release.version,
+        version: selected.version,
         fileName: selected.asset.name,
         size: fs.statSync(apkPath).size,
         sha256,

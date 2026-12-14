@@ -9,6 +9,7 @@ const remoteState = {
   navMode: 'dock' as 'dock' | 'drawer',
   phase: 'connected' as 'connected' | 'offline',
   tabOrder: [...DEFAULT_MOBILE_PREFS.tabOrder] as MobileTabId[],
+  hasUpdate: false,
 };
 
 vi.mock('./RemoteContext', () => ({
@@ -30,6 +31,28 @@ vi.mock('./RemoteContext', () => ({
       tabOrder: remoteState.tabOrder,
     },
     keyboardOpen: remoteState.keyboardOpen,
+    mobileUpdate: remoteState.hasUpdate
+      ? {
+          appVersion: '0.2.8',
+          checking: false,
+          result: {
+            currentVersion: '0.2.8',
+            latestVersion: '0.2.9',
+            hasUpdate: true,
+            available: true,
+            source: 'desktop' as const,
+          },
+          phase: 'idle' as const,
+          percent: null,
+          receivedBytes: 0,
+          totalBytes: 0,
+          notice: null,
+          viaLan: false,
+          fallbackUrl: null,
+          pendingFilePath: null,
+          dismissedVersion: null,
+        }
+      : undefined,
     updatePrefs: vi.fn(),
     refreshTasks: vi.fn(),
   }),
@@ -123,5 +146,21 @@ describe('MobileShell Meta Muse open 5-tab bar, header & push-reveal drawer', ()
     );
     expect(html).not.toContain('m-bottom-nav');
     remoteState.keyboardOpen = false;
+  });
+
+  it('shows a subtle settings badge in drawer when an Android update is available', () => {
+    remoteState.keyboardOpen = false;
+    remoteState.hasUpdate = true;
+    const html = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/chat']}>
+        <Routes>
+          <Route element={<MobileShell />}>
+            <Route path="/chat" element={<div>chat-body</div>} />
+          </Route>
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(html).toContain('aria-label="打开设置（有可用更新）"');
+    remoteState.hasUpdate = false;
   });
 });

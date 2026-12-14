@@ -342,10 +342,12 @@ export function SettingsRadioRow({
 export function SettingsActionRow({
   label,
   tone = 'default',
+  disabled = false,
   onClick,
 }: {
   label: string;
   tone?: 'default' | 'danger' | 'accent';
+  disabled?: boolean;
   onClick: () => void;
 }) {
   const toneCls =
@@ -360,11 +362,12 @@ export function SettingsActionRow({
       <div className="m-muse-card">
         <button
           type="button"
+          disabled={disabled}
           onClick={() => {
             void hapticTap('light');
             onClick();
           }}
-          className={`mobile-touch-target flex min-h-[54px] w-full items-center justify-center px-5 text-[15.5px] transition-colors active:bg-[var(--m-surface-hover)] ${toneCls}`}
+          className={`mobile-touch-target flex min-h-[54px] w-full items-center justify-center px-5 text-[15.5px] transition-colors active:bg-[var(--m-surface-hover)] disabled:opacity-50 ${toneCls}`}
         >
           {label}
         </button>

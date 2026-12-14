@@ -39,7 +39,8 @@ export function MobileNavigationDrawer({
 }: MobileNavigationDrawerProps) {
   const location = useLocation();
   const navigate = useNavigate();
-  const { connection, assistantDisplayName, prefs, updatePrefs } = useRemote();
+  const { connection, assistantDisplayName, prefs, updatePrefs, mobileUpdate } = useRemote();
+  const hasAppUpdate = Boolean(mobileUpdate?.result?.hasUpdate);
   const { isEn, t } = useMobileI18n();
 
   const asideRef = useRef<HTMLElement | null>(null);
@@ -312,15 +313,23 @@ export function MobileNavigationDrawer({
       <div className="flex shrink-0 items-center gap-2.5 pt-3">
         <button
           type="button"
-          aria-label={t('打开设置', 'Open settings')}
+          aria-label={
+            hasAppUpdate ? t('打开设置（有可用更新）', 'Open settings (update available)') : t('打开设置', 'Open settings')
+          }
           onClick={() => {
             void hapticTap('light');
             onClose();
             navigateWithTransition(navigate, '/settings', 'forward');
           }}
-          className="inline-flex size-[46px] shrink-0 items-center justify-center rounded-full bg-[var(--m-surface-muted)] text-[var(--m-ink)] transition active:scale-95"
+          className="relative inline-flex size-[46px] shrink-0 items-center justify-center rounded-full bg-[var(--m-surface-muted)] text-[var(--m-ink)] transition active:scale-95"
         >
           <Settings size={20} strokeWidth={1.85} />
+          {hasAppUpdate ? (
+            <span
+              aria-hidden="true"
+              className="absolute top-2 right-2 size-2.5 rounded-full bg-[var(--m-danger)] ring-2 ring-[var(--m-chrome)]"
+            />
+          ) : null}
         </button>
 
         <button

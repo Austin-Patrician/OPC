@@ -1,4 +1,4 @@
-name: Release Buddy (Desktop + Android + Relay)
+name: Release Buddy Desktop
 
 on:
   push:
@@ -7,18 +7,17 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release version tag (e.g. v0.1.0). Required when publish_release is true."
+        description: "Release version tag (e.g. v0.2.9). Required when publish_release is true."
         required: false
         type: string
       publish_release:
-        description: "Publish installers, Android APK, and Relay to GitHub Releases & GHCR (leave false for downloadable artifacts only)"
+        description: "Publish Desktop installers (macOS, Windows, Linux) to GitHub Releases (leave false for downloadable artifacts only)"
         required: false
         default: false
         type: boolean
 
 permissions:
   contents: write
-  packages: write
 
 concurrency:
   group: desktop-release-${{ github.event_name == 'push' && github.ref_name || (inputs.tag != '' && inputs.tag || github.ref_name) }}
@@ -102,14 +101,12 @@ jobs:
       - name: Ensure OCR assets
         working-directory: opc-platform
         run: node scripts/fetch-ocr-assets.mjs --check || node scripts/fetch-ocr-assets.mjs
-      - name: Run shared/relay/mobile typecheck, script & relay tests, and Electron Vite build
+      - name: Run shared typecheck, script tests, and Electron Vite build
         working-directory: opc-platform
         run: |
           pnpm --filter @opc/shared typecheck
           pnpm --filter @opc/remote-protocol typecheck
-          pnpm --filter @opc/relay typecheck
-          pnpm --filter @opc/mobile typecheck
-          pnpm exec vitest run scripts/ services/relay/
+          pnpm exec vitest run scripts/
           pnpm build
 
   build-macos:
@@ -286,138 +283,8 @@ jobs:
             opc-platform/release/latest-linux.yml
           if-no-files-found: error
 
-  build-relay:
-    needs: [prepare, verify]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.prepare.outputs.checkout_ref }}
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10.15.0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22.19.0
-          cache: pnpm
-          cache-dependency-path: opc-platform/pnpm-lock.yaml
-      - name: Install dependencies
-        working-directory: opc-platform
-        run: pnpm install --frozen-lockfile
-      - name: Build standalone relay bundle & release helper files
-        working-directory: opc-platform
-        env:
-          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          set -euo pipefail
-          node scripts/build-relay-bundle.mjs --version "${RELEASE_VERSION}" --out release --release-files
-          test -f "release/buddy-relay-${RELEASE_VERSION}.mjs"
-          test -f "release/buddy-relay-install.sh"
-          test -f "release/buddy-relay-docker-compose.yml"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: buddy-relay
-          retention-days: 5
-          path: |
-            opc-platform/release/buddy-relay-*.mjs
-            opc-platform/release/buddy-relay-install.sh
-            opc-platform/release/buddy-relay-docker-compose.yml
-          if-no-files-found: error
-      - name: Resolve lowercase GHCR repository owner
-        if: ${{ needs.prepare.outputs.should_publish == 'true' }}
-        id: ghcr
-        run: echo "owner=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
-      - uses: docker/setup-qemu-action@v3
-        if: ${{ needs.prepare.outputs.should_publish == 'true' }}
-      - uses: docker/setup-buildx-action@v3
-        if: ${{ needs.prepare.outputs.should_publish == 'true' }}
-      - uses: docker/login-action@v3
-        if: ${{ needs.prepare.outputs.should_publish == 'true' }}
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v6
-        if: ${{ needs.prepare.outputs.should_publish == 'true' }}
-        with:
-          context: opc-platform/services/relay
-          file: opc-platform/services/relay/Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
-          build-args: |
-            RELAY_VERSION=${{ needs.prepare.outputs.version }}
-          tags: |
-            ghcr.io/${{ steps.ghcr.outputs.owner }}/buddy-relay:${{ needs.prepare.outputs.version }}
-            ghcr.io/${{ steps.ghcr.outputs.owner }}/buddy-relay:${{ needs.prepare.outputs.is_prerelease == 'true' && 'prerelease' || 'latest' }}
-
-  build-android:
-    needs: [prepare, verify]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.prepare.outputs.checkout_ref }}
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10.15.0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22.19.0
-          cache: pnpm
-          cache-dependency-path: opc-platform/pnpm-lock.yaml
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-      - name: Install dependencies
-        working-directory: opc-platform
-        run: pnpm install --frozen-lockfile
-      - name: Sync mobile package version
-        working-directory: opc-platform
-        env:
-          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          node -e "const fs=require('fs'); for (const file of ['package.json','apps/mobile/package.json']) { const p=JSON.parse(fs.readFileSync(file,'utf8')); p.version=process.env.RELEASE_VERSION; fs.writeFileSync(file, JSON.stringify(p, null, 2)+'\n'); }"
-      - name: Build Android APK (signed Release when keystore secrets are configured)
-        working-directory: opc-platform
-        env:
-          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          SHOULD_PUBLISH: ${{ needs.prepare.outputs.should_publish }}
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" ]]; then
-            export ANDROID_KEYSTORE_PATH="${RUNNER_TEMP}/buddy-release.jks"
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
-            node scripts/build-mobile-apk.mjs \
-              --release \
-              --version "$RELEASE_VERSION" \
-              --out "release/Buddy-${RELEASE_VERSION}-android.apk"
-          elif [[ "$SHOULD_PUBLISH" == "true" ]]; then
-            echo "ERROR: Publishing an Android Release requires ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD secrets so users can upgrade in-place without losing pairing keys." >&2
-            exit 1
-          else
-            echo "WARNING: ANDROID_KEYSTORE_BASE64 not set; building unsigned debug APK for dry-run workflow artifact."
-            node scripts/build-mobile-apk.mjs \
-              --version "$RELEASE_VERSION" \
-              --out "release/Buddy-${RELEASE_VERSION}-android-debug.apk"
-          fi
-      - name: Clean up temporary keystore
-        if: always()
-        run: rm -f "${RUNNER_TEMP}/buddy-release.jks"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: buddy-android
-          retention-days: 5
-          path: |
-            opc-platform/release/Buddy-*-android*.apk
-          if-no-files-found: error
-
   publish:
-    needs: [prepare, build-macos, build-windows, build-linux, build-android, build-relay]
+    needs: [prepare, build-macos, build-windows, build-linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -456,8 +323,10 @@ jobs:
         run: |
           set -euo pipefail
           PRERELEASE_FLAG=""
+          LATEST_FLAG="--latest"
           if [[ "$IS_PRERELEASE" == "true" ]]; then
             PRERELEASE_FLAG="--prerelease"
+            LATEST_FLAG="--latest=false"
           fi
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             IS_DRAFT="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq .draft)"
@@ -471,4 +340,4 @@ jobs:
               $PRERELEASE_FLAG
           fi
           gh release upload "$RELEASE_TAG" release/* --repo "$GITHUB_REPOSITORY" --clobber
-          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false $LATEST_FLAG

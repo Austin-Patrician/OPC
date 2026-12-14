@@ -1,12 +1,22 @@
 import type { AndroidApkReleaseInfo } from '@opc/shared/ipc';
 import type { RemoteOpcBridge } from '../transport/remoteOpcBridge';
 
-const GITHUB_RELEASES_API = 'https://api.github.com/repos/Austin-Patrician/OPC/releases?per_page=10';
-const ANDROID_APK_PATTERN = /^Buddy-.+-android\.apk$/i;
+const GITHUB_RELEASES_API = 'https://api.github.com/repos/Austin-Patrician/OPC/releases?per_page=30';
+const ANDROID_APK_PATTERN = /^Buddy-(.+)-android\.apk$/i;
+const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+
+export function extractAndroidVersion(tagName?: string, assetName?: string): string {
+  const fromTag = (tagName ?? '').trim().replace(/^(?:android-)?v/i, '');
+  if (SEMVER_PATTERN.test(fromTag)) return fromTag;
+  const fromAsset = (assetName ?? '').match(ANDROID_APK_PATTERN)?.[1]?.trim().replace(/^v/i, '');
+  if (fromAsset && SEMVER_PATTERN.test(fromAsset)) return fromAsset;
+  return fromTag;
+}
 
 export interface MobileUpdateCheckResult {
   currentVersion: string;
   latestVersion?: string;
+  fileName?: string;
   hasUpdate: boolean;
   available: boolean;
   size?: number;
@@ -16,6 +26,58 @@ export interface MobileUpdateCheckResult {
   lanDownloadUrl?: string;
   source: 'desktop' | 'github' | 'none';
   error?: string;
+}
+
+export const AUTO_UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60_000;
+const LAST_UPDATE_CHECK_KEY = 'buddy.mobile.last_update_check_at.v1';
+const DISMISSED_UPDATE_VERSION_KEY = 'buddy.mobile.dismissed_update_version.v1';
+
+export function shouldAutoCheckMobileUpdate(
+  lastCheckedAt: number,
+  now = Date.now(),
+  intervalMs = AUTO_UPDATE_CHECK_INTERVAL_MS,
+): boolean {
+  if (!Number.isFinite(lastCheckedAt) || lastCheckedAt <= 0) return true;
+  return now - lastCheckedAt >= intervalMs;
+}
+
+export function loadLastMobileUpdateCheckAt(): number {
+  try {
+    const raw = globalThis.localStorage?.getItem(LAST_UPDATE_CHECK_KEY);
+    const parsed = raw ? Number(raw) : 0;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function saveLastMobileUpdateCheckAt(at: number): void {
+  try {
+    globalThis.localStorage?.setItem(LAST_UPDATE_CHECK_KEY, String(at));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+export function loadDismissedMobileUpdateVersion(): string | null {
+  try {
+    const raw = globalThis.localStorage?.getItem(DISMISSED_UPDATE_VERSION_KEY)?.trim();
+    return raw || null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveDismissedMobileUpdateVersion(version: string | null): void {
+  try {
+    if (!version) {
+      globalThis.localStorage?.removeItem(DISMISSED_UPDATE_VERSION_KEY);
+    } else {
+      globalThis.localStorage?.setItem(DISMISSED_UPDATE_VERSION_KEY, version.trim());
+    }
+  } catch {
+    // Ignore storage errors.
+  }
 }
 
 /** Strict SemVer comparison (`a > b => 1`, `a < b => -1`, `a == b => 0`). */
@@ -67,7 +129,9 @@ async function fetchLatestFromGitHubDirectly(): Promise<AndroidApkReleaseInfo> {
         const asset = item.assets?.find(
           (a) => typeof a.name === 'string' && ANDROID_APK_PATTERN.test(a.name) && a.browser_download_url,
         );
-        return asset ? { item, asset } : null;
+        return asset
+          ? { item, asset, version: extractAndroidVersion(item.tag_name, asset.name) }
+          : null;
       })
       .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
 
@@ -76,16 +140,11 @@ async function fetchLatestFromGitHubDirectly(): Promise<AndroidApkReleaseInfo> {
     }
     const stable = candidates.filter((entry) => !entry.item.prerelease);
     const pool = stable.length > 0 ? stable : candidates;
-    pool.sort((x, y) =>
-      compareMobileSemver(
-        (y.item.tag_name ?? '').replace(/^v/i, ''),
-        (x.item.tag_name ?? '').replace(/^v/i, ''),
-      ),
-    );
+    pool.sort((x, y) => compareMobileSemver(y.version, x.version));
     const picked = pool[0]!;
     return {
       available: true,
-      version: (picked.item.tag_name ?? '').replace(/^v/i, ''),
+      version: picked.version,
       fileName: picked.asset.name,
       size: picked.asset.size,
       releaseUrl: picked.item.html_url,
@@ -121,6 +180,7 @@ export async function checkMobileUpdate(
         return {
           currentVersion,
           latestVersion: info.version,
+          fileName: info.fileName,
           hasUpdate: compareMobileSemver(info.version, currentVersion) > 0,
           available: true,
           size: info.size,
@@ -150,6 +210,7 @@ export async function checkMobileUpdate(
     return {
       currentVersion,
       latestVersion: direct.version,
+      fileName: direct.fileName,
       hasUpdate: compareMobileSemver(direct.version, currentVersion) > 0,
       available: true,
       size: direct.size,
@@ -169,6 +230,13 @@ export async function checkMobileUpdate(
   };
 }
 
+export interface ResolvedMobileUpdateDownload {
+  url: string;
+  viaLan: boolean;
+  fileName?: string;
+  sha256?: string;
+}
+
 /**
  * Prepares the fastest reachable APK download URL:
  * - On LAN Wi-Fi, asks Desktop to download & SHA-256 verify the APK and serve it over local HTTP.
@@ -177,18 +245,29 @@ export async function checkMobileUpdate(
 export async function resolveMobileUpdateDownloadUrl(
   bridge: Pick<RemoteOpcBridge, 'getState' | 'call'>,
   latestInfo: MobileUpdateCheckResult,
-): Promise<{ url: string; viaLan: boolean } | null> {
+): Promise<ResolvedMobileUpdateDownload | null> {
   const state = bridge.getState();
   if (state.phase === 'connected' && state.activeEndpoint?.endpoint.kind === 'lan') {
     try {
       const prepared = await bridge.call<AndroidApkReleaseInfo>('app.prepareMobileUpdate', { refresh: false }, 90_000);
       if (prepared.lanDownloadUrl) {
-        return { url: prepared.lanDownloadUrl, viaLan: true };
+        return {
+          url: prepared.lanDownloadUrl,
+          viaLan: true,
+          ...(prepared.fileName ? { fileName: prepared.fileName } : {}),
+          ...(prepared.sha256 ? { sha256: prepared.sha256 } : {}),
+        };
       }
     } catch {
       // Fall back to direct GitHub URL below.
     }
   }
   const fallback = latestInfo.lanDownloadUrl ?? latestInfo.githubDownloadUrl ?? latestInfo.releaseUrl;
-  return fallback ? { url: fallback, viaLan: Boolean(latestInfo.lanDownloadUrl) } : null;
+  return fallback
+    ? {
+        url: fallback,
+        viaLan: Boolean(latestInfo.lanDownloadUrl),
+        ...(latestInfo.fileName ? { fileName: latestInfo.fileName } : {}),
+      }
+    : null;
 }

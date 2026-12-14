@@ -16,6 +16,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Base64
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
@@ -25,8 +26,14 @@ import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import com.getcapacitor.annotation.PermissionCallback
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.lang.ref.WeakReference
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -46,6 +53,10 @@ class BuddyNativePlugin : Plugin() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var speechRecognizer: SpeechRecognizer? = null
     private val speechGeneration = AtomicInteger(0)
+    private val apkDownloadInFlight = AtomicBoolean(false)
+    private val apkDownloadCancelled = AtomicBoolean(false)
+    @Volatile
+    private var pendingInstallApkPath: String? = null
 
     override fun load() {
         super.load()
@@ -56,6 +67,7 @@ class BuddyNativePlugin : Plugin() {
     }
 
     override fun handleOnDestroy() {
+        apkDownloadCancelled.set(true)
         speechGeneration.incrementAndGet()
         mainHandler.post { destroyRecognizerOnMain() }
         synchronized(lock) {
@@ -97,7 +109,7 @@ class BuddyNativePlugin : Plugin() {
             }.apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
+            (activity ?: context).startActivity(intent)
             call.resolve(JSObject().put("ok", true))
         } catch (_: Exception) {
             try {
@@ -195,6 +207,427 @@ class BuddyNativePlugin : Plugin() {
         mainHandler.post {
             destroyRecognizerOnMain()
             call.resolve(JSObject().put("ok", true))
+        }
+    }
+
+    @PluginMethod
+    fun openExternalUrl(call: PluginCall) {
+        val rawUrl = call.getString("url")?.trim()
+        if (rawUrl.isNullOrEmpty() || (!rawUrl.startsWith("https://") && !rawUrl.startsWith("http://"))) {
+            call.resolve(JSObject().put("ok", false).put("error", "invalid_url"))
+            return
+        }
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            (activity ?: context).startActivity(intent)
+            call.resolve(JSObject().put("ok", true))
+        } catch (err: Exception) {
+            call.resolve(JSObject().put("ok", false).put("error", err.message ?: "open_url_failed"))
+        }
+    }
+
+    @PluginMethod
+    fun canInstallPackages(call: PluginCall) {
+        call.resolve(JSObject().put("granted", hasInstallPackagesPermission()))
+    }
+
+    @PluginMethod
+    fun openUnknownSourcesSettings(call: PluginCall) {
+        val opened = launchUnknownSourcesSettings()
+        call.resolve(JSObject().put("ok", opened))
+    }
+
+    @PluginMethod
+    fun cancelApkDownload(call: PluginCall) {
+        apkDownloadCancelled.set(true)
+        call.resolve(JSObject().put("ok", true))
+    }
+
+    @PluginMethod
+    fun installDownloadedApk(call: PluginCall) {
+        val updatesDir = File(context.cacheDir, "updates")
+        val requestedPath = call.getString("filePath")?.trim()
+        val candidatePath = if (!requestedPath.isNullOrEmpty()) requestedPath else pendingInstallApkPath
+        val targetFile = candidatePath?.let { File(it) }
+        val updatesCanonical = try {
+            updatesDir.canonicalPath
+        } catch (_: Exception) {
+            updatesDir.absolutePath
+        }
+        val targetCanonical = try {
+            targetFile?.canonicalPath
+        } catch (_: Exception) {
+            null
+        }
+        if (targetFile == null || targetCanonical == null || !targetCanonical.startsWith(updatesCanonical + File.separator) || !targetFile.exists() || targetFile.length() <= 4L) {
+            call.resolve(
+                JSObject()
+                    .put("ok", false)
+                    .put("error", "apk_not_found")
+                    .put("message", "未找到已下载的安装包，请重新下载")
+            )
+            return
+        }
+        if (!hasInstallPackagesPermission()) {
+            launchUnknownSourcesSettings()
+            call.resolve(
+                JSObject()
+                    .put("ok", false)
+                    .put("permissionRequired", true)
+                    .put("filePath", targetFile.absolutePath)
+                    .put("message", "请开启「允许来自此来源的应用」后返回继续安装")
+            )
+            return
+        }
+        try {
+            launchApkInstaller(targetFile)
+            emitApkProgress(
+                JSObject()
+                    .put("phase", "installing")
+                    .put("percent", 100)
+            )
+            call.resolve(
+                JSObject()
+                    .put("ok", true)
+                    .put("installing", true)
+                    .put("filePath", targetFile.absolutePath)
+            )
+        } catch (err: Exception) {
+            call.resolve(
+                JSObject()
+                    .put("ok", false)
+                    .put("error", "install_launch_failed")
+                    .put("message", err.message ?: "无法调起系统安装器")
+            )
+        }
+    }
+
+    @PluginMethod
+    fun downloadAndInstallApk(call: PluginCall) {
+        val rawUrl = call.getString("url")?.trim()
+        if (rawUrl.isNullOrEmpty() || (!rawUrl.startsWith("https://") && !rawUrl.startsWith("http://"))) {
+            call.resolve(
+                JSObject()
+                    .put("ok", false)
+                    .put("error", "invalid_url")
+                    .put("message", "安装包下载地址无效")
+            )
+            return
+        }
+        if (!apkDownloadInFlight.compareAndSet(false, true)) {
+            call.resolve(
+                JSObject()
+                    .put("ok", false)
+                    .put("error", "download_in_progress")
+                    .put("message", "已有安装包正在下载中")
+            )
+            return
+        }
+
+        val rawName = call.getString("fileName")?.trim().orEmpty()
+        val sanitizedName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .let { if (it.endsWith(".apk", ignoreCase = true) && it.length > 4) it else "buddy-update.apk" }
+        val expectedSha256 = call.getString("expectedSha256")?.trim()?.lowercase(Locale.US).orEmpty()
+        apkDownloadCancelled.set(false)
+
+        val worker = Thread({
+            val updatesDir = File(context.cacheDir, "updates")
+            val tempFile = File(updatesDir, "$sanitizedName.tmp")
+            val targetFile = File(updatesDir, sanitizedName)
+            var conn: HttpURLConnection? = null
+            try {
+                if (!updatesDir.exists()) {
+                    updatesDir.mkdirs()
+                }
+                updatesDir.listFiles()?.forEach { existing ->
+                    if (existing.isFile && existing.name != sanitizedName) {
+                        existing.delete()
+                    }
+                }
+                if (tempFile.exists()) tempFile.delete()
+
+                emitApkProgress(
+                    JSObject()
+                        .put("phase", "downloading")
+                        .put("receivedBytes", 0L)
+                        .put("totalBytes", -1L)
+                        .put("percent", 0)
+                )
+
+                conn = openFollowingRedirects(rawUrl, maxRedirects = 5)
+                val status = conn.responseCode
+                if (status != HttpURLConnection.HTTP_OK) {
+                    throw IllegalStateException("下载服务器返回 HTTP $status")
+                }
+
+                val totalBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    conn.contentLengthLong
+                } else {
+                    conn.contentLength.toLong()
+                }
+                val digest = MessageDigest.getInstance("SHA-256")
+                val header = ByteArray(4)
+                var headerCount = 0
+                var receivedBytes = 0L
+                var lastEmitAt = 0L
+
+                conn.inputStream.use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            if (apkDownloadCancelled.get()) {
+                                throw InterruptedException("cancelled")
+                            }
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            if (read == 0) continue
+                            output.write(buffer, 0, read)
+                            digest.update(buffer, 0, read)
+                            if (headerCount < 4) {
+                                val take = minOf(4 - headerCount, read)
+                                System.arraycopy(buffer, 0, header, headerCount, take)
+                                headerCount += take
+                            }
+                            receivedBytes += read
+
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmitAt >= 120L) {
+                                lastEmitAt = now
+                                val percent = if (totalBytes > 0L) {
+                                    ((receivedBytes * 100L) / totalBytes).toInt().coerceIn(0, 99)
+                                } else {
+                                    -1
+                                }
+                                emitApkProgress(
+                                    JSObject()
+                                        .put("phase", "downloading")
+                                        .put("receivedBytes", receivedBytes)
+                                        .put("totalBytes", totalBytes)
+                                        .put("percent", percent)
+                                )
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+
+                if (apkDownloadCancelled.get()) {
+                    throw InterruptedException("cancelled")
+                }
+
+                emitApkProgress(
+                    JSObject()
+                        .put("phase", "verifying")
+                        .put("receivedBytes", receivedBytes)
+                        .put("totalBytes", if (totalBytes > 0L) totalBytes else receivedBytes)
+                        .put("percent", 100)
+                )
+
+                val isZipApk = headerCount == 4 &&
+                    header[0] == 0x50.toByte() &&
+                    header[1] == 0x4B.toByte() &&
+                    header[2] == 0x03.toByte() &&
+                    header[3] == 0x04.toByte()
+                if (receivedBytes <= 4L || !isZipApk) {
+                    tempFile.delete()
+                    emitApkProgress(
+                        JSObject()
+                            .put("phase", "error")
+                            .put("message", "下载的文件不是有效的安卓安装包，请检查网络或改用浏览器下载")
+                    )
+                    call.resolve(
+                        JSObject()
+                            .put("ok", false)
+                            .put("error", "invalid_apk_file")
+                            .put("message", "下载的文件不是有效的安卓安装包，请检查网络或改用浏览器下载")
+                    )
+                    return@Thread
+                }
+
+                val computedSha256 = digest.digest().joinToString("") { "%02x".format(Locale.US, it) }
+                if (expectedSha256.isNotEmpty() && computedSha256 != expectedSha256) {
+                    tempFile.delete()
+                    emitApkProgress(
+                        JSObject()
+                            .put("phase", "error")
+                            .put("message", "安装包 SHA-256 完整性校验失败，请重试")
+                    )
+                    call.resolve(
+                        JSObject()
+                            .put("ok", false)
+                            .put("error", "sha256_mismatch")
+                            .put("message", "安装包 SHA-256 完整性校验失败，请重试")
+                    )
+                    return@Thread
+                }
+
+                if (targetFile.exists()) targetFile.delete()
+                if (!tempFile.renameTo(targetFile)) {
+                    tempFile.copyTo(targetFile, overwrite = true)
+                    tempFile.delete()
+                }
+                pendingInstallApkPath = targetFile.absolutePath
+
+                if (!hasInstallPackagesPermission()) {
+                    launchUnknownSourcesSettings()
+                    emitApkProgress(
+                        JSObject()
+                            .put("phase", "permission_required")
+                            .put("receivedBytes", receivedBytes)
+                            .put("totalBytes", receivedBytes)
+                            .put("percent", 100)
+                            .put("message", "请在系统设置中允许 Buddy 安装未知应用，返回后将自动继续安装")
+                    )
+                    call.resolve(
+                        JSObject()
+                            .put("ok", false)
+                            .put("permissionRequired", true)
+                            .put("filePath", targetFile.absolutePath)
+                            .put("sha256", computedSha256)
+                            .put("message", "请在系统设置中允许 Buddy 安装未知应用，返回后将自动继续安装")
+                    )
+                    return@Thread
+                }
+
+                launchApkInstaller(targetFile)
+                emitApkProgress(
+                    JSObject()
+                        .put("phase", "installing")
+                        .put("receivedBytes", receivedBytes)
+                        .put("totalBytes", receivedBytes)
+                        .put("percent", 100)
+                )
+                call.resolve(
+                    JSObject()
+                        .put("ok", true)
+                        .put("installing", true)
+                        .put("filePath", targetFile.absolutePath)
+                        .put("sha256", computedSha256)
+                )
+            } catch (_: InterruptedException) {
+                tempFile.delete()
+                emitApkProgress(JSObject().put("phase", "cancelled"))
+                call.resolve(
+                    JSObject()
+                        .put("ok", false)
+                        .put("cancelled", true)
+                        .put("error", "cancelled")
+                )
+            } catch (err: Exception) {
+                tempFile.delete()
+                val msg = err.message ?: "安装包下载失败"
+                emitApkProgress(JSObject().put("phase", "error").put("message", msg))
+                call.resolve(
+                    JSObject()
+                        .put("ok", false)
+                        .put("error", "download_failed")
+                        .put("message", msg)
+                )
+            } finally {
+                try {
+                    conn?.disconnect()
+                } catch (_: Exception) {
+                    // Best-effort cleanup.
+                }
+                apkDownloadInFlight.set(false)
+            }
+        }, "buddy-apk-download")
+        worker.isDaemon = true
+        worker.start()
+    }
+
+    private fun openFollowingRedirects(initialUrl: String, maxRedirects: Int): HttpURLConnection {
+        var current = URL(initialUrl)
+        for (hop in 0..maxRedirects) {
+            val conn = (current.openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                setRequestProperty("User-Agent", "Buddy-Android")
+                setRequestProperty("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
+            }
+            val code = conn.responseCode
+            if (code in listOf(
+                    HttpURLConnection.HTTP_MOVED_PERM,
+                    HttpURLConnection.HTTP_MOVED_TEMP,
+                    HttpURLConnection.HTTP_SEE_OTHER,
+                    307,
+                    308
+                )
+            ) {
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (location.isNullOrBlank()) {
+                    throw IllegalStateException("重定向响应缺少 Location 头（HTTP $code）")
+                }
+                val nextUrl = URL(current, location)
+                if (nextUrl.protocol != "http" && nextUrl.protocol != "https") {
+                    throw IllegalStateException("不支持的下载重定向协议（${nextUrl.protocol}）")
+                }
+                current = nextUrl
+                continue
+            }
+            return conn
+        }
+        throw IllegalStateException("下载重定向次数过多")
+    }
+
+    private fun hasInstallPackagesPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                context.packageManager.canRequestPackageInstalls()
+            } catch (_: Exception) {
+                false
+            }
+        } else {
+            true
+        }
+    }
+
+    private fun launchUnknownSourcesSettings(): Boolean {
+        return try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")
+                )
+            } else {
+                Intent(Settings.ACTION_SECURITY_SETTINGS)
+            }.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            (activity ?: context).startActivity(intent)
+            true
+        } catch (_: Exception) {
+            try {
+                val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", context.packageName, null)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(fallback)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    private fun launchApkInstaller(apkFile: File) {
+        val authority = "${context.packageName}.fileprovider"
+        val apkUri = FileProvider.getUriForFile(context, authority, apkFile)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(apkUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        (activity ?: context).startActivity(intent)
+    }
+
+    private fun emitApkProgress(payload: JSObject) {
+        mainHandler.post {
+            notifyListeners("apkDownloadProgress", payload, false)
         }
     }
 
