@@ -68,25 +68,71 @@ interface BuiltinChatLike {
 }
 
 const CLAUDE_MODEL_ID_PATTERN = /(?:^|\/)claude-/i;
+const DEEPSEEK_MODEL_ID_PATTERN = /(?:^|\/)deepseek-/i;
+const KNOWN_DIRECT_OPENAI_COMPAT_HOSTS = [
+  'api.openai.com',
+  'openrouter.ai',
+  'api.deepseek.com',
+  'open.bigmodel.cn',
+  'api.z.ai',
+  'api.moonshot.',
+  'api.together.ai',
+  'api.together.xyz',
+  'integrate.api.nvidia.com',
+  'cerebras.ai',
+  'api.x.ai',
+  'chutes.ai',
+  'api.cloudflare.com',
+  'gateway.ai.cloudflare.com',
+  'api.ant-ling.com',
+] as const;
+
+function isGenericOpenAIRelay(
+  baseUrl: string,
+  isCustom: boolean,
+  hasBuiltinProvider: boolean,
+): boolean {
+  if (!isCustom && hasBuiltinProvider) return false;
+  const lower = baseUrl.toLowerCase();
+  return !KNOWN_DIRECT_OPENAI_COMPAT_HOSTS.some((host) => lower.includes(host));
+}
 
 /**
  * Preserves pi's built-in `compat` metadata (dropped previously when projecting
- * stored provider rows) and activates Anthropic ephemeral prompt-cache control
- * for Claude models served over OpenAI-compatible gateways (e.g. Wordless or
- * custom relays).
+ * stored provider rows) and applies generic protocol compatibility defaults for
+ * OpenAI-compatible gateways/relays:
+ * - Anthropic ephemeral prompt-cache control for Claude models over `openai-completions`.
+ * - DeepSeek reasoning-content replay requirement for DeepSeek models behind relays.
+ * - Universal session affinity headers + `prompt_cache_key` for any generic/custom
+ *   OpenAI-compatible relay (excluding strict direct non-OpenAI official hosts).
  */
-function resolveModelCompat(
-  modelId: string,
-  modelApi: string,
-  builtinCompat?: Record<string, unknown>,
-): Record<string, unknown> | undefined {
-  const merged: Record<string, unknown> = builtinCompat ? { ...builtinCompat } : {};
-  if (
-    modelApi === 'openai-completions' &&
-    merged.cacheControlFormat === undefined &&
-    CLAUDE_MODEL_ID_PATTERN.test(modelId)
-  ) {
-    merged.cacheControlFormat = 'anthropic';
+export function resolveModelCompat(input: {
+  modelId: string;
+  modelApi: string;
+  baseUrl: string;
+  isCustom: boolean;
+  hasBuiltinProvider: boolean;
+  builtinCompat?: Record<string, unknown>;
+}): Record<string, unknown> | undefined {
+  const merged: Record<string, unknown> = input.builtinCompat ? { ...input.builtinCompat } : {};
+  if (input.modelApi === 'openai-completions') {
+    if (merged.cacheControlFormat === undefined && CLAUDE_MODEL_ID_PATTERN.test(input.modelId)) {
+      merged.cacheControlFormat = 'anthropic';
+    }
+    if (
+      merged.requiresReasoningContentOnAssistantMessages === undefined &&
+      DEEPSEEK_MODEL_ID_PATTERN.test(input.modelId)
+    ) {
+      merged.requiresReasoningContentOnAssistantMessages = true;
+    }
+    if (isGenericOpenAIRelay(input.baseUrl, input.isCustom, input.hasBuiltinProvider)) {
+      if (merged.sendSessionAffinityHeaders === undefined) {
+        merged.sendSessionAffinityHeaders = true;
+      }
+      if (merged.promptCacheKeyMode === undefined) {
+        merged.promptCacheKeyMode = 'enabled';
+      }
+    }
   }
   return Object.keys(merged).length > 0 ? merged : undefined;
 }
@@ -356,6 +402,7 @@ export class ModelRuntime {
     const decisionApiKey = this.readKey(config.id, 'decision');
     // OAuth-only providers have no key; pi resolves their tokens through the store.
     const builtin = await findBuiltinProvider(config.id);
+    const hasBuiltinProvider = Boolean(builtin);
     const hasOAuth = Boolean(builtin?.auth.oauth);
     const activeOAuth = storedCredential?.type === 'oauth' && hasOAuth;
     const canChat = Boolean(chatApiKey || hasOAuth);
@@ -397,7 +444,14 @@ export class ModelRuntime {
                 ? known?.cost
                 : undefined;
             const resolvedCost = resolveModelRuntimeCost(model, fallbackCost);
-            const resolvedCompat = resolveModelCompat(model.id, modelApi, builtin?.compat);
+            const resolvedCompat = resolveModelCompat({
+              modelId: model.id,
+              modelApi,
+              baseUrl: modelBaseUrl,
+              isCustom: Boolean(config.isCustom),
+              hasBuiltinProvider,
+              builtinCompat: builtin?.compat,
+            });
             return {
               id: model.id,
               name: model.name,

@@ -3,6 +3,7 @@ import type { AssistantMessage } from '@earendil-works/pi-ai';
 import {
   createToolCallStopReasonCompatExtension,
   normalizeToolCallStopReason,
+  resetToolCallCompatLogState,
 } from './toolCallCompat';
 
 function makeAssistantMessage(overrides: Partial<AssistantMessage> = {}): AssistantMessage {
@@ -88,7 +89,8 @@ describe('normalizeToolCallStopReason', () => {
     expect(message.stopReason).toBe('stop');
   });
 
-  it('registers an afterResponse GenerationTask hook that normalizes stopReason', () => {
+  it('registers an afterResponse GenerationTask hook that normalizes stopReason and throttles repeated warnings per model', () => {
+    resetToolCallCompatLogState();
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
       const ext = createToolCallStopReasonCompatExtension();
@@ -98,16 +100,21 @@ describe('normalizeToolCallStopReason', () => {
       const hookEntry = ext.hooks![0] as unknown as {
         handlers: { afterResponse: (msg: AssistantMessage) => void };
       };
-      const message = makeAssistantMessage({
-        stopReason: 'stop',
-        content: [{ type: 'toolCall', id: 'call_42', name: 'open_line_of_work', arguments: {} }],
-      });
-
-      hookEntry.handlers.afterResponse(message);
-      expect(message.stopReason).toBe('toolUse');
-      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('open_line_of_work'));
+      for (let i = 1; i <= 25; i += 1) {
+        const message = makeAssistantMessage({
+          stopReason: 'stop',
+          content: [{ type: 'toolCall', id: `call_${i}`, name: 'open_line_of_work', arguments: {} }],
+        });
+        hookEntry.handlers.afterResponse(message);
+        expect(message.stopReason).toBe('toolUse');
+      }
+      // Logs on 1st occurrence and 25th summary only (2 calls total, not 25).
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+      expect(warnSpy).toHaveBeenNthCalledWith(1, expect.stringContaining('open_line_of_work'));
+      expect(warnSpy).toHaveBeenNthCalledWith(2, expect.stringContaining('累计已修正 25 次'));
     } finally {
       warnSpy.mockRestore();
+      resetToolCallCompatLogState();
     }
   });
 });

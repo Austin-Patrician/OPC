@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MarkdownMemoryStore } from './markdownMemoryStore';
+import { DAY_MS } from './memoryLifecycle';
 import { MemorySearchIndex } from './memorySearchIndex';
 
 describe('MemorySearchIndex', () => {
@@ -94,5 +95,58 @@ describe('MemorySearchIndex', () => {
     const pb = index.readByRef('memory:PLAYBOOK.md#数据库迁移');
     expect(pb).toContain('## 数据库迁移');
     expect(pb).toContain('追加新版本 V59');
+  });
+
+  it('indexes PLAYBOOK.md per entry so entries beyond 280 chars are never truncated', () => {
+    for (let i = 1; i <= 12; i += 1) {
+      store.upsertPlaybookEntry(
+        '桌面端打包',
+        `避免：步骤 ${i} 触发特殊构建异常 code_${i} 导致产物缺失 → 正确做法：执行脚本 script_fix_${i} 并校验输出目录完整性`,
+      );
+    }
+
+    const hits = index.search('script_fix_10 code_10', { categories: ['playbook'] });
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits[0]?.id).toBe('memory:PLAYBOOK.md#桌面端打包#10');
+    expect(hits[0]?.snippet).toContain('script_fix_10');
+
+    const singleRef = index.readByRef('memory:PLAYBOOK.md#桌面端打包#10');
+    expect(singleRef).toContain('script_fix_10');
+    expect(singleRef).not.toContain('script_fix_1 ');
+  });
+
+  it('applies 14-day recency decay to daily notes and isolates archive from active recall', () => {
+    const now = new Date(2026, 11, 14, 12, 0).getTime();
+    store.appendDailyNote('排查火山引擎接口超时问题', new Date(2026, 9, 1));
+    store.appendDailyNote('排查火山引擎接口超时问题', new Date(2026, 11, 13));
+
+    const hits = index.search('火山引擎 接口 超时', { categories: ['daily'], now });
+    expect(hits).toHaveLength(2);
+    expect(hits[0]?.relPath).toBe('daily/2026-12-13.md');
+    expect(hits[0]!.score).toBeGreaterThan(hits[1]!.score * 2);
+
+    // Archive isolation
+    store.upsertTopicDoc('old-vendor', '旧供应商对接', '- 使用 legacy_token_xyz 认证');
+    store.archiveDoc('topics/old-vendor.md', 'housekeeping');
+
+    expect(index.search('legacy_token_xyz')).toEqual([]);
+    const withArchive = index.search('legacy_token_xyz', { includeArchive: true });
+    expect(withArchive).toHaveLength(1);
+    expect(withArchive[0]?.relPath).toBe('archive/topics/old-vendor.md');
+    expect(withArchive[0]?.category).toBe('archive');
+  });
+
+  it('selects top-K relevant PLAYBOOK entries for reflection instead of entire file', () => {
+    for (let i = 1; i <= 30; i += 1) {
+      store.upsertPlaybookEntry(
+        `场景${i}`,
+        `避免：场景 ${i} 出现 token_${i} 失败 → 正确做法：改用方案 solution_${i}`,
+      );
+    }
+
+    const selected = index.selectRelevantPlaybookForReflection('token_18 solution_18', 12);
+    expect(selected).toHaveLength(12);
+    expect(selected.some((item) => item.entry.includes('token_18'))).toBe(true);
+    expect(DAY_MS).toBe(86_400_000);
   });
 });

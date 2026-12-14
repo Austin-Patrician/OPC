@@ -346,5 +346,25 @@ describe("UsageRepository", () => {
     const expected = (1_000 * 2.5 + 500 * 10 + 200 * 1.25) / 1_000_000;
     expect(report.summary.chargedCostUsd).toBeCloseTo(expected, 10);
     expect(report.summary.unpricedCalls).toBe(1);
+    // Summary cache hit rate: 200 / (1000 + 200 + 1000) = 200 / 2200
+    expect(report.summary.inputTokens).toBe(2_000);
+    expect(report.summary.cacheReadTokens).toBe(200);
+    expect(report.summary.cacheWriteTokens).toBe(0);
+    expect(report.summary.cacheHitRate).toBeCloseTo(200 / 2_200, 6);
+
+    const openaiBreakdown = report.breakdown.find((item) => item.label === "openai / gpt-4o");
+    const customBreakdown = report.breakdown.find((item) => item.label === "custom / unknown-model");
+    expect(openaiBreakdown?.cacheHitRate).toBeCloseTo(200 / 1_200, 6);
+    expect(customBreakdown?.cacheHitRate).toBe(0);
+  });
+
+  it("returns null cacheHitRate when no prompt tokens exist in range", () => {
+    const usage = repository();
+    const report = usage.report({
+      startAt: 1_700_000_000_000,
+      endAt: 1_700_000_010_000,
+      timezone: "UTC",
+    });
+    expect(report.summary.cacheHitRate).toBeNull();
   });
 });

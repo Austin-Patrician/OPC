@@ -676,6 +676,7 @@ async function bootstrap(): Promise<void> {
 
   const memoryReflector = new MemoryReflector({
     store: memoryStore,
+    index: memoryIndex,
     complete: async ({ systemPrompt, userPrompt }) => {
       const defaults = modelConfig.getDefaults().llm;
       if (!defaults) throw new Error('未配置默认 LLM 模型');
@@ -694,22 +695,25 @@ async function bootstrap(): Promise<void> {
     readMessagesSince: (afterMessageId, limit = 40) => {
       const assistantId = chat?.ensureAssistant();
       if (!assistantId || !chat) return [];
-      const transcript = chat
-        .readRecentTranscript(assistantId, Math.max(limit * 2, 80))
-        .filter((message) => message.kind === 'text' && Boolean(message.text?.trim()))
-        .map((message) => ({
-          id: message.id,
-          senderId: message.senderId,
-          text: message.text ?? '',
-          createdAt: Date.now(),
-        }));
+      const transcript = chat.readRecentTranscriptForReflection(
+        assistantId,
+        Math.max(limit * 2, 80),
+      );
       if (!afterMessageId) return transcript.slice(-limit);
       const idx = transcript.findIndex((m) => m.id === afterMessageId);
       const slice = idx >= 0 ? transcript.slice(idx + 1) : transcript.slice(-limit);
       return slice.slice(0, limit);
     },
   });
-  syncQuitCleanups.push(() => memoryReflector.dispose());
+  const startupHousekeepingTimer = setTimeout(() => {
+    void memoryReflector.runHousekeepingIfDue();
+  }, 60_000);
+  startupHousekeepingTimer.unref?.();
+  syncQuitCleanups.push(() => {
+    clearTimeout(startupHousekeepingTimer);
+    memoryReflector.dispose();
+    memoryStore.flushPendingState();
+  });
   // One runtime service for the whole process: employees, acceptance scripts and
   // the settings page must see exactly the same interpreters. The app-owned
   // `<userData>/runtimes` directory is where the PATH shims live.

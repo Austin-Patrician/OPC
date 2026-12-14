@@ -323,6 +323,10 @@ export class UsageRepository {
       chargedCostUsd: 0,
       unpricedCalls: 0,
       totalTokens: 0,
+      inputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      cacheHitRate: null,
       requests: 0,
       successRate: null,
       images: 0,
@@ -376,6 +380,9 @@ export class UsageRepository {
       summary.chargedCostUsd += row.charged_cost_usd ?? 0;
       summary.unpricedCalls += row.cost_source === "unpriced" ? 1 : 0;
       summary.totalTokens += row.total_tokens;
+      summary.inputTokens += row.input_tokens;
+      summary.cacheReadTokens += row.cache_read_tokens;
+      summary.cacheWriteTokens += row.cache_write_tokens;
       summary.requests += 1;
       if (row.capability === "image") summary.images += row.billed_quantity;
       if (row.capability === "asr" && row.billing_unit === "second")
@@ -439,11 +446,18 @@ export class UsageRepository {
         label: `${row.provider_id} / ${row.model_id}`,
         costUsd: 0,
         tokens: 0,
+        inputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        cacheHitRate: null,
         requests: 0,
         unpricedCalls: 0,
       };
       group.costUsd += row.charged_cost_usd ?? 0;
       group.tokens += row.total_tokens;
+      group.inputTokens += row.input_tokens;
+      group.cacheReadTokens += row.cache_read_tokens;
+      group.cacheWriteTokens += row.cache_write_tokens;
       group.requests += 1;
       if (row.cost_source === "unpriced") group.unpricedCalls += 1;
       breakdownMap.set(groupKey, group);
@@ -463,6 +477,16 @@ export class UsageRepository {
     summary.successRate = terminalCalls
       ? successfulCalls / terminalCalls
       : null;
+    const summaryPromptTokens =
+      summary.inputTokens + summary.cacheReadTokens + summary.cacheWriteTokens;
+    summary.cacheHitRate =
+      summaryPromptTokens > 0 ? summary.cacheReadTokens / summaryPromptTokens : null;
+    for (const group of breakdownMap.values()) {
+      const promptTokens =
+        group.inputTokens + group.cacheReadTokens + group.cacheWriteTokens;
+      group.cacheHitRate =
+        promptTokens > 0 ? group.cacheReadTokens / promptTokens : null;
+    }
     const backfill = this.db
       .prepare(
         "SELECT value FROM app_setting WHERE key = 'usage.backfill' LIMIT 1",

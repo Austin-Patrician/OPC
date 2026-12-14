@@ -5,16 +5,34 @@ import type {
   MemoryDocCategory,
   MemoryDocDetail,
   MemoryDocSummary,
+  MemoryHealthSummary,
   MemoryReflectionRunView,
   MemorySnapshotView,
   MemoryStatusView,
 } from '@opc/shared/ipc';
+import {
+  computeRetention,
+  DAY_MS,
+  entryMetaKey,
+  formatLocalDateFromMs,
+  formatLocalYearMonth,
+  formatRuntimePlatform,
+  HALF_LIFE_PLAYBOOK_DAYS,
+  MAX_PLAYBOOK_ENTRIES,
+  normalizeEntryText,
+  SOFT_PLAYBOOK_ENTRIES,
+  textOverlapSimilarity,
+  topicMetaKey,
+  USER_FOCUS_WARN_DAYS,
+  type MemoryEntryMeta,
+} from './memoryLifecycle';
 
 export const MAX_RULES = 20;
 export const MAX_USER_PROFILE_CHARS = 1200;
-export const MAX_SNAPSHOTS = 30;
+export const MAX_SNAPSHOTS = 50;
 export const MAX_RECENT_RUNS = 30;
 export const MAX_PENDING_SIGNALS = 50;
+export { MAX_PLAYBOOK_ENTRIES, SOFT_PLAYBOOK_ENTRIES };
 
 export const USER_PROFILE_SECTIONS = [
   '身份与角色',
@@ -48,6 +66,10 @@ export interface MemoryRuntimeState {
   lastReflectedAt: number | null;
   pendingSignals: PendingMemorySignal[];
   recentRuns: MemoryReflectionRunView[];
+  entryMeta: Record<string, MemoryEntryMeta>;
+  lastHousekeepingAt: number | null;
+  lastCompactedAt: number | null;
+  topicCompactionChars: Record<string, number>;
 }
 
 const DEFAULT_USER_MD = [
@@ -86,9 +108,15 @@ const DEFAULT_STATE: MemoryRuntimeState = {
   lastReflectedAt: null,
   pendingSignals: [],
   recentRuns: [],
+  entryMeta: {},
+  lastHousekeepingAt: null,
+  lastCompactedAt: null,
+  topicCompactionChars: {},
 };
 
 const CORE_FILES = new Set(['USER.md', 'RULES.md', 'PLAYBOOK.md']);
+const ARCHIVE_ROOT_FILES = new Set(['archive/PLAYBOOK.md', 'archive/USER-expired.md']);
+const HIT_FLUSH_DEBOUNCE_MS = 5_000;
 
 /**
  * Pure Markdown-First local memory store (`<userData>/memory/`).
@@ -100,17 +128,22 @@ export class MarkdownMemoryStore {
   private readonly snapshotsDir: string;
   private readonly topicsDir: string;
   private readonly dailyDir: string;
+  private readonly archiveDir: string;
   private readonly statePath: string;
   private readonly docCache = new Map<
     string,
     { mtimeMs: number; size: number; detail: MemoryDocDetail }
   >();
+  private stateCache: { mtimeMs: number; size: number; state: MemoryRuntimeState } | null = null;
+  private stateDirty = false;
+  private stateFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private initialized = false;
 
   constructor(private readonly rootDir: string) {
     this.snapshotsDir = path.join(rootDir, '.snapshots');
     this.topicsDir = path.join(rootDir, 'topics');
     this.dailyDir = path.join(rootDir, 'daily');
+    this.archiveDir = path.join(rootDir, 'archive');
     this.statePath = path.join(rootDir, '.state.json');
   }
 
@@ -123,6 +156,7 @@ export class MarkdownMemoryStore {
     fs.mkdirSync(this.rootDir, { recursive: true });
     fs.mkdirSync(this.topicsDir, { recursive: true });
     fs.mkdirSync(this.dailyDir, { recursive: true });
+    fs.mkdirSync(this.archiveDir, { recursive: true });
     fs.mkdirSync(this.snapshotsDir, { recursive: true });
 
     this.ensureFile('USER.md', DEFAULT_USER_MD);
@@ -131,6 +165,7 @@ export class MarkdownMemoryStore {
 
     if (!fs.existsSync(this.statePath)) {
       this.atomicWriteAbsolute(this.statePath, JSON.stringify(DEFAULT_STATE, null, 2));
+      this.stateCache = null;
     }
     this.initialized = true;
   }
@@ -161,13 +196,24 @@ export class MarkdownMemoryStore {
     if (segments.length === 2 && (segments[0] === 'topics' || segments[0] === 'daily')) {
       return normalized;
     }
-    throw new Error(`记忆路径必须位于根目录或 topics/、daily/ 下：${normalized}`);
+    if (segments.length === 2 && ARCHIVE_ROOT_FILES.has(normalized)) {
+      return normalized;
+    }
+    if (
+      segments.length === 3 &&
+      segments[0] === 'archive' &&
+      (segments[1] === 'daily' || segments[1] === 'topics')
+    ) {
+      return normalized;
+    }
+    throw new Error(`记忆路径必须位于根目录或 topics/、daily/、archive/ 下：${normalized}`);
   }
 
   categoryOf(relPath: string): MemoryDocCategory {
     if (relPath === 'USER.md') return 'user';
     if (relPath === 'RULES.md') return 'rules';
     if (relPath === 'PLAYBOOK.md') return 'playbook';
+    if (relPath.startsWith('archive/')) return 'archive';
     if (relPath.startsWith('topics/')) return 'topic';
     return 'daily';
   }
@@ -176,7 +222,7 @@ export class MarkdownMemoryStore {
    * Stat-only enumeration of all Markdown memory documents (no file content reads).
    * Used by `MemorySearchIndex.refresh()` so unchanged files skip `fs.readFileSync`.
    */
-  listDocFiles(): Array<{
+  listDocFiles(options: { includeArchive?: boolean } = {}): Array<{
     relPath: string;
     category: MemoryDocCategory;
     fullPath: string;
@@ -194,6 +240,23 @@ export class MarkdownMemoryStore {
         .map((entry) => `${dirName}/${entry.name}`)
         .sort((a, b) => (dirName === 'daily' ? b.localeCompare(a) : a.localeCompare(b)));
       candidates.push(...entries);
+    }
+    if (options.includeArchive) {
+      for (const rel of ['archive/PLAYBOOK.md', 'archive/USER-expired.md'] as const) {
+        if (fs.existsSync(path.resolve(this.rootDir, rel))) {
+          candidates.push(rel);
+        }
+      }
+      for (const sub of ['topics', 'daily'] as const) {
+        const dir = path.join(this.archiveDir, sub);
+        if (!fs.existsSync(dir)) continue;
+        const entries = fs
+          .readdirSync(dir, { withFileTypes: true })
+          .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.md'))
+          .map((entry) => `archive/${sub}/${entry.name}`)
+          .sort((a, b) => (sub === 'daily' ? b.localeCompare(a) : a.localeCompare(b)));
+        candidates.push(...entries);
+      }
     }
     const files: Array<{
       relPath: string;
@@ -221,20 +284,22 @@ export class MarkdownMemoryStore {
     return files;
   }
 
-  listDocs(): MemoryDocSummary[] {
-    this.ensureInitialized();
-    const candidates: string[] = ['USER.md', 'RULES.md', 'PLAYBOOK.md'];
-    for (const dirName of ['topics', 'daily'] as const) {
-      const dir = path.join(this.rootDir, dirName);
-      if (!fs.existsSync(dir)) continue;
-      const entries = fs
-        .readdirSync(dir, { withFileTypes: true })
-        .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.md'))
-        .map((entry) => `${dirName}/${entry.name}`)
-        .sort((a, b) => (dirName === 'daily' ? b.localeCompare(a) : a.localeCompare(b)));
-      candidates.push(...entries);
-    }
-    return candidates.map((relPath) => this.summarizeDoc(relPath));
+  listDocs(options: { includeArchive?: boolean } = { includeArchive: true }): MemoryDocSummary[] {
+    const files = this.listDocFiles({ includeArchive: options.includeArchive !== false });
+    return files.map((file) => {
+      const cached = this.docCache.get(file.relPath);
+      if (cached && cached.mtimeMs === file.mtimeMs && cached.size === file.size) {
+        return {
+          relPath: cached.detail.relPath,
+          category: cached.detail.category,
+          title: cached.detail.title,
+          size: cached.detail.size,
+          updatedAt: cached.detail.updatedAt,
+          ...(cached.detail.itemCount !== undefined ? { itemCount: cached.detail.itemCount } : {}),
+        };
+      }
+      return this.summarizeDoc(file.relPath);
+    });
   }
 
   /**
@@ -302,7 +367,7 @@ export class MarkdownMemoryStore {
   writeDoc(
     rawRelPath: string,
     content: string,
-    options: { snapshot?: boolean; reason?: string } = {},
+    options: { snapshot?: boolean; reason?: string; now?: number } = {},
   ): MemoryDocDetail {
     this.ensureInitialized();
     const relPath = this.normalizeRelPath(rawRelPath);
@@ -332,6 +397,8 @@ export class MarkdownMemoryStore {
     const summary = this.summarizeDoc(relPath, normalizedContent, stat);
     const detail: MemoryDocDetail = { ...summary, content: normalizedContent };
     this.docCache.set(relPath, { mtimeMs: stat.mtimeMs, size: stat.size, detail });
+
+    this.reconcileDocMetadata(relPath, normalizedContent, options.now ?? Date.now());
     return detail;
   }
 
@@ -350,6 +417,9 @@ export class MarkdownMemoryStore {
     this.createSnapshot(relPath, previous, reason);
     fs.unlinkSync(fullPath);
     this.docCache.delete(relPath);
+    if (relPath.startsWith('topics/')) {
+      this.pruneTopicState(relPath);
+    }
     return true;
   }
 
@@ -490,81 +560,590 @@ export class MarkdownMemoryStore {
   updateUserSection(
     sectionTitle: string,
     nextItems: readonly string[],
-    options: { mode?: 'replace' | 'append'; reason?: string } = {},
+    options: { mode?: 'replace' | 'append'; reason?: string; subject?: string; now?: number } = {},
   ): boolean {
     const targetSection = matchUserSection(sectionTitle);
     if (!targetSection) return false;
 
+    const now = options.now ?? Date.now();
     const cleanItems = dedupeComparable(nextItems.map(singleLine).filter(Boolean));
     const current = this.readDoc('USER.md').content;
     const parsed = parseH2Document(current, '# 个人画像（USER.md）');
 
-    const map = new Map<string, string[]>();
+    const map = new Map<UserProfileSection, string[]>();
     for (const sec of USER_PROFILE_SECTIONS) {
       map.set(sec, cleanSectionLines(parsed.sections.get(sec) ?? []));
     }
 
-    const previous = map.get(targetSection) ?? [];
-    const merged =
-      options.mode === 'append'
-        ? dedupeComparable([...previous, ...cleanItems])
-        : cleanItems;
+    const state = this.readState();
+    const nextMeta: Record<string, MemoryEntryMeta> = { ...state.entryMeta };
+    const normSubject = options.subject?.trim()
+      ? normalizeEntryText(options.subject.trim())
+      : undefined;
 
-    if (
+    let subjectReplaced = false;
+    if (normSubject && cleanItems.length > 0) {
+      for (const sec of USER_PROFILE_SECTIONS) {
+        const list = map.get(sec) ?? [];
+        const matchIdx = list.findIndex((line) => {
+          const key = entryMetaKey('USER.md', sec, line);
+          return nextMeta[key]?.subject === normSubject;
+        });
+        if (matchIdx >= 0) {
+          const [oldLine] = list.splice(matchIdx, 1);
+          if (oldLine) {
+            delete nextMeta[entryMetaKey('USER.md', sec, oldLine)];
+          }
+          map.set(sec, list);
+          subjectReplaced = true;
+          break;
+        }
+      }
+    }
+
+    const previous = map.get(targetSection) ?? [];
+    let merged: string[];
+    let refreshedOnly = false;
+    if (options.mode === 'append') {
+      const working = [...previous];
+      for (const item of cleanItems) {
+        const exactIdx = working.findIndex(
+          (line) => normalizeComparable(line) === normalizeComparable(item),
+        );
+        if (exactIdx >= 0) {
+          const key = entryMetaKey('USER.md', targetSection, working[exactIdx]!);
+          const existing = nextMeta[key];
+          nextMeta[key] = {
+            createdAt: existing?.createdAt ?? now,
+            lastTouchedAt: now,
+            hits: existing?.hits ?? 0,
+            ...(normSubject ? { subject: normSubject } : existing?.subject ? { subject: existing.subject } : {}),
+          };
+          refreshedOnly = true;
+          continue;
+        }
+        const simIdx = working.findIndex((line) => textOverlapSimilarity(line, item) >= 0.72);
+        if (simIdx >= 0) {
+          const oldLine = working[simIdx]!;
+          const oldKey = entryMetaKey('USER.md', targetSection, oldLine);
+          const oldMeta = nextMeta[oldKey];
+          delete nextMeta[oldKey];
+          working[simIdx] = item;
+          const newKey = entryMetaKey('USER.md', targetSection, item);
+          nextMeta[newKey] = {
+            createdAt: oldMeta?.createdAt ?? now,
+            lastTouchedAt: now,
+            hits: oldMeta?.hits ?? 0,
+            ...(normSubject ? { subject: normSubject } : oldMeta?.subject ? { subject: oldMeta.subject } : {}),
+          };
+          continue;
+        }
+        working.push(item);
+        const newKey = entryMetaKey('USER.md', targetSection, item);
+        nextMeta[newKey] = {
+          createdAt: now,
+          lastTouchedAt: now,
+          hits: 0,
+          ...(normSubject ? { subject: normSubject } : {}),
+        };
+      }
+      merged = dedupeComparable(working);
+    } else {
+      merged = cleanItems;
+      for (const item of merged) {
+        const key = entryMetaKey('USER.md', targetSection, item);
+        const existing = nextMeta[key];
+        nextMeta[key] = {
+          createdAt: existing?.createdAt ?? now,
+          lastTouchedAt: existing ? existing.lastTouchedAt : now,
+          hits: existing?.hits ?? 0,
+          ...(normSubject ? { subject: normSubject } : existing?.subject ? { subject: existing.subject } : {}),
+        };
+      }
+    }
+
+    const unchanged =
+      !subjectReplaced &&
       previous.length === merged.length &&
-      previous.every((line, i) => line === merged[i])
-    ) {
+      previous.every((line, i) => line === merged[i]);
+    if (unchanged) {
+      if (refreshedOnly) {
+        this.writeState({ ...state, entryMeta: nextMeta });
+      }
       return false;
     }
 
     map.set(targetSection, merged);
+    const evictedToArchive: Array<{ section: UserProfileSection; text: string }> = [];
     let rendered = renderUserMarkdown(map);
+
     if (rendered.length > MAX_USER_PROFILE_CHARS) {
-      const recent = [...(map.get('近期关注') ?? [])];
-      while (rendered.length > MAX_USER_PROFILE_CHARS && recent.length > 0) {
-        recent.shift();
-        map.set('近期关注', recent);
-        rendered = renderUserMarkdown(map);
+      const evictionOrder: ReadonlyArray<{ section: UserProfileSection; minKeep: number; archive: boolean }> = [
+        { section: '近期关注', minKeep: 0, archive: true },
+        { section: '工作与本地环境', minKeep: 1, archive: true },
+        { section: '沟通与输出习惯', minKeep: 1, archive: false },
+        { section: '身份与角色', minKeep: 1, archive: false },
+      ];
+      for (const rule of evictionOrder) {
+        const arr = [...(map.get(rule.section) ?? [])];
+        while (rendered.length > MAX_USER_PROFILE_CHARS && arr.length > rule.minKeep) {
+          // Pick oldest lastTouchedAt entry instead of blindly shifting index 0.
+          let oldestIdx = 0;
+          let oldestTs = Infinity;
+          for (let i = 0; i < arr.length; i += 1) {
+            const key = entryMetaKey('USER.md', rule.section, arr[i]!);
+            const ts = nextMeta[key]?.lastTouchedAt ?? 0;
+            if (ts < oldestTs) {
+              oldestTs = ts;
+              oldestIdx = i;
+            }
+          }
+          const [removed] = arr.splice(oldestIdx, 1);
+          if (removed && rule.archive) {
+            evictedToArchive.push({ section: rule.section, text: removed });
+          }
+          map.set(rule.section, arr);
+          rendered = renderUserMarkdown(map);
+        }
       }
-      if (rendered.length > MAX_USER_PROFILE_CHARS) {
-        for (const sec of ['近期关注', '工作与本地环境', '沟通与输出习惯', '身份与角色'] as const) {
-          const arr = [...(map.get(sec) ?? [])];
-          while (rendered.length > MAX_USER_PROFILE_CHARS && arr.length > 1) {
-            arr.shift();
-            map.set(sec, arr);
-            rendered = renderUserMarkdown(map);
+    }
+
+    // Persist metadata before writeDoc so reconcile retains subjects & timestamps.
+    this.writeState({ ...state, entryMeta: nextMeta });
+    this.writeDoc('USER.md', rendered, { reason: options.reason ?? 'update-user', now });
+
+    if (evictedToArchive.length > 0) {
+      this.appendToExpiredUserArchive(evictedToArchive, now);
+    }
+    return true;
+  }
+
+  confirmUserEntries(targets: readonly string[], now = Date.now()): number {
+    if (targets.length === 0) return 0;
+    const current = this.readDoc('USER.md').content;
+    const parsed = parseH2Document(current, '# 个人画像（USER.md）');
+    const state = this.readState();
+    const nextMeta: Record<string, MemoryEntryMeta> = { ...state.entryMeta };
+    let confirmed = 0;
+
+    for (const rawTarget of targets) {
+      const norm = normalizeComparable(rawTarget);
+      if (norm.length < 2) continue;
+      for (const sec of USER_PROFILE_SECTIONS) {
+        const lines = cleanSectionLines(parsed.sections.get(sec) ?? []);
+        for (const line of lines) {
+          const normLine = normalizeComparable(line);
+          if (normLine === norm || (norm.length >= 4 && normLine.includes(norm))) {
+            const key = entryMetaKey('USER.md', sec, line);
+            const prev = nextMeta[key];
+            nextMeta[key] = {
+              createdAt: prev?.createdAt ?? now,
+              lastTouchedAt: now,
+              hits: prev?.hits ?? 0,
+              ...(prev?.subject ? { subject: prev.subject } : {}),
+            };
+            confirmed += 1;
           }
         }
       }
     }
 
-    this.writeDoc('USER.md', rendered, { reason: options.reason ?? 'update-user' });
-    return true;
+    if (confirmed > 0) {
+      this.writeState({ ...state, entryMeta: nextMeta });
+    }
+    return confirmed;
+  }
+
+  archiveUserEntries(
+    entries: ReadonlyArray<{ section: UserProfileSection; text: string }>,
+    reason = 'housekeeping:user-expire',
+    now = Date.now(),
+  ): number {
+    if (entries.length === 0) return 0;
+    const current = this.readDoc('USER.md').content;
+    const parsed = parseH2Document(current, '# 个人画像（USER.md）');
+    const map = new Map<UserProfileSection, string[]>();
+    for (const sec of USER_PROFILE_SECTIONS) {
+      map.set(sec, cleanSectionLines(parsed.sections.get(sec) ?? []));
+    }
+
+    const dropKeys = new Set(entries.map((e) => `${e.section}::${normalizeComparable(e.text)}`));
+    const archived: Array<{ section: UserProfileSection; text: string }> = [];
+
+    for (const sec of USER_PROFILE_SECTIONS) {
+      const list = map.get(sec) ?? [];
+      const kept: string[] = [];
+      for (const line of list) {
+        if (dropKeys.has(`${sec}::${normalizeComparable(line)}`)) {
+          archived.push({ section: sec, text: line });
+        } else {
+          kept.push(line);
+        }
+      }
+      map.set(sec, kept);
+    }
+
+    if (archived.length === 0) return 0;
+    this.writeDoc('USER.md', renderUserMarkdown(map), { reason, now });
+    this.appendToExpiredUserArchive(archived, now);
+    return archived.length;
+  }
+
+  listUserEntriesWithMeta(now = Date.now()): Array<{
+    section: UserProfileSection;
+    text: string;
+    key: string;
+    meta: MemoryEntryMeta;
+  }> {
+    const doc = this.readDoc('USER.md');
+    const parsed = parseH2Document(doc.content, '# 个人画像（USER.md）');
+    const state = this.readState();
+    const out: Array<{
+      section: UserProfileSection;
+      text: string;
+      key: string;
+      meta: MemoryEntryMeta;
+    }> = [];
+    for (const sec of USER_PROFILE_SECTIONS) {
+      for (const text of cleanSectionLines(parsed.sections.get(sec) ?? [])) {
+        const key = entryMetaKey('USER.md', sec, text);
+        const meta = state.entryMeta[key] ?? {
+          createdAt: doc.updatedAt || now,
+          lastTouchedAt: doc.updatedAt || now,
+          hits: 0,
+        };
+        out.push({ section: sec, text, key, meta });
+      }
+    }
+    return out;
   }
 
   upsertPlaybookEntry(
     sectionTitle: string,
     entryText: string,
     reason = 'upsert-playbook',
+    now = Date.now(),
   ): { ok: true; section: string; changed: boolean } | { ok: false; reason: string } {
-    const section = sanitizeHeading(sectionTitle) || '通用经验';
+    const rawSection = sanitizeHeading(sectionTitle) || '通用经验';
     const entry = singleLine(entryText);
     if (!entry) return { ok: false, reason: '避坑条目不能为空' };
 
     const current = this.readDoc('PLAYBOOK.md').content;
     const parsed = parseH2Document(current, '# 避坑与经验手册（PLAYBOOK.md）');
+    const section = matchExistingHeading(parsed.sections, rawSection);
     const existingLines = cleanSectionLines(parsed.sections.get(section) ?? []);
     const normNew = normalizeComparable(entry);
 
-    if (existingLines.some((line) => normalizeComparable(line) === normNew)) {
+    const exactLine = existingLines.find((line) => normalizeComparable(line) === normNew);
+    if (exactLine) {
+      this.touchSingleEntryMeta('PLAYBOOK.md', section, exactLine, now);
+      return { ok: true, section, changed: false };
+    }
+
+    const simIdx = existingLines.findIndex((line) => textOverlapSimilarity(line, entry) >= 0.65);
+    if (simIdx >= 0) {
+      const oldLine = existingLines[simIdx]!;
+      const oldKey = entryMetaKey('PLAYBOOK.md', section, oldLine);
+      const state = this.readState();
+      const oldMeta = state.entryMeta[oldKey];
+      if (entry.length > oldLine.length) {
+        existingLines[simIdx] = entry;
+        parsed.sections.set(section, existingLines.map((line) => `- ${line}`));
+        const nextMeta: Record<string, MemoryEntryMeta> = { ...state.entryMeta };
+        delete nextMeta[oldKey];
+        nextMeta[entryMetaKey('PLAYBOOK.md', section, entry)] = {
+          createdAt: oldMeta?.createdAt ?? now,
+          lastTouchedAt: now,
+          hits: oldMeta?.hits ?? 0,
+        };
+        this.writeState({ ...state, entryMeta: nextMeta });
+        this.writeDoc('PLAYBOOK.md', renderH2Document(parsed.preamble, parsed.sections), { reason, now });
+        return { ok: true, section, changed: true };
+      }
+      this.touchSingleEntryMeta('PLAYBOOK.md', section, oldLine, now);
       return { ok: true, section, changed: false };
     }
 
     existingLines.push(entry);
     parsed.sections.set(section, existingLines.map((line) => `- ${line}`));
     const rebuilt = renderH2Document(parsed.preamble, parsed.sections);
-    this.writeDoc('PLAYBOOK.md', rebuilt, { reason });
+    this.writeDoc('PLAYBOOK.md', rebuilt, { reason, now });
     return { ok: true, section, changed: true };
+  }
+
+  replacePlaybookEntries(
+    sectionTitle: string,
+    oldTargets: string | readonly string[],
+    nextEntryText: string,
+    reason = 'replace-playbook',
+    now = Date.now(),
+  ): { ok: boolean; section: string; changed: boolean } {
+    const rawTargets = (Array.isArray(oldTargets) ? oldTargets : [oldTargets])
+      .map((t) => String(t).trim())
+      .filter((t) => normalizeComparable(t).length >= 2);
+    const nextEntry = singleLine(nextEntryText);
+    const rawSection = sanitizeHeading(sectionTitle) || '通用经验';
+    if (!nextEntry || rawTargets.length === 0) return { ok: false, section: rawSection, changed: false };
+
+    const current = this.readDoc('PLAYBOOK.md').content;
+    const parsed = parseH2Document(current, '# 避坑与经验手册（PLAYBOOK.md）');
+    const state = this.readState();
+    const nextMeta: Record<string, MemoryEntryMeta> = { ...state.entryMeta };
+
+    const flat: Array<{ sec: string; line: string; norm: string }> = [];
+    for (const [sec, lines] of parsed.sections.entries()) {
+      for (const line of cleanSectionLines(lines)) {
+        flat.push({ sec, line, norm: normalizeComparable(line) });
+      }
+    }
+
+    const matchedIndices = resolveUniquePlaybookMatches(flat, rawTargets);
+    if (matchedIndices.size === 0) {
+      return { ok: false, section: rawSection, changed: false };
+    }
+
+    let inheritedCreatedAt = now;
+    let inheritedHits = 0;
+    let firstMatchedSection: string | null = null;
+    for (const idx of matchedIndices) {
+      const item = flat[idx]!;
+      if (!firstMatchedSection) firstMatchedSection = item.sec;
+      const oldKey = entryMetaKey('PLAYBOOK.md', item.sec, item.line);
+      const oldMeta = nextMeta[oldKey];
+      if (oldMeta) {
+        inheritedCreatedAt = Math.min(inheritedCreatedAt, oldMeta.createdAt);
+        inheritedHits = Math.max(inheritedHits, oldMeta.hits);
+        delete nextMeta[oldKey];
+      }
+    }
+
+    const rebuiltSections = new Map<string, string[]>();
+    for (let i = 0; i < flat.length; i += 1) {
+      if (matchedIndices.has(i)) continue;
+      const item = flat[i]!;
+      const arr = rebuiltSections.get(item.sec) ?? [];
+      arr.push(item.line);
+      rebuiltSections.set(item.sec, arr);
+    }
+
+    const targetSection = matchExistingHeading(
+      rebuiltSections,
+      sanitizeHeading(sectionTitle) || firstMatchedSection || '通用经验',
+    );
+    const targetLines = rebuiltSections.get(targetSection) ?? [];
+    if (!targetLines.some((l) => normalizeComparable(l) === normalizeComparable(nextEntry))) {
+      targetLines.push(nextEntry);
+    }
+    rebuiltSections.set(targetSection, targetLines);
+
+    const renderedSections = new Map<string, string[]>();
+    for (const [sec, lines] of rebuiltSections.entries()) {
+      if (lines.length > 0) {
+        renderedSections.set(sec, lines.map((l) => `- ${l}`));
+      }
+    }
+
+    nextMeta[entryMetaKey('PLAYBOOK.md', targetSection, nextEntry)] = {
+      createdAt: inheritedCreatedAt,
+      lastTouchedAt: now,
+      hits: inheritedHits,
+    };
+    this.writeState({ ...state, entryMeta: nextMeta });
+    this.writeDoc('PLAYBOOK.md', renderH2Document(parsed.preamble, renderedSections), { reason, now });
+    return { ok: true, section: targetSection, changed: true };
+  }
+
+  removePlaybookEntries(targets: readonly string[], reason = 'remove-playbook'): number {
+    const rawTargets = targets
+      .map((t) => String(t).trim())
+      .filter((t) => normalizeComparable(t).length >= 2);
+    if (rawTargets.length === 0) return 0;
+
+    const current = this.readDoc('PLAYBOOK.md').content;
+    const parsed = parseH2Document(current, '# 避坑与经验手册（PLAYBOOK.md）');
+    const flat: Array<{ sec: string; line: string; norm: string }> = [];
+    for (const [sec, lines] of parsed.sections.entries()) {
+      for (const line of cleanSectionLines(lines)) {
+        flat.push({ sec, line, norm: normalizeComparable(line) });
+      }
+    }
+
+    const matchedIndices = resolveUniquePlaybookMatches(flat, rawTargets);
+    if (matchedIndices.size === 0) return 0;
+
+    const renderedSections = new Map<string, string[]>();
+    for (let i = 0; i < flat.length; i += 1) {
+      if (matchedIndices.has(i)) continue;
+      const item = flat[i]!;
+      const arr = renderedSections.get(item.sec) ?? [];
+      arr.push(`- ${item.line}`);
+      renderedSections.set(item.sec, arr);
+    }
+
+    this.writeDoc('PLAYBOOK.md', renderH2Document(parsed.preamble, renderedSections), { reason });
+    return matchedIndices.size;
+  }
+
+  archivePlaybookEntries(
+    entries: ReadonlyArray<{ section: string; entry: string }>,
+    reason = 'housekeeping:playbook-archive',
+    now = Date.now(),
+  ): number {
+    if (entries.length === 0) return 0;
+    const current = this.readDoc('PLAYBOOK.md').content;
+    const parsed = parseH2Document(current, '# 避坑与经验手册（PLAYBOOK.md）');
+    const dropSet = new Set(
+      entries.map((item) => `${normalizeComparable(item.section)}::${normalizeComparable(item.entry)}`),
+    );
+
+    const archived: Array<{ section: string; entry: string }> = [];
+    for (const [sec, lines] of [...parsed.sections.entries()]) {
+      const cleaned = cleanSectionLines(lines);
+      const kept: string[] = [];
+      for (const line of cleaned) {
+        if (dropSet.has(`${normalizeComparable(sec)}::${normalizeComparable(line)}`)) {
+          archived.push({ section: sec, entry: line });
+        } else {
+          kept.push(line);
+        }
+      }
+      if (kept.length === 0) parsed.sections.delete(sec);
+      else parsed.sections.set(sec, kept.map((l) => `- ${l}`));
+    }
+
+    if (archived.length === 0) return 0;
+    this.writeDoc('PLAYBOOK.md', renderH2Document(parsed.preamble, parsed.sections), { reason, now });
+    this.appendToPlaybookArchive(archived, now);
+    return archived.length;
+  }
+
+  listPlaybookEntriesWithMeta(now = Date.now()): Array<{
+    section: string;
+    entry: string;
+    key: string;
+    meta: MemoryEntryMeta;
+    retention: number;
+  }> {
+    const doc = this.readDoc('PLAYBOOK.md');
+    const parsed = parseH2Document(doc.content, '# 避坑与经验手册（PLAYBOOK.md）');
+    const state = this.readState();
+    const out: Array<{
+      section: string;
+      entry: string;
+      key: string;
+      meta: MemoryEntryMeta;
+      retention: number;
+    }> = [];
+    for (const [section, lines] of parsed.sections.entries()) {
+      for (const entry of cleanSectionLines(lines)) {
+        const key = entryMetaKey('PLAYBOOK.md', section, entry);
+        const meta = state.entryMeta[key] ?? {
+          createdAt: doc.updatedAt || now,
+          lastTouchedAt: doc.updatedAt || now,
+          hits: 0,
+        };
+        out.push({
+          section,
+          entry,
+          key,
+          meta,
+          retention: computeRetention(meta, HALF_LIFE_PLAYBOOK_DAYS, now),
+        });
+      }
+    }
+    return out;
+  }
+
+  listPlaybookSections(): string[] {
+    const parsed = parseH2Document(this.readDoc('PLAYBOOK.md').content, '');
+    return [...parsed.sections.keys()];
+  }
+
+  countPlaybookEntries(): number {
+    return extractRuleBullets(this.readDoc('PLAYBOOK.md').content).length;
+  }
+
+  archiveDoc(rawRelPath: string, reason = 'housekeeping:archive'): string | null {
+    this.ensureInitialized();
+    const relPath = this.normalizeRelPath(rawRelPath);
+    if (!relPath.startsWith('daily/') && !relPath.startsWith('topics/')) {
+      return null;
+    }
+    const fullPath = this.resolveWithinRoot(relPath);
+    if (!fs.existsSync(fullPath)) return null;
+
+    const content = fs.readFileSync(fullPath, 'utf8');
+    const archiveRelPath = `archive/${relPath}`;
+    this.writeDoc(archiveRelPath, content, { snapshot: false, reason });
+    this.deleteDoc(relPath, reason);
+    return archiveRelPath;
+  }
+
+  restoreArchivedDoc(
+    rawRelPath: string,
+    reason = 'manual-restore',
+    now = Date.now(),
+  ): { ok: boolean; targetRelPath?: string; reason?: string } {
+    this.ensureInitialized();
+    let relPath: string;
+    try {
+      relPath = this.normalizeRelPath(rawRelPath);
+    } catch (error) {
+      return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+    }
+    if (!relPath.startsWith('archive/')) {
+      return { ok: false, reason: `不是归档文档：${relPath}` };
+    }
+    const fullPath = this.resolveWithinRoot(relPath);
+    if (!fs.existsSync(fullPath)) {
+      return { ok: false, reason: `归档文档不存在：${relPath}` };
+    }
+
+    const content = fs.readFileSync(fullPath, 'utf8');
+
+    if (relPath.startsWith('archive/daily/') || relPath.startsWith('archive/topics/')) {
+      const targetRelPath = relPath.slice('archive/'.length);
+      this.writeDoc(targetRelPath, content, { snapshot: true, reason, now });
+      fs.unlinkSync(fullPath);
+      this.docCache.delete(relPath);
+      return { ok: true, targetRelPath };
+    }
+
+    if (relPath === 'archive/PLAYBOOK.md') {
+      const bullets = extractRuleBullets(content);
+      for (const bullet of bullets) {
+        const match = /^\[([^\]]+)\]\s*(.+)$/.exec(bullet);
+        const section = match ? match[1]!.trim() : '通用经验';
+        const entry = match ? match[2]!.trim() : bullet;
+        this.upsertPlaybookEntry(section, entry, reason, now);
+      }
+      this.createSnapshot(relPath, content, reason);
+      fs.unlinkSync(fullPath);
+      this.docCache.delete(relPath);
+      return { ok: true, targetRelPath: 'PLAYBOOK.md' };
+    }
+
+    if (relPath === 'archive/USER-expired.md') {
+      const bullets = extractRuleBullets(content);
+      const grouped = new Map<UserProfileSection, string[]>();
+      for (const bullet of bullets) {
+        const match = /^\[([^\]]+)\]\s*(.+)$/.exec(bullet);
+        const sec = (match ? matchUserSection(match[1]!) : null) ?? '近期关注';
+        const text = match ? match[2]!.trim() : bullet;
+        const arr = grouped.get(sec) ?? [];
+        arr.push(text);
+        grouped.set(sec, arr);
+      }
+      for (const [sec, items] of grouped.entries()) {
+        this.updateUserSection(sec, items, { mode: 'append', reason, now });
+      }
+      this.createSnapshot(relPath, content, reason);
+      fs.unlinkSync(fullPath);
+      this.docCache.delete(relPath);
+      return { ok: true, targetRelPath: 'USER.md' };
+    }
+
+    return { ok: false, reason: `不支持恢复的归档类型：${relPath}` };
   }
 
   upsertTopicDoc(
@@ -644,7 +1223,11 @@ export class MarkdownMemoryStore {
     }
 
     const section = inferUserSection(clean, kind, options.subject);
-    this.updateUserSection(section, [clean], { mode: 'append', reason: 'router:remember' });
+    this.updateUserSection(section, [clean], {
+      mode: 'append',
+      reason: 'router:remember',
+      ...(options.subject?.trim() ? { subject: options.subject.trim() } : {}),
+    });
     return { ok: true, id: `memory:USER.md#${section}` };
   }
 
@@ -697,13 +1280,19 @@ export class MarkdownMemoryStore {
 
   // ── Prompt Rendering ─────────────────────────────────────────────────────
 
-  renderRouterStandingBlock(personalPreferences?: {
-    tone: string;
-    detail: string;
-    instructions: string;
-    assistantName?: string;
-  }): string | undefined {
+  renderRouterStandingBlock(
+    personalPreferences?: {
+      tone: string;
+      detail: string;
+      instructions: string;
+      assistantName?: string;
+    },
+    runtimeHints?: { now?: number; platform?: string },
+  ): string | undefined {
     this.ensureInitialized();
+    const now = runtimeHints?.now ?? Date.now();
+    const today = formatLocalDateFromMs(now);
+    const platform = formatRuntimePlatform(runtimeHints?.platform);
     const blocks: string[] = [];
 
     if (personalPreferences) {
@@ -729,16 +1318,31 @@ export class MarkdownMemoryStore {
       blocks.push('## 回复偏好（设置）\n' + prefLines.map((l) => `- ${l}`).join('\n'));
     }
 
-    const userSections = parseH2Document(this.readDoc('USER.md').content, '').sections;
+    const userDoc = this.readDoc('USER.md');
+    const userSections = parseH2Document(userDoc.content, '').sections;
+    const entryMeta = this.readState().entryMeta;
     const populatedUser: string[] = [];
     for (const sec of USER_PROFILE_SECTIONS) {
       const items = cleanSectionLines(userSections.get(sec) ?? []);
       if (items.length > 0) {
-        populatedUser.push(`### ${sec}\n${items.map((l) => `- ${l}`).join('\n')}`);
+        const renderedItems = items.map((line) => {
+          if (sec === '近期关注') {
+            const meta = entryMeta[entryMetaKey('USER.md', sec, line)];
+            const touchedAt = meta?.lastTouchedAt ?? userDoc.updatedAt;
+            const ageDays = Math.floor((now - touchedAt) / DAY_MS);
+            if (ageDays >= USER_FOCUS_WARN_DAYS) {
+              return `- ${line}（记录于 ${formatLocalDateFromMs(touchedAt)}，可能已变化）`;
+            }
+          }
+          return `- ${line}`;
+        });
+        populatedUser.push(`### ${sec}\n${renderedItems.join('\n')}`);
       }
     }
     if (populatedUser.length > 0) {
-      blocks.push(`## 用户画像（USER.md）\n${populatedUser.join('\n')}`);
+      blocks.push(
+        `## 用户画像（USER.md，历史记录；当前 ${today} · ${platform}，若与本轮对话或实时环境冲突以当前事实为准）\n${populatedUser.join('\n')}`,
+      );
     }
 
     const rules = this.listRules();
@@ -749,28 +1353,38 @@ export class MarkdownMemoryStore {
       );
     }
 
-    const topics = this.listTopicSummaries();
+    const topics = this.listTopicSummaries().sort((a, b) => b.updatedAt - a.updatedAt);
     if (topics.length > 0) {
-      const compactIndex = topics
+      // Keep the top-12 active set ordered stably by relPath so updating a topic's
+      // timestamp does not reorder `messages[0]` and bust Router prompt prefix caches.
+      const stableTopTopics = topics
         .slice(0, 12)
+        .sort((a, b) => a.relPath.localeCompare(b.relPath));
+      const compactIndex = stableTopTopics
         .map((doc) => `${doc.title} (${doc.relPath})`)
         .join('、');
+      const countHint = topics.length > 12 ? `，共 ${topics.length} 篇、显示最近活跃前 12 篇` : '';
       blocks.push(
-        `## 专题记忆目录（需要详情可用 recall_memory 或 recall memory:topics/<slug>.md）\n- ${compactIndex}`,
+        `## 专题记忆目录（需要详情可用 recall_memory 或 recall memory:topics/<slug>.md${countHint}）\n- ${compactIndex}`,
       );
     }
 
     return blocks.length > 0 ? blocks.join('\n\n') : undefined;
   }
 
-  renderWorkerCoreBlock(): string | undefined {
+  renderWorkerCoreBlock(runtimeHints?: { platform?: string }): string | undefined {
     this.ensureInitialized();
     const parts: string[] = [];
     const userSections = parseH2Document(this.readDoc('USER.md').content, '').sections;
+    const platform = formatRuntimePlatform(runtimeHints?.platform);
     for (const sec of ['工作与本地环境', '沟通与输出习惯'] as const) {
       const items = cleanSectionLines(userSections.get(sec) ?? []);
       if (items.length > 0) {
-        parts.push(`[${sec}] ${items.join('；')}`);
+        const suffix =
+          sec === '工作与本地环境'
+            ? `（当前实时平台 ${platform}；若与工作区实际探测不符，以实际环境为准）`
+            : '';
+        parts.push(`[${sec}] ${items.join('；')}${suffix}`);
       }
     }
     const rules = this.listRules();
@@ -784,24 +1398,113 @@ export class MarkdownMemoryStore {
 
   readState(): MemoryRuntimeState {
     this.ensureInitialized();
+    if (this.stateDirty && this.stateCache) {
+      return this.stateCache.state;
+    }
     try {
+      const stat = fs.statSync(this.statePath);
+      if (
+        this.stateCache &&
+        this.stateCache.mtimeMs === stat.mtimeMs &&
+        this.stateCache.size === stat.size
+      ) {
+        return this.stateCache.state;
+      }
       const parsed = JSON.parse(fs.readFileSync(this.statePath, 'utf8')) as Partial<MemoryRuntimeState>;
-      return {
-        lastReflectedMessageId:
-          typeof parsed.lastReflectedMessageId === 'string' ? parsed.lastReflectedMessageId : null,
-        lastReflectedAt:
-          typeof parsed.lastReflectedAt === 'number' ? parsed.lastReflectedAt : null,
-        pendingSignals: Array.isArray(parsed.pendingSignals) ? parsed.pendingSignals : [],
-        recentRuns: Array.isArray(parsed.recentRuns) ? parsed.recentRuns : [],
-      };
+      const normalized = normalizeRuntimeState(parsed);
+      this.stateCache = { mtimeMs: stat.mtimeMs, size: stat.size, state: normalized };
+      return normalized;
     } catch {
-      return { ...DEFAULT_STATE };
+      return {
+        ...DEFAULT_STATE,
+        pendingSignals: [],
+        recentRuns: [],
+        entryMeta: {},
+        topicCompactionChars: {},
+      };
     }
   }
 
   writeState(next: MemoryRuntimeState): void {
     this.ensureInitialized();
-    this.atomicWriteAbsolute(this.statePath, JSON.stringify(next, null, 2));
+    this.clearStateFlushTimer();
+    this.stateDirty = false;
+    const normalized = normalizeRuntimeState(next);
+    const json = JSON.stringify(normalized, null, 2);
+    this.atomicWriteAbsolute(this.statePath, json);
+    try {
+      const stat = fs.statSync(this.statePath);
+      this.stateCache = { mtimeMs: stat.mtimeMs, size: stat.size, state: normalized };
+    } catch {
+      this.stateCache = null;
+    }
+  }
+
+  /**
+   * Read-only snapshot of entry lifecycle metadata for search scoring.
+   * Uses mtime-cached state so repeated queries incur zero `fs.readFileSync`.
+   */
+  getEntryMetaSnapshot(): Readonly<Record<string, MemoryEntryMeta>> {
+    return this.readState().entryMeta;
+  }
+
+  /**
+   * Non-blocking hit reinforcement: mutates cached state in memory and flushes
+   * to `.state.json` on a 5-second debounce so search paths stay fast.
+   */
+  recordRecallHits(keys: readonly string[], now = Date.now()): void {
+    const unique = [...new Set(keys.filter(Boolean))];
+    if (unique.length === 0) return;
+    const state = this.readState();
+    const nextMeta: Record<string, MemoryEntryMeta> = { ...state.entryMeta };
+    for (const key of unique) {
+      const prev = nextMeta[key];
+      nextMeta[key] = {
+        createdAt: prev?.createdAt ?? now,
+        lastTouchedAt: now,
+        hits: (prev?.hits ?? 0) + 1,
+        ...(prev?.subject ? { subject: prev.subject } : {}),
+      };
+    }
+    const nextState: MemoryRuntimeState = { ...state, entryMeta: nextMeta };
+    this.stateCache = {
+      mtimeMs: this.stateCache?.mtimeMs ?? 0,
+      size: this.stateCache?.size ?? 0,
+      state: nextState,
+    };
+    this.stateDirty = true;
+    this.scheduleStateFlush();
+  }
+
+  flushPendingState(): void {
+    this.clearStateFlushTimer();
+    if (!this.stateDirty || !this.stateCache) return;
+    this.stateDirty = false;
+    try {
+      if (!fs.existsSync(this.rootDir)) return;
+      const json = JSON.stringify(this.stateCache.state, null, 2);
+      this.atomicWriteAbsolute(this.statePath, json);
+      const stat = fs.statSync(this.statePath);
+      this.stateCache = { mtimeMs: stat.mtimeMs, size: stat.size, state: this.stateCache.state };
+    } catch {
+      // Ignore if rootDir was deleted concurrently (e.g. test temp dir teardown).
+    }
+  }
+
+  updateHousekeepingState(patch: {
+    lastHousekeepingAt?: number;
+    lastCompactedAt?: number;
+    topicCompactionChars?: Record<string, number>;
+  }): void {
+    const state = this.readState();
+    this.writeState({
+      ...state,
+      ...(patch.lastHousekeepingAt !== undefined ? { lastHousekeepingAt: patch.lastHousekeepingAt } : {}),
+      ...(patch.lastCompactedAt !== undefined ? { lastCompactedAt: patch.lastCompactedAt } : {}),
+      ...(patch.topicCompactionChars !== undefined
+        ? { topicCompactionChars: { ...state.topicCompactionChars, ...patch.topicCompactionChars } }
+        : {}),
+    });
   }
 
   recordSignal(input: {
@@ -877,20 +1580,205 @@ export class MarkdownMemoryStore {
 
   status(reflecting = false): MemoryStatusView {
     const state = this.readState();
-    const docs = this.listDocs();
+    const docs = this.listDocs({ includeArchive: true });
+    const activeDocs = docs.filter((doc) => doc.category !== 'archive');
+    const archiveDocCount = docs.length - activeDocs.length;
+    const userContent = this.readDoc('USER.md').content;
+    const health: MemoryHealthSummary = {
+      userChars: userContent.length,
+      maxUserChars: MAX_USER_PROFILE_CHARS,
+      playbookCount: this.countPlaybookEntries(),
+      softMaxPlaybook: SOFT_PLAYBOOK_ENTRIES,
+      maxPlaybook: MAX_PLAYBOOK_ENTRIES,
+      archiveDocCount,
+      lastHousekeepingAt: state.lastHousekeepingAt,
+    };
     return {
       rootDir: this.rootDir,
-      docCount: docs.length,
+      docCount: activeDocs.length,
       ruleCount: this.listRules().length,
       maxRules: MAX_RULES,
       pendingSignals: state.pendingSignals.length,
       lastReflectedAt: state.lastReflectedAt,
       reflecting,
       recentRuns: state.recentRuns,
+      health,
     };
   }
 
   // ── Private helpers ──────────────────────────────────────────────────────
+
+  private scheduleStateFlush(): void {
+    if (this.stateFlushTimer) return;
+    this.stateFlushTimer = setTimeout(() => {
+      this.stateFlushTimer = null;
+      this.flushPendingState();
+    }, HIT_FLUSH_DEBOUNCE_MS);
+    this.stateFlushTimer.unref?.();
+  }
+
+  private clearStateFlushTimer(): void {
+    if (this.stateFlushTimer) {
+      clearTimeout(this.stateFlushTimer);
+      this.stateFlushTimer = null;
+    }
+  }
+
+  private touchSingleEntryMeta(
+    relPath: string,
+    section: string,
+    text: string,
+    now: number,
+  ): void {
+    const state = this.readState();
+    const key = entryMetaKey(relPath, section, text);
+    const prev = state.entryMeta[key];
+    this.writeState({
+      ...state,
+      entryMeta: {
+        ...state.entryMeta,
+        [key]: {
+          createdAt: prev?.createdAt ?? now,
+          lastTouchedAt: now,
+          hits: prev?.hits ?? 0,
+          ...(prev?.subject ? { subject: prev.subject } : {}),
+        },
+      },
+    });
+  }
+
+  private reconcileDocMetadata(relPath: string, content: string, now: number): void {
+    if (relPath === 'USER.md' || relPath === 'PLAYBOOK.md') {
+      const parsed = parseH2Document(content, '');
+      const liveKeys = new Set<string>();
+      const state = this.readState();
+      const nextMeta: Record<string, MemoryEntryMeta> = { ...state.entryMeta };
+      let changed = false;
+
+      const sections =
+        relPath === 'USER.md'
+          ? USER_PROFILE_SECTIONS.map((sec) => [sec, parsed.sections.get(sec) ?? []] as const)
+          : [...parsed.sections.entries()];
+
+      for (const [sec, lines] of sections) {
+        for (const item of cleanSectionLines(lines)) {
+          const key = entryMetaKey(relPath, sec, item);
+          liveKeys.add(key);
+          if (!nextMeta[key]) {
+            nextMeta[key] = { createdAt: now, lastTouchedAt: now, hits: 0 };
+            changed = true;
+          }
+        }
+      }
+
+      const prefix = `${relPath}::`;
+      for (const existingKey of Object.keys(nextMeta)) {
+        if (existingKey.startsWith(prefix) && !liveKeys.has(existingKey)) {
+          delete nextMeta[existingKey];
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        this.writeState({ ...state, entryMeta: nextMeta });
+      }
+      return;
+    }
+
+    if (relPath.startsWith('topics/')) {
+      const state = this.readState();
+      const key = topicMetaKey(relPath);
+      const prev = state.entryMeta[key];
+      this.writeState({
+        ...state,
+        entryMeta: {
+          ...state.entryMeta,
+          [key]: {
+            createdAt: prev?.createdAt ?? now,
+            lastTouchedAt: now,
+            hits: prev?.hits ?? 0,
+          },
+        },
+      });
+    }
+  }
+
+  private pruneTopicState(relPath: string): void {
+    const state = this.readState();
+    const key = topicMetaKey(relPath);
+    const hasMeta = key in state.entryMeta;
+    const hasCompact = relPath in state.topicCompactionChars;
+    if (!hasMeta && !hasCompact) return;
+    const nextMeta = { ...state.entryMeta };
+    delete nextMeta[key];
+    const nextCompact = { ...state.topicCompactionChars };
+    delete nextCompact[relPath];
+    this.writeState({
+      ...state,
+      entryMeta: nextMeta,
+      topicCompactionChars: nextCompact,
+    });
+  }
+
+  private appendToExpiredUserArchive(
+    entries: ReadonlyArray<{ section: UserProfileSection; text: string }>,
+    now: number,
+  ): void {
+    if (entries.length === 0) return;
+    const relPath = 'archive/USER-expired.md';
+    const fullPath = this.resolveWithinRoot(relPath);
+    const current = fs.existsSync(fullPath)
+      ? fs.readFileSync(fullPath, 'utf8')
+      : '# 过期画像归档（USER-expired.md）\n';
+    const parsed = parseH2Document(current, '# 过期画像归档（USER-expired.md）');
+    const heading = `${formatLocalYearMonth(now)} 归档`;
+    const existing = cleanSectionLines(parsed.sections.get(heading) ?? []);
+    const seen = new Set(existing.map((line) => normalizeComparable(line)));
+    for (const item of entries) {
+      const line = `[${item.section}] ${item.text}`;
+      const norm = normalizeComparable(line);
+      if (norm && !seen.has(norm)) {
+        seen.add(norm);
+        existing.push(line);
+      }
+    }
+    parsed.sections.set(heading, existing.map((l) => `- ${l}`));
+    this.writeDoc(relPath, renderH2Document(parsed.preamble, parsed.sections), {
+      snapshot: false,
+      reason: 'archive:user-expired',
+      now,
+    });
+  }
+
+  private appendToPlaybookArchive(
+    entries: ReadonlyArray<{ section: string; entry: string }>,
+    now: number,
+  ): void {
+    if (entries.length === 0) return;
+    const relPath = 'archive/PLAYBOOK.md';
+    const fullPath = this.resolveWithinRoot(relPath);
+    const current = fs.existsSync(fullPath)
+      ? fs.readFileSync(fullPath, 'utf8')
+      : '# 避坑归档冷库（PLAYBOOK.md）\n';
+    const parsed = parseH2Document(current, '# 避坑归档冷库（PLAYBOOK.md）');
+    const heading = `${formatLocalYearMonth(now)} 归档`;
+    const existing = cleanSectionLines(parsed.sections.get(heading) ?? []);
+    const seen = new Set(existing.map((line) => normalizeComparable(line)));
+    for (const item of entries) {
+      const line = `[${item.section}] ${item.entry}`;
+      const norm = normalizeComparable(line);
+      if (norm && !seen.has(norm)) {
+        seen.add(norm);
+        existing.push(line);
+      }
+    }
+    parsed.sections.set(heading, existing.map((l) => `- ${l}`));
+    this.writeDoc(relPath, renderH2Document(parsed.preamble, parsed.sections), {
+      snapshot: false,
+      reason: 'archive:playbook',
+      now,
+    });
+  }
 
   private ensureFile(relPath: string, defaultContent: string): void {
     const fullPath = this.resolveWithinRoot(relPath);
@@ -953,10 +1841,31 @@ export class MarkdownMemoryStore {
   }
 
   private removePlaybookMatch(target: string, reason: string): string | null {
-    const norm = normalizeComparable(target);
-    if (!norm) return null;
+    const trimmed = target.trim();
+    if (!trimmed) return null;
     const current = this.readDoc('PLAYBOOK.md').content;
     const parsed = parseH2Document(current, '# 避坑与经验手册（PLAYBOOK.md）');
+
+    // Support exact bullet reference `<section>#<1-based-index>` produced by per-entry search chunks.
+    const indexedRef = /^(.+)#(\d+)$/.exec(trimmed);
+    if (indexedRef) {
+      const secNorm = normalizeComparable(indexedRef[1]!);
+      const oneBased = Number(indexedRef[2]);
+      for (const [sec, lines] of parsed.sections.entries()) {
+        if (normalizeComparable(sec) !== secNorm) continue;
+        const cleaned = cleanSectionLines(lines);
+        if (oneBased >= 1 && oneBased <= cleaned.length) {
+          const [removedLine] = cleaned.splice(oneBased - 1, 1);
+          if (cleaned.length === 0) parsed.sections.delete(sec);
+          else parsed.sections.set(sec, cleaned.map((line) => `- ${line}`));
+          this.writeDoc('PLAYBOOK.md', renderH2Document(parsed.preamble, parsed.sections), { reason });
+          return `${sec}: ${removedLine}`;
+        }
+      }
+    }
+
+    const norm = normalizeComparable(trimmed);
+    if (!norm) return null;
     let removed: string | null = null;
     for (const [sec, lines] of parsed.sections.entries()) {
       const cleaned = cleanSectionLines(lines);
@@ -1201,4 +2110,101 @@ function inferUserSection(text: string, kind: string, subject?: string): UserPro
     return '工作与本地环境';
   }
   return '沟通与输出习惯';
+}
+
+function matchExistingHeading(
+  sections: ReadonlyMap<string, readonly string[]>,
+  candidate: string,
+): string {
+  const normCandidate = normalizeEntryText(candidate);
+  if (!normCandidate) return candidate;
+  for (const existing of sections.keys()) {
+    if (normalizeEntryText(existing) === normCandidate) return existing;
+  }
+  return candidate;
+}
+
+/**
+ * Resolves at most ONE playbook entry per target string (exact match first, then
+ * boundary-aware raw substring match, then normalized substring), preventing a
+ * prefix like `unique_err_1` from accidentally matching `unique_err_15`.
+ */
+function resolveUniquePlaybookMatches(
+  flat: ReadonlyArray<{ sec: string; line: string; norm: string }>,
+  rawTargets: readonly string[],
+): Set<number> {
+  const matched = new Set<number>();
+  for (const rawTarget of rawTargets) {
+    const normTarget = normalizeComparable(rawTarget);
+    if (normTarget.length < 2) continue;
+
+    // 1. Exact normalized match
+    let bestIdx = flat.findIndex((item, idx) => !matched.has(idx) && item.norm === normTarget);
+
+    // 2. Boundary-aware raw substring match (protects trailing digits/identifiers)
+    if (bestIdx < 0 && rawTarget.length >= 4) {
+      const escaped = rawTarget.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const boundary = new RegExp(
+        `${/[a-z0-9_]$/i.test(rawTarget) ? `${escaped}(?![a-z0-9_])` : escaped}`,
+        'i',
+      );
+      bestIdx = flat.findIndex((item, idx) => !matched.has(idx) && boundary.test(item.line));
+    }
+
+    // 3. Fallback normalized substring match (only if target does not end with a digit)
+    if (bestIdx < 0 && normTarget.length >= 4 && !/\d$/.test(normTarget)) {
+      bestIdx = flat.findIndex((item, idx) => !matched.has(idx) && item.norm.includes(normTarget));
+    }
+
+    if (bestIdx >= 0) matched.add(bestIdx);
+  }
+  return matched;
+}
+
+function normalizeRuntimeState(parsed: Partial<MemoryRuntimeState>): MemoryRuntimeState {
+  const entryMeta: Record<string, MemoryEntryMeta> = {};
+  if (parsed.entryMeta && typeof parsed.entryMeta === 'object' && !Array.isArray(parsed.entryMeta)) {
+    for (const [k, v] of Object.entries(parsed.entryMeta)) {
+      if (
+        v &&
+        typeof v === 'object' &&
+        typeof v.createdAt === 'number' &&
+        typeof v.lastTouchedAt === 'number' &&
+        typeof v.hits === 'number'
+      ) {
+        entryMeta[k] = {
+          createdAt: v.createdAt,
+          lastTouchedAt: v.lastTouchedAt,
+          hits: v.hits,
+          ...(typeof v.subject === 'string' && v.subject.trim() ? { subject: v.subject.trim() } : {}),
+        };
+      }
+    }
+  }
+
+  const topicCompactionChars: Record<string, number> = {};
+  if (
+    parsed.topicCompactionChars &&
+    typeof parsed.topicCompactionChars === 'object' &&
+    !Array.isArray(parsed.topicCompactionChars)
+  ) {
+    for (const [k, v] of Object.entries(parsed.topicCompactionChars)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+        topicCompactionChars[k] = v;
+      }
+    }
+  }
+
+  return {
+    lastReflectedMessageId:
+      typeof parsed.lastReflectedMessageId === 'string' ? parsed.lastReflectedMessageId : null,
+    lastReflectedAt: typeof parsed.lastReflectedAt === 'number' ? parsed.lastReflectedAt : null,
+    pendingSignals: Array.isArray(parsed.pendingSignals) ? parsed.pendingSignals : [],
+    recentRuns: Array.isArray(parsed.recentRuns) ? parsed.recentRuns : [],
+    entryMeta,
+    lastHousekeepingAt:
+      typeof parsed.lastHousekeepingAt === 'number' ? parsed.lastHousekeepingAt : null,
+    lastCompactedAt: typeof parsed.lastCompactedAt === 'number' ? parsed.lastCompactedAt : null,
+    topicCompactionChars,
+  };
 }

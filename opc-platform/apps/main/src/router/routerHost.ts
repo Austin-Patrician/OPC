@@ -32,6 +32,7 @@ import type { MemoryReflector } from "../memory/memoryReflector";
 import type { MemorySearchIndex } from "../memory/memorySearchIndex";
 import type { DecisionService } from "../models/decisionService";
 import type { ModelConfigService } from "../models/modelConfigService";
+import { createCacheDiagnosticsExtension } from "../models/cacheDiagnostics";
 import { createToolCallStopReasonCompatExtension } from "../models/toolCallCompat";
 import { Router } from "./router";
 import { pickRouterModel } from "./routerModel";
@@ -616,7 +617,7 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
       threads.retireWorker(worker.id);
       deps.onWorkerRetired?.(worker.id);
     }
-    void session.collapseThreadTurns(threadId, summary);
+    void session.collapseThreadTurns(threadId, summary, { minUsageRatio: 0.35 });
     return { ok: true };
   };
 
@@ -693,13 +694,16 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
 
   const recallMemory = async (query: string) => {
     if (!deps.memoryIndex) return { ok: false, reason: "这个环境没有可用的记忆索引" };
-    const hits = deps.memoryIndex.search(query, { limit: 6, minScore: 0 });
+    let hits = deps.memoryIndex.search(query, { limit: 6, minScore: 0, includeArchive: false });
+    if (hits.length === 0 || (hits[0]?.score ?? 0) < 0.45) {
+      hits = deps.memoryIndex.search(query, { limit: 6, minScore: 0, includeArchive: true });
+    }
     return {
       ok: true as const,
       items: hits.map((hit) => ({
         id: hit.id,
         kind: hit.category,
-        content: `[${hit.docTitle} / ${hit.sectionTitle}] ${hit.snippet}`,
+        content: `${hit.category === "archive" ? "[已归档] " : ""}[${hit.docTitle} / ${hit.sectionTitle}] ${hit.snippet}`,
         createdAt: hit.updatedAt,
         sourceType: hit.relPath,
         relevance: hit.score,
@@ -710,6 +714,7 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
   function registry(): Registry {
     const built = createRegistry();
     built.install(createToolCallStopReasonCompatExtension());
+    built.install(createCacheDiagnosticsExtension("router"));
     built.install(
       createRouterTraceExtension(traceCollector, () => session.busy, {
         onToolStart: ({ name, detail }) => {
@@ -794,7 +799,7 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
               const result = await deps.abortLine!(threadId, reason, options);
               if (result.ok) {
                 handledAsyncActionThisTurn = true;
-                void session.collapseThreadTurns(threadId, `已中止：${reason}`);
+                void session.collapseThreadTurns(threadId, `已中止：${reason}`, { minUsageRatio: 0.35 });
               }
               return result;
             }
@@ -879,7 +884,9 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
   const standingBlock = (): string | undefined => {
     const preferences = deps.personalPreferences?.();
     if (deps.memoryStore) {
-      return deps.memoryStore.renderRouterStandingBlock(preferences);
+      return deps.memoryStore.renderRouterStandingBlock(preferences, {
+        platform: process.platform,
+      });
     }
     if (!preferences) return undefined;
     const tone: Record<string, string> = {

@@ -20,6 +20,7 @@ import {
   RefreshCw,
   SlidersHorizontal,
   Volume2,
+  Zap,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { UsageCallView, UsageFilter, UsageReport, UsageStatus } from '@opc/shared/ipc';
@@ -514,6 +515,8 @@ export function UsagePage() {
   const peakRequests = series.reduce((max, p) => Math.max(max, p.requests), 0);
   const successRatePct =
     summary?.successRate == null ? null : Math.min(100, Math.max(0, summary.successRate * 100));
+  const cacheHitRatePct =
+    summary?.cacheHitRate == null ? null : Math.min(100, Math.max(0, summary.cacheHitRate * 100));
 
   const actorItems = useMemo<ActorBreakdownItem[]>(() => {
     if (!report) return [];
@@ -605,6 +608,24 @@ export function UsagePage() {
     },
     [modelNameLookup],
   );
+
+  const modelCacheItems = useMemo(() => {
+    const items = (report?.breakdown ?? []).filter((item) => item.cacheHitRate !== null);
+    return items.slice(0, 6).map((item) => {
+      const sep = item.key.indexOf('\u0000');
+      const providerId = sep >= 0 ? item.key.slice(0, sep) : '';
+      const modelId = sep >= 0 ? item.key.slice(sep + 1) : item.label;
+      return {
+        key: item.key,
+        name: resolveModelName(providerId, modelId),
+        providerId,
+        hitPct: Math.min(100, Math.max(0, (item.cacheHitRate ?? 0) * 100)),
+        cacheReadTokens: item.cacheReadTokens,
+        inputTokens: item.inputTokens,
+        cacheWriteTokens: item.cacheWriteTokens,
+      };
+    });
+  }, [report?.breakdown, resolveModelName]);
 
   const activeActorItems = useMemo(
     () =>
@@ -911,68 +932,140 @@ export function UsagePage() {
           </div>
         </div>
 
-        {/* Compact Secondary Multimodal & Unpriced Telemetry Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 rounded-xl border border-line bg-surface-muted/35 px-4 py-2.5 text-xs">
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-            <span className="inline-flex items-center gap-1.5 text-ink-tertiary">
-              <ImageIcon className="size-3.5 text-ink-quaternary" />
-              <span>{t('settings.usage.images')}:</span>
-              <strong
-                className={cn(
-                  'font-semibold tabular-nums',
-                  (summary?.images ?? 0) > 0 ? 'text-ink' : 'text-ink-quaternary',
-                )}
+        {/* Compact Secondary Multimodal, Cache & Unpriced Telemetry Strip */}
+        <div className="space-y-2 rounded-xl border border-line bg-surface-muted/35 px-4 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+              <span
+                className="inline-flex items-center gap-1.5 text-ink-tertiary"
+                title={
+                  summary
+                    ? t('settings.usage.cacheHitRateTooltip', {
+                        read: summary.cacheReadTokens.toLocaleString(),
+                        input: summary.inputTokens.toLocaleString(),
+                        write: summary.cacheWriteTokens.toLocaleString(),
+                      })
+                    : undefined
+                }
               >
-                {summary?.images ?? 0}
-              </strong>
-            </span>
-            <span className="inline-flex items-center gap-1.5 text-ink-tertiary">
-              <Mic className="size-3.5 text-ink-quaternary" />
-              <span>{t('settings.usage.asr')}:</span>
-              <strong
-                className={cn(
-                  'font-semibold tabular-nums',
-                  (summary?.asrSeconds ?? 0) > 0 ? 'text-ink' : 'text-ink-quaternary',
-                )}
-              >
-                {(summary?.asrSeconds ?? 0).toFixed(1)} s
-              </strong>
-            </span>
-            <span className="inline-flex items-center gap-1.5 text-ink-tertiary">
-              <Volume2 className="size-3.5 text-ink-quaternary" />
-              <span>{t('settings.usage.tts')}:</span>
-              <strong
-                className={cn(
-                  'font-semibold tabular-nums',
-                  (summary?.ttsCharacters ?? 0) > 0 ? 'text-ink' : 'text-ink-quaternary',
-                )}
-              >
-                {(summary?.ttsCharacters ?? 0).toLocaleString()}
-              </strong>
-            </span>
-            <span className="inline-flex items-center gap-1.5 text-ink-tertiary">
-              <AlertCircle
-                className={cn(
-                  'size-3.5',
-                  (summary?.unpricedCalls ?? 0) > 0 ? 'text-warning' : 'text-ink-quaternary',
-                )}
-              />
-              <span>{t('settings.usage.unpriced')}:</span>
-              <strong
-                className={cn(
-                  'font-semibold tabular-nums',
-                  (summary?.unpricedCalls ?? 0) > 0 ? 'text-warning' : 'text-ink-quaternary',
-                )}
-              >
-                {summary?.unpricedCalls ?? 0}
-              </strong>
-            </span>
+                <Zap
+                  className={cn(
+                    'size-3.5',
+                    cacheHitRatePct !== null && cacheHitRatePct > 0
+                      ? 'text-accent-ink'
+                      : 'text-ink-quaternary',
+                  )}
+                />
+                <span>{t('settings.usage.cacheHitRate')}:</span>
+                <strong
+                  className={cn(
+                    'font-semibold tabular-nums',
+                    cacheHitRatePct === null
+                      ? 'text-ink-quaternary'
+                      : cacheHitRatePct >= 50
+                        ? 'text-success'
+                        : cacheHitRatePct > 0
+                          ? 'text-ink'
+                          : 'text-ink-secondary',
+                  )}
+                >
+                  {cacheHitRatePct === null ? '—' : `${cacheHitRatePct.toFixed(1)}%`}
+                </strong>
+                {(summary?.cacheReadTokens ?? 0) > 0 ? (
+                  <span className="font-mono text-3xs text-ink-quaternary tabular-nums">
+                    ({formatCompactNumber(summary!.cacheReadTokens)})
+                  </span>
+                ) : null}
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-ink-tertiary">
+                <ImageIcon className="size-3.5 text-ink-quaternary" />
+                <span>{t('settings.usage.images')}:</span>
+                <strong
+                  className={cn(
+                    'font-semibold tabular-nums',
+                    (summary?.images ?? 0) > 0 ? 'text-ink' : 'text-ink-quaternary',
+                  )}
+                >
+                  {summary?.images ?? 0}
+                </strong>
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-ink-tertiary">
+                <Mic className="size-3.5 text-ink-quaternary" />
+                <span>{t('settings.usage.asr')}:</span>
+                <strong
+                  className={cn(
+                    'font-semibold tabular-nums',
+                    (summary?.asrSeconds ?? 0) > 0 ? 'text-ink' : 'text-ink-quaternary',
+                  )}
+                >
+                  {(summary?.asrSeconds ?? 0).toFixed(1)} s
+                </strong>
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-ink-tertiary">
+                <Volume2 className="size-3.5 text-ink-quaternary" />
+                <span>{t('settings.usage.tts')}:</span>
+                <strong
+                  className={cn(
+                    'font-semibold tabular-nums',
+                    (summary?.ttsCharacters ?? 0) > 0 ? 'text-ink' : 'text-ink-quaternary',
+                  )}
+                >
+                  {(summary?.ttsCharacters ?? 0).toLocaleString()}
+                </strong>
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-ink-tertiary">
+                <AlertCircle
+                  className={cn(
+                    'size-3.5',
+                    (summary?.unpricedCalls ?? 0) > 0 ? 'text-warning' : 'text-ink-quaternary',
+                  )}
+                />
+                <span>{t('settings.usage.unpriced')}:</span>
+                <strong
+                  className={cn(
+                    'font-semibold tabular-nums',
+                    (summary?.unpricedCalls ?? 0) > 0 ? 'text-warning' : 'text-ink-quaternary',
+                  )}
+                >
+                  {summary?.unpricedCalls ?? 0}
+                </strong>
+              </span>
+            </div>
+            {report?.coverage.backfillComplete && report.coverage.backfillFrom ? (
+              <span className="text-3xs text-ink-quaternary">
+                {t('settings.usage.coverageComplete')} ·{' '}
+                {formatAppDate(report.coverage.backfillFrom, locale)}
+              </span>
+            ) : null}
           </div>
-          {report?.coverage.backfillComplete && report.coverage.backfillFrom ? (
-            <span className="text-3xs text-ink-quaternary">
-              {t('settings.usage.coverageComplete')} ·{' '}
-              {formatAppDate(report.coverage.backfillFrom, locale)}
-            </span>
+          {modelCacheItems.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5 border-t border-line/70 pt-2">
+              {modelCacheItems.map((item) => (
+                <span
+                  key={item.key}
+                  title={t('settings.usage.cacheHitRateTooltip', {
+                    read: item.cacheReadTokens.toLocaleString(),
+                    input: item.inputTokens.toLocaleString(),
+                    write: item.cacheWriteTokens.toLocaleString(),
+                  })}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-2 py-0.5 text-3xs"
+                >
+                  <span className="max-w-[10rem] truncate text-ink-secondary">{item.name}</span>
+                  <span
+                    className={cn(
+                      'font-mono font-medium tabular-nums',
+                      item.hitPct >= 50
+                        ? 'text-success'
+                        : item.hitPct > 0
+                          ? 'text-accent-ink'
+                          : 'text-ink-quaternary',
+                    )}
+                  >
+                    ⚡{item.hitPct.toFixed(0)}%
+                  </span>
+                </span>
+              ))}
+            </div>
           ) : null}
         </div>
 
@@ -1242,7 +1335,12 @@ export function UsagePage() {
             </p>
           ) : report?.calls.length ? (
             <>
-              <div className="overflow-x-auto">
+              <div
+                tabIndex={0}
+                role="region"
+                aria-label={t('settings.usage.details')}
+                className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+              >
                 <table className="w-full min-w-[720px] text-left text-xs-plus">
                   <thead className="border-b border-line bg-surface-muted/50 text-3xs tracking-wider text-ink-quaternary uppercase">
                     <tr>
@@ -1304,11 +1402,41 @@ export function UsagePage() {
                                 <div className="flex items-center gap-1.5 font-mono text-3xs text-ink-quaternary tabular-nums">
                                   <span>↑{formatCompactNumber(call.inputTokens)}</span>
                                   <span>↓{formatCompactNumber(call.outputTokens)}</span>
-                                  {call.cacheReadTokens > 0 ? (
-                                    <span className="rounded bg-accent-soft px-1 text-[10px] text-accent-ink">
-                                      ⚡{formatCompactNumber(call.cacheReadTokens)}
-                                    </span>
-                                  ) : null}
+                                  {(() => {
+                                    const promptTotal =
+                                      call.inputTokens + call.cacheReadTokens + call.cacheWriteTokens;
+                                    const hitPct =
+                                      promptTotal > 0
+                                        ? Math.round((call.cacheReadTokens / promptTotal) * 100)
+                                        : null;
+                                    const tooltip = t('settings.usage.cacheHitRateTooltip', {
+                                      read: call.cacheReadTokens.toLocaleString(),
+                                      input: call.inputTokens.toLocaleString(),
+                                      write: call.cacheWriteTokens.toLocaleString(),
+                                    });
+                                    if (call.cacheReadTokens > 0) {
+                                      return (
+                                        <span
+                                          title={tooltip}
+                                          className="rounded bg-accent-soft px-1 text-[10px] text-accent-ink"
+                                        >
+                                          ⚡{formatCompactNumber(call.cacheReadTokens)}
+                                          {hitPct !== null ? ` (${hitPct}%)` : ''}
+                                        </span>
+                                      );
+                                    }
+                                    if (call.capability === 'chat' && promptTotal > 0) {
+                                      return (
+                                        <span
+                                          title={tooltip}
+                                          className="rounded bg-surface-muted px-1 text-[10px] text-ink-quaternary"
+                                        >
+                                          ⚡0%
+                                        </span>
+                                      );
+                                    }
+                                    return null;
+                                  })()}
                                 </div>
                               </div>
                             ) : call.billingUnit === 'second' ? (

@@ -4,10 +4,12 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MarkdownMemoryStore,
+  MAX_PLAYBOOK_ENTRIES,
   MAX_RULES,
   MAX_SNAPSHOTS,
   MAX_USER_PROFILE_CHARS,
 } from './markdownMemoryStore';
+import { DAY_MS } from './memoryLifecycle';
 import { MemoryReflector } from './memoryReflector';
 
 describe('MarkdownMemoryStore', () => {
@@ -176,5 +178,128 @@ describe('MarkdownMemoryStore', () => {
     expect(store.listRules()).toEqual(['回答先给结论']);
 
     reflector.dispose();
+  });
+
+  it('replaces existing USER.md entry with the same subject and avoids conflicting duplicates', () => {
+    store.rememberFromRouter('主开发仓库在 D:\\old-repo', {
+      kind: 'fact',
+      subject: 'workspace.repo',
+    });
+    expect(store.readDoc('USER.md').content).toContain('D:\\old-repo');
+
+    store.rememberFromRouter('主开发仓库在 E:\\code\\austin\\OPC', {
+      kind: 'fact',
+      subject: 'workspace.repo',
+    });
+    const content = store.readDoc('USER.md').content;
+    expect(content).toContain('E:\\code\\austin\\OPC');
+    expect(content).not.toContain('D:\\old-repo');
+  });
+
+  it('annotates stale 近期关注 in standing block, orders topics by updatedAt DESC, and archives evicted focus', () => {
+    const now = new Date(2026, 11, 14, 12, 0).getTime();
+    const twentyDaysAgo = now - 20 * DAY_MS;
+
+    store.updateUserSection('近期关注', ['推进旧版原型验证'], {
+      mode: 'replace',
+      now: twentyDaysAgo,
+    });
+    store.updateUserSection('近期关注', ['打磨记忆稳定性'], {
+      mode: 'append',
+      now,
+    });
+
+    // Create 13 topics where z-latest is newest so alphabetical slicing would have hidden it
+    for (let i = 1; i <= 12; i += 1) {
+      const slug = `a-old-${String(i).padStart(2, '0')}`;
+      store.upsertTopicDoc(slug, `旧专题 ${i}`, `- 旧内容 ${i}`);
+      const fullPath = path.join(rootDir, 'topics', `${slug}.md`);
+      const oldDate = new Date(now - (20 - i) * DAY_MS);
+      fs.utimesSync(fullPath, oldDate, oldDate);
+    }
+    store.upsertTopicDoc('z-latest-memory', '最新记忆重构', '- 最新结论');
+    const latestPath = path.join(rootDir, 'topics', 'z-latest-memory.md');
+    fs.utimesSync(latestPath, new Date(now), new Date(now));
+
+    const block = store.renderRouterStandingBlock(undefined, { now, platform: 'win32' })!;
+    expect(block).toContain('推进旧版原型验证（记录于 2026-11-24，可能已变化）');
+    expect(block).toContain('- 打磨记忆稳定性');
+    expect(block).not.toContain('打磨记忆稳定性（记录于');
+    expect(block).toContain('Windows');
+    expect(block).toContain('topics/z-latest-memory.md');
+    expect(block).toContain('共 13 篇');
+  });
+
+  it('supports PLAYBOOK near-duplicate dedupe, multi-entry replace, archive, restore, and health summary', () => {
+    const now = Date.UTC(2026, 11, 14);
+    const a = store.upsertPlaybookEntry(
+      'Windows PowerShell',
+      '避免：PowerShell 用 && 连接命令报错 → 正确做法：改用 ; 或换行',
+      'seed',
+      now,
+    );
+    expect(a.ok && a.changed).toBe(true);
+
+    // Case-insensitive heading match + near-duplicate upgrades entry instead of adding duplicate
+    const b = store.upsertPlaybookEntry(
+      'windows powershell',
+      '避免：Windows PowerShell 里用 && 连接命令报错 → 正确做法：改用 ; 或分步执行命令',
+      'seed',
+      now + 1000,
+    );
+    expect(b.ok).toBe(true);
+    expect(store.countPlaybookEntries()).toBe(1);
+    expect(store.readDoc('PLAYBOOK.md').content).toContain('分步执行命令');
+
+    // Add two distinct entries then merge via replacePlaybookEntries
+    store.upsertPlaybookEntry('构建部署', '避免：遗漏 pnpm typecheck 直接打包 → 正确做法：先跑 typecheck', 'seed', now);
+    store.upsertPlaybookEntry('构建部署', '避免：忘记跑 eslint 校验直接发布 → 正确做法：先跑定向 eslint', 'seed', now);
+    const merged = store.replacePlaybookEntries(
+      '构建部署',
+      ['遗漏 pnpm typecheck', '忘记跑 eslint'],
+      '避免：跳过静态检查直接打包发布 → 正确做法：发布前先跑 pnpm typecheck 与定向 eslint',
+      'merge',
+      now + 2000,
+    );
+    expect(merged.ok && merged.changed).toBe(true);
+    expect(store.countPlaybookEntries()).toBe(2);
+
+    // Archive and restore
+    const archivedCount = store.archivePlaybookEntries(
+      [{ section: '构建部署', entry: '避免：跳过静态检查直接打包发布 → 正确做法：发布前先跑 pnpm typecheck 与定向 eslint' }],
+      'housekeeping',
+      now + 3000,
+    );
+    expect(archivedCount).toBe(1);
+    expect(store.countPlaybookEntries()).toBe(1);
+    expect(store.status().health?.archiveDocCount).toBe(1);
+    expect(store.status().health?.maxPlaybook).toBe(MAX_PLAYBOOK_ENTRIES);
+
+    const restored = store.restoreArchivedDoc('archive/PLAYBOOK.md', 'manual-restore', now + 4000);
+    expect(restored.ok).toBe(true);
+    expect(restored.targetRelPath).toBe('PLAYBOOK.md');
+    expect(store.countPlaybookEntries()).toBe(2);
+    expect(store.status().health?.archiveDocCount).toBe(0);
+  });
+
+  it('keeps renderRouterStandingBlock topic catalog stably ordered by relPath when an existing topic is updated', () => {
+    const now = Date.UTC(2026, 11, 14, 10, 0, 0);
+
+    store.upsertTopicDoc('zeta-topic', 'Zeta 专题', '- 初始内容', { reason: 'seed' });
+    store.upsertTopicDoc('alpha-topic', 'Alpha 专题', '- 初始内容', { reason: 'seed' });
+    // Ensure alpha-topic is newer than zeta-topic initially
+    const alphaPath = path.join(rootDir, 'topics', 'alpha-topic.md');
+    const zetaPath = path.join(rootDir, 'topics', 'zeta-topic.md');
+    fs.utimesSync(zetaPath, new Date(now - 60_000), new Date(now - 60_000));
+    fs.utimesSync(alphaPath, new Date(now), new Date(now));
+    const before = store.renderRouterStandingBlock(undefined, { now: now + 2_000, platform: 'win32' });
+
+    // Updating zeta-topic makes its mtime newer than alpha-topic, yet catalog order must remain stable.
+    store.upsertTopicDoc('zeta-topic', 'Zeta 专题', '- 追加进展', { mode: 'append', reason: 'update' });
+    fs.utimesSync(zetaPath, new Date(now + 60_000), new Date(now + 60_000));
+    const after = store.renderRouterStandingBlock(undefined, { now: now + 6_000, platform: 'win32' });
+
+    expect(before).toBe(after);
+    expect(before?.indexOf('topics/alpha-topic.md')).toBeLessThan(before?.indexOf('topics/zeta-topic.md') ?? -1);
   });
 });

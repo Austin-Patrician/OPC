@@ -31,7 +31,7 @@ import type {
 import type { Context } from '@earendil-works/chord/context';
 import { createRegistry, defineExtension } from '@earendil-works/pi-durable';
 import type { Conversation, Extension, Harness, Registry } from '@earendil-works/pi-durable';
-import { createToolSearchExtension } from '@earendil-works/pi-durable/tool-search';
+import { createFamilyAwareToolSearchExtension } from './toolSearchFamily';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -54,6 +54,7 @@ import { peekSharedMcpConnection, sharedMcpConnection } from '../mcp/connection'
 import { toView as toMcpServerView } from '../mcp/settings';
 import { findMcpConnectorById } from '@opc/shared/mcpCatalog';
 import type { DecisionService } from '../models/decisionService';
+import { cacheDiagnosticsHook } from '../models/cacheDiagnostics';
 import { toolCallStopReasonCompatHook } from '../models/toolCallCompat';
 import type { ImageService } from '../models/imageService';
 import type { VideoService } from '../models/videoService';
@@ -3184,7 +3185,7 @@ export class WorkService {
       defineExtension({
         name: 'opc.work',
         tasks: [WorkTaskDefinition],
-        hooks: [toolCallStopReasonCompatHook()],
+        hooks: [toolCallStopReasonCompatHook(), cacheDiagnosticsHook('worker')],
       }),
     );
     // 动作流（W6）：工具调用 → `task_trace`。装在这里而不是每个工具里，
@@ -3257,7 +3258,7 @@ export class WorkService {
       isExtensionEnabled(policy, 'tool-search') &&
       isToolEnabled(policy, 'tool_search')
     ) {
-      registry.install(createToolSearchExtension());
+      registry.install(createFamilyAwareToolSearchExtension());
     }
 
     return registry;

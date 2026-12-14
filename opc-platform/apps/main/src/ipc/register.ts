@@ -1302,15 +1302,19 @@ export function registerIpc({
     }
     return memoryStore.deleteDoc(relPath, "manual-ui-delete");
   });
-  ipcMain.handle(IPC.memory.search, (_event, query: unknown, limit: unknown) => {
-    if (typeof query !== "string") {
-      throw new Error("memory:search 参数非法");
-    }
-    return memoryIndex.search(query, {
-      limit: typeof limit === "number" && Number.isFinite(limit) ? limit : 12,
-      minScore: 0.1,
-    });
-  });
+  ipcMain.handle(
+    IPC.memory.search,
+    (_event, query: unknown, limit: unknown, includeArchive: unknown) => {
+      if (typeof query !== "string") {
+        throw new Error("memory:search 参数非法");
+      }
+      return memoryIndex.search(query, {
+        limit: typeof limit === "number" && Number.isFinite(limit) ? limit : 12,
+        minScore: 0.1,
+        includeArchive: includeArchive === true,
+      });
+    },
+  );
   ipcMain.handle(IPC.memory.reflectNow, () => memoryReflector.reflectNow());
   ipcMain.handle(IPC.memory.listSnapshots, () => memoryStore.listSnapshots());
   ipcMain.handle(IPC.memory.rollbackSnapshot, (_event, snapshotId: unknown) => {
@@ -1318,6 +1322,12 @@ export function registerIpc({
       throw new Error("memory:rollbackSnapshot 参数非法");
     }
     return memoryStore.rollbackSnapshot(snapshotId);
+  });
+  ipcMain.handle(IPC.memory.restoreArchive, (_event, relPath: unknown) => {
+    if (typeof relPath !== "string" || !relPath.trim()) {
+      throw new Error("memory:restoreArchive 参数非法");
+    }
+    return memoryStore.restoreArchivedDoc(relPath, "manual-ui-restore");
   });
   ipcMain.handle(IPC.memory.openFolder, async () => {
     memoryStore.ensureInitialized();

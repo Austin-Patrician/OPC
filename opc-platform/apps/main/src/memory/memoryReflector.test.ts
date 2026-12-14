@@ -2,8 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MarkdownMemoryStore } from './markdownMemoryStore';
+import { MarkdownMemoryStore, MAX_PLAYBOOK_ENTRIES } from './markdownMemoryStore';
+import { DAY_MS } from './memoryLifecycle';
 import { MemoryReflector, parseReflectionPatch, type TranscriptMessageForReflection } from './memoryReflector';
+import { MemorySearchIndex } from './memorySearchIndex';
 
 describe('MemoryReflector', () => {
   let rootDir: string;
@@ -124,8 +126,160 @@ describe('MemoryReflector', () => {
   });
 
   it('parses fenced JSON defensively and ignores malformed output', () => {
-    const parsed = parseReflectionPatch('这里有一些思考...\n```json\n{"rulesAdd": ["测试规则"]}\n```');
+    const parsed = parseReflectionPatch(
+      '这里有一些思考...\n```json\n{"rulesAdd": ["测试规则"], "userConfirm": ["Windows"], "playbookRemove": ["旧坑"], "playbookReplace": [{"section": "测试", "old": ["a", "b"], "next": "合并"}]}\n```',
+    );
     expect(parsed.rulesAdd).toEqual(['测试规则']);
+    expect(parsed.userConfirm).toEqual(['Windows']);
+    expect(parsed.playbookRemove).toEqual(['旧坑']);
+    expect(parsed.playbookReplace).toHaveLength(1);
     expect(parseReflectionPatch('not json at all')).toEqual({});
+  });
+
+  it('injects only top-12 relevant PLAYBOOK entries into incremental prompt and supports playbookReplace/remove', async () => {
+    const index = new MemorySearchIndex(store);
+    for (let i = 1; i <= 30; i += 1) {
+      store.upsertPlaybookEntry(
+        `领域${i}`,
+        `避免：领域 ${i} 的 unique_err_${i} 问题 → 正确做法：使用 unique_fix_${i}`,
+      );
+    }
+
+    messages.push({
+      id: 'm-focus',
+      senderId: 'user',
+      text: '今天又遇到 unique_err_15 了，旧办法已经过时，应该改用全新方案',
+      createdAt: Date.UTC(2026, 11, 14),
+    });
+
+    let capturedPrompt = '';
+    const reflector = new MemoryReflector({
+      store,
+      index,
+      readMessagesSince: () => messages,
+      complete: async ({ userPrompt }) => {
+        capturedPrompt = userPrompt;
+        return JSON.stringify({
+          playbookReplace: [
+            {
+              section: '领域15',
+              old: 'unique_err_15',
+              next: '避免：领域 15 的 unique_err_15 问题 → 正确做法：升级使用 v2_fix_15',
+            },
+          ],
+          playbookRemove: ['unique_err_1'],
+        });
+      },
+    });
+
+    const run = await reflector.reflectNow();
+    expect(run.status).toBe('done');
+    expect(capturedPrompt).toContain('unique_err_15');
+    // Prompt is bounded to top-12 relevant entries rather than dumping all 30
+    const shownCount = (capturedPrompt.match(/unique_err_\d+/g) ?? []).length;
+    expect(shownCount).toBeLessThanOrEqual(14);
+    expect(store.readDoc('PLAYBOOK.md').content).toContain('v2_fix_15');
+    expect(store.readDoc('PLAYBOOK.md').content).not.toContain('unique_err_1 ');
+    reflector.dispose();
+  });
+
+  it('runs single-flight housekeeping: expires 30d 近期关注, archives 30d daily & 90d dormant topics, enforces 60 PLAYBOOK cap even offline', async () => {
+    const now = new Date(2026, 11, 14, 12, 0).getTime();
+
+    // Seed USER.md: old identity (180d - must NEVER expire) + old focus (40d - must expire) + fresh focus (5d - must stay)
+    store.updateUserSection('身份与角色', ['独立开发者'], { mode: 'replace', now: now - 180 * DAY_MS });
+    store.updateUserSection('近期关注', ['40天前已完成的旧任务'], { mode: 'replace', now: now - 40 * DAY_MS });
+    store.updateUserSection('近期关注', ['正在优化记忆系统'], { mode: 'append', now: now - 5 * DAY_MS });
+
+    // Seed daily notes: one 45d old (archive) + one 2d old (stay)
+    store.appendDailyNote('45天前日志内容', new Date(now - 45 * DAY_MS));
+    store.appendDailyNote('2天前日志内容', new Date(now - 2 * DAY_MS));
+
+    // Seed dormant topic (100d old, 0 hits -> archive) + active topic (3d old -> stay)
+    store.upsertTopicDoc('dormant-proj', '沉睡项目', '- 旧资料');
+    const dormantFull = path.join(rootDir, 'topics', 'dormant-proj.md');
+    fs.utimesSync(dormantFull, new Date(now - 100 * DAY_MS), new Date(now - 100 * DAY_MS));
+    const st = store.readState();
+    st.entryMeta['doc::topics/dormant-proj.md'] = {
+      createdAt: now - 100 * DAY_MS,
+      lastTouchedAt: now - 100 * DAY_MS,
+      hits: 0,
+    };
+    store.writeState(st);
+
+    store.upsertTopicDoc('active-proj', '活跃项目', '- 正在推进');
+
+    // Seed 65 PLAYBOOK entries with varying timestamps so cap enforcement archives the 5 coldest
+    for (let i = 1; i <= 65; i += 1) {
+      store.upsertPlaybookEntry(
+        `分类${i}`,
+        `避免：条目 ${i} 发生异常 err_cap_${i} → 正确做法：使用修复方法 fix_cap_${i}`,
+        'seed',
+        now - (66 - i) * DAY_MS,
+      );
+    }
+    expect(store.countPlaybookEntries()).toBe(65);
+
+    // Simulate LLM unavailable to verify deterministic fallback still guarantees all bounds
+    const reflector = new MemoryReflector({
+      store,
+      now: () => now,
+      readMessagesSince: () => [],
+      complete: async () => {
+        throw new Error('未配置默认 LLM 模型');
+      },
+    });
+
+    const run = await reflector.runHousekeepingIfDue();
+    expect(run.status).toBe('done');
+
+    // USER.md: identity kept, fresh focus kept, expired focus archived
+    const userContent = store.readDoc('USER.md').content;
+    expect(userContent).toContain('独立开发者');
+    expect(userContent).toContain('正在优化记忆系统');
+    expect(userContent).not.toContain('40天前已完成的旧任务');
+    expect(store.readDoc('archive/USER-expired.md').content).toContain('40天前已完成的旧任务');
+
+    // daily/: old note moved losslessly to archive/daily/, fresh note stays
+    const docs = store.listDocs({ includeArchive: true }).map((d) => d.relPath);
+    expect(docs.some((p) => p.startsWith('archive/daily/'))).toBe(true);
+    expect(docs.filter((p) => p.startsWith('daily/'))).toHaveLength(1);
+
+    // topics/: dormant moved to archive/topics/, active stays
+    expect(docs).toContain('archive/topics/dormant-proj.md');
+    expect(docs).toContain('topics/active-proj.md');
+
+    // PLAYBOOK.md: capped at MAX_PLAYBOOK_ENTRIES (60) and overflow saved in archive/PLAYBOOK.md
+    expect(store.countPlaybookEntries()).toBeLessThanOrEqual(MAX_PLAYBOOK_ENTRIES);
+    expect(store.readDoc('archive/PLAYBOOK.md').content).toContain('err_cap_1');
+
+    reflector.dispose();
+  });
+
+  it('compacts oversized topic once and skips re-compaction until +1500 char growth', async () => {
+    const now = Date.UTC(2026, 11, 14);
+    const longBody = Array.from(
+      { length: 160 },
+      (_, i) => `- 架构记录第 ${i} 条：包含足够详细的配置说明与决策上下文。`,
+    ).join('\n');
+    store.upsertTopicDoc('big-arch', '大专题', longBody);
+
+    const complete = vi.fn(async () => '# 大专题\n\n- 合并整理后的核心架构结论，包含精确路径与命令说明（已去除重复追加项），确保关键细节不丢失。'.repeat(4));
+    const reflector = new MemoryReflector({
+      store,
+      now: () => now,
+      readMessagesSince: () => [],
+      complete,
+    });
+
+    await reflector.reflectNow();
+    expect(complete).toHaveBeenCalledTimes(1);
+
+    // Append a small amount (< 1500 chars) and force manual reflect -> should NOT re-compact
+    store.upsertTopicDoc('big-arch', '大专题', '- 补充一条简短说明', { mode: 'append' });
+    await reflector.reflectNow();
+    expect(complete).toHaveBeenCalledTimes(1);
+
+    reflector.dispose();
   });
 });

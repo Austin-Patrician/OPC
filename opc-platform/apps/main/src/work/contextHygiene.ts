@@ -17,7 +17,9 @@ import {
 } from '@opc/shared/domain';
 
 export const DEFAULT_MAX_INLINE_TOOL_IMAGES = 2;
-export const DEFAULT_MAX_TOTAL_IMAGE_BASE64_BYTES = 800 * 1024;
+export const DEFAULT_IMAGE_HIGH_WATER = 5;
+export const DEFAULT_IMAGE_EVICT_STEP = 4;
+export const DEFAULT_MAX_TOTAL_IMAGE_BASE64_BYTES = 2400 * 1024;
 export const PIVOT_COMPACT_TOKENS = 24_000;
 
 const SINGLE_IMAGE_HARD_MAX_BYTES = 4.5 * 1024 * 1024;
@@ -46,9 +48,22 @@ interface TextBlockLike {
 type ToolResultMessageLike = Extract<ContextMessage, { role: 'toolResult' }>;
 
 export interface PruneToolImagesOptions {
-  /** Maximum number of recent tool-result images kept inline per request. Default 2. */
+  /**
+   * Minimum recent tool-result images retained after a batch eviction (or exact cap
+   * when explicitly set without `highWaterImages`). Default 2.
+   */
   maxImages?: number;
-  /** Maximum cumulative base64 bytes across retained inline tool images. Default 800 KiB. */
+  /**
+   * High-water image count before batch eviction fires, avoiding per-turn prefix
+   * cache invalidation on consecutive screenshots. Default 5 (in default batch mode).
+   */
+  highWaterImages?: number;
+  /**
+   * Number of oldest images evicted together per batch once count exceeds
+   * `highWaterImages`. Default 4.
+   */
+  evictStep?: number;
+  /** Maximum cumulative base64 bytes across retained inline tool images. Default 2400 KiB. */
   maxTotalBase64Bytes?: number;
 }
 
@@ -110,14 +125,23 @@ function makeCrossTurnEvictedPlaceholder(pathHint: string | undefined): TextBloc
 
 /**
  * Replaces older `toolResult` image blocks with lightweight text placeholders before each
- * model request, keeping only the most recent `maxImages` images within `maxTotalBase64Bytes`.
+ * model request. Uses step-quantized batch eviction by default (keeping 1..5 images intact
+ * and evicting in batches of 4 at images 6, 10, 14...) so consecutive turns keep an
+ * immutable prompt prefix for LLM KV caching while enforcing `maxTotalBase64Bytes`.
  * Never mutates the input array or `user` message attachments.
  */
 export function pruneToolImagesInMessages(
   messages: readonly ContextMessage[],
   options: PruneToolImagesOptions = {},
 ): readonly ContextMessage[] | undefined {
-  const maxImages = Math.max(0, options.maxImages ?? DEFAULT_MAX_INLINE_TOOL_IMAGES);
+  const minKeep = Math.max(0, options.maxImages ?? DEFAULT_MAX_INLINE_TOOL_IMAGES);
+  const explicitCapOnly = options.maxImages !== undefined && options.highWaterImages === undefined;
+  const highWater = explicitCapOnly
+    ? minKeep
+    : Math.max(minKeep, options.highWaterImages ?? DEFAULT_IMAGE_HIGH_WATER);
+  const evictStep = explicitCapOnly
+    ? 1
+    : Math.max(1, options.evictStep ?? DEFAULT_IMAGE_EVICT_STEP);
   const maxTotalBytes = Math.max(0, options.maxTotalBase64Bytes ?? DEFAULT_MAX_TOTAL_IMAGE_BASE64_BYTES);
 
   const occurrences: Array<{ msgIndex: number; blockIndex: number; bytes: number }> = [];
@@ -133,19 +157,29 @@ export function pruneToolImagesInMessages(
 
   if (occurrences.length === 0) return undefined;
 
+  const batchEvictCount =
+    occurrences.length <= highWater
+      ? 0
+      : explicitCapOnly
+        ? occurrences.length - minKeep
+        : Math.min(
+            occurrences.length - minKeep,
+            Math.max(evictStep, Math.floor((occurrences.length - minKeep) / evictStep) * evictStep),
+          );
+
   const keptKeys = new Set<string>();
-  let keptCount = 0;
   let keptBytes = 0;
-  for (let i = occurrences.length - 1; i >= 0; i -= 1) {
+  for (let i = occurrences.length - 1; i >= batchEvictCount; i -= 1) {
     const item = occurrences[i]!;
-    if (keptCount >= maxImages) continue;
-    const isNewest = keptCount === 0;
+    const isNewest = i === occurrences.length - 1;
     const fitsBudget = keptBytes + item.bytes <= maxTotalBytes;
     const fitsNewestSingle = isNewest && item.bytes <= SINGLE_IMAGE_HARD_MAX_BYTES;
     if (fitsBudget || fitsNewestSingle) {
       keptKeys.add(`${item.msgIndex}:${item.blockIndex}`);
-      keptCount += 1;
       keptBytes += item.bytes;
+    } else {
+      // Stop at first over-budget older image to keep the retained suffix contiguous.
+      break;
     }
   }
 

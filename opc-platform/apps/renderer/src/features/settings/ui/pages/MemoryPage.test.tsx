@@ -211,4 +211,51 @@ describe('MemoryPage & MarkdownEditorCard two-mode view', () => {
     expect(filledPreviewHtml).toContain('flex h-full min-h-0 flex-col');
     expect(filledPreviewHtml).toContain('overflow-y-auto px-5 py-4 min-h-0 flex-1');
   });
+
+  it('renders unified search bar inline archive toggle pill and archive category filter pills', () => {
+    const pageHtml = renderToStaticMarkup(
+      <I18nextProvider i18n={i18n.cloneInstance({ lng: 'zh-CN' })}>
+        <MemoryPage />
+      </I18nextProvider>,
+    );
+    expect(pageHtml).toContain('data-testid="memory-search-archive-toggle"');
+    expect(pageHtml).toContain('aria-pressed="false"');
+    expect(pageHtml).toContain('含归档');
+    expect(pageHtml).not.toContain('type="checkbox"');
+
+    const archiveDocs: MemoryDocSummary[] = [
+      {
+        relPath: 'topics/arch.md',
+        category: 'topic',
+        title: '架构',
+        size: 120,
+        updatedAt: 1_700_000_000_000,
+      },
+      {
+        relPath: 'archive/PLAYBOOK.md',
+        category: 'archive',
+        title: '避坑归档冷库（PLAYBOOK.md）',
+        size: 240,
+        updatedAt: 1_700_000_001_000,
+      },
+    ];
+
+    const sidebarHtml = renderToStaticMarkup(
+      <I18nextProvider i18n={i18n.cloneInstance({ lng: 'zh-CN' })}>
+        <MemoryTopicsSidebar
+          docs={archiveDocs}
+          activeRelPath="archive/PLAYBOOK.md"
+          onToggleCreate={() => undefined}
+          onNewTopicNameChange={() => undefined}
+          onCreateTopic={() => undefined}
+          onSelect={() => undefined}
+          onDelete={() => undefined}
+        />
+      </I18nextProvider>,
+    );
+    expect(sidebarHtml).toContain('data-testid="memory-docs-filter-all"');
+    expect(sidebarHtml).toContain('data-testid="memory-docs-filter-archive"');
+    expect(sidebarHtml).toContain('archive/PLAYBOOK.md');
+    expect(sidebarHtml).toContain('归档');
+  });
 });

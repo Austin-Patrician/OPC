@@ -458,9 +458,19 @@ export class RouterSession {
    * Collapses completed/aborted thread turns in Router's active context into a
    * single concise tombstone so finished threads stop polluting the window.
    */
-  collapseThreadTurns = async (threadId: string, summary: string): Promise<number> => {
+  collapseThreadTurns = async (
+    threadId: string,
+    summary: string,
+    options?: { minUsageRatio?: number },
+  ): Promise<number> => {
     const conversation = this.conversation;
     if (!conversation || this.pending > 0) return 0;
+    if (
+      options?.minUsageRatio !== undefined &&
+      this.lastStats.usageRatio < options.minUsageRatio
+    ) {
+      return 0;
+    }
     const targets = this.turnRanges.filter(
       (range) => !range.collapsed && range.threadIds.size === 1 && range.threadIds.has(threadId),
     );

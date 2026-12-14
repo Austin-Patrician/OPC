@@ -182,6 +182,7 @@ export const IPC = {
     reflectNow: "memory:reflectNow",
     listSnapshots: "memory:listSnapshots",
     rollbackSnapshot: "memory:rollbackSnapshot",
+    restoreArchive: "memory:restoreArchive",
     openFolder: "memory:openFolder",
     status: "memory:status",
   },
@@ -1029,7 +1030,7 @@ export interface SkillPacksBridge {
   onProgress(listener: (progress: SkillPackProgress | null) => void): () => void;
 }
 
-export type MemoryDocCategory = "user" | "rules" | "playbook" | "topic" | "daily";
+export type MemoryDocCategory = "user" | "rules" | "playbook" | "topic" | "daily" | "archive";
 
 export interface MemoryDocSummary {
   relPath: string;
@@ -1074,6 +1075,16 @@ export interface MemoryReflectionRunView {
   error?: string;
 }
 
+export interface MemoryHealthSummary {
+  userChars: number;
+  maxUserChars: number;
+  playbookCount: number;
+  softMaxPlaybook: number;
+  maxPlaybook: number;
+  archiveDocCount: number;
+  lastHousekeepingAt: number | null;
+}
+
 export interface MemoryStatusView {
   rootDir: string;
   docCount: number;
@@ -1083,6 +1094,7 @@ export interface MemoryStatusView {
   lastReflectedAt: number | null;
   reflecting: boolean;
   recentRuns: MemoryReflectionRunView[];
+  health?: MemoryHealthSummary;
 }
 
 export interface MemoryBridge {
@@ -1090,10 +1102,11 @@ export interface MemoryBridge {
   readDoc(relPath: string): Promise<MemoryDocDetail>;
   writeDoc(relPath: string, content: string): Promise<MemoryDocDetail>;
   deleteDoc(relPath: string): Promise<boolean>;
-  search(query: string, limit?: number): Promise<MemorySearchHit[]>;
+  search(query: string, limit?: number, includeArchive?: boolean): Promise<MemorySearchHit[]>;
   reflectNow(): Promise<MemoryReflectionRunView>;
   listSnapshots(): Promise<MemorySnapshotView[]>;
   rollbackSnapshot(snapshotId: string): Promise<{ ok: boolean; relPath?: string; reason?: string }>;
+  restoreArchive(relPath: string): Promise<{ ok: boolean; targetRelPath?: string; reason?: string }>;
   openFolder(): Promise<{ ok: boolean; path: string }>;
   status(): Promise<MemoryStatusView>;
 }
@@ -1823,6 +1836,10 @@ export interface UsageReport {
     chargedCostUsd: number;
     unpricedCalls: number;
     totalTokens: number;
+    inputTokens: number;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+    cacheHitRate: number | null;
     requests: number;
     successRate: number | null;
     images: number;
@@ -1842,6 +1859,10 @@ export interface UsageReport {
     label: string;
     costUsd: number;
     tokens: number;
+    inputTokens: number;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+    cacheHitRate: number | null;
     requests: number;
     unpricedCalls: number;
   }[];
@@ -1851,6 +1872,10 @@ export interface UsageReport {
       label: string;
       costUsd: number;
       tokens: number;
+      inputTokens: number;
+      cacheReadTokens: number;
+      cacheWriteTokens: number;
+      cacheHitRate: number | null;
       requests: number;
       unpricedCalls: number;
     }[];

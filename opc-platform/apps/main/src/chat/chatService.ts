@@ -686,6 +686,47 @@ export class ChatService {
     return messages.slice(-safeLimit);
   };
 
+  /**
+   * Reads recent plain-text transcript messages with real SQLite `created_at` timestamps
+   * for memory reflection so relative-to-absolute date normalization is accurate.
+   */
+  readRecentTranscriptForReflection = (
+    conversationId: string,
+    limit = 80,
+  ): Array<{ id: string; senderId: string; text: string; createdAt: number }> => {
+    const safeLimit = Math.max(1, Math.min(limit, 500));
+    if (this.db) {
+      const rows = this.db
+        .prepare(
+          'SELECT payload, created_at FROM message WHERE conversation_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?',
+        )
+        .all(conversationId, safeLimit) as { payload: string; created_at: number }[];
+      if (rows.length > 0) {
+        const out: Array<{ id: string; senderId: string; text: string; createdAt: number }> = [];
+        for (const row of rows.reverse()) {
+          const message = JSON.parse(row.payload) as Message;
+          if (message.kind === 'text' && message.text?.trim()) {
+            out.push({
+              id: message.id,
+              senderId: message.senderId,
+              text: message.text,
+              createdAt: typeof row.created_at === 'number' ? row.created_at : Date.now(),
+            });
+          }
+        }
+        return out;
+      }
+    }
+    return this.readRecentTranscript(conversationId, safeLimit)
+      .filter((message) => message.kind === 'text' && Boolean(message.text?.trim()))
+      .map((message) => ({
+        id: message.id,
+        senderId: message.senderId,
+        text: message.text ?? '',
+        createdAt: Date.now(),
+      }));
+  };
+
   /** Archives one conversation once. */
   archiveConversation = async (conversationId: string): Promise<{ archived: boolean; written: number }> => {
     const conversation = this.snapshot.conversations.find((item) => item.id === conversationId);

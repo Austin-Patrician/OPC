@@ -370,6 +370,89 @@ describe('ModelRuntime.createModels', () => {
     expect(gpt?.compat?.cacheControlFormat).toBeUndefined();
   });
 
+  it('applies universal relay session affinity, prompt_cache_key, and DeepSeek compat across any custom relay without provider hardcoding', async () => {
+    const configs: ProviderConfig[] = [
+      {
+        id: 'my-oneapi-relay',
+        name: 'My OneAPI Relay',
+        baseUrl: 'https://relay.example.com/v1',
+        api: 'openai-completions',
+        isCustom: true,
+        hasKey: true,
+        models: [
+          { id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash', capability: 'chat', api: 'openai-completions' },
+          { id: 'gpt-5.4', name: 'GPT-5.4', capability: 'chat', api: 'openai-completions' },
+          { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', capability: 'chat', api: 'openai-completions' },
+        ],
+        updatedAt: 0,
+      },
+      {
+        id: 'wordless',
+        name: 'Wordless',
+        baseUrl: 'https://newapi.20250230.xyz/v1',
+        api: 'openai-completions',
+        isCustom: false,
+        hasKey: true,
+        models: [
+          { id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash', capability: 'chat', api: 'openai-completions' },
+        ],
+        updatedAt: 0,
+      },
+      {
+        id: 'manual-deepseek-direct',
+        name: 'Manual DeepSeek Direct',
+        baseUrl: 'https://api.deepseek.com/v1',
+        api: 'openai-completions',
+        isCustom: true,
+        hasKey: true,
+        models: [
+          { id: 'deepseek-chat', name: 'DeepSeek Chat', capability: 'chat', api: 'openai-completions' },
+        ],
+        updatedAt: 0,
+      },
+    ];
+    const repository = { listProviders: () => configs } as unknown as ModelConfigRepository;
+    const runtime = new ModelRuntime(repository, () => 'test-key');
+    const models = await runtime.createModels();
+
+    type CompatShape = {
+      compat?: {
+        sendSessionAffinityHeaders?: boolean;
+        promptCacheKeyMode?: string;
+        requiresReasoningContentOnAssistantMessages?: boolean;
+        cacheControlFormat?: string;
+      };
+    };
+
+    const customDs = models.getModel('my-oneapi-relay', 'deepseek-v4.1-flash') as CompatShape | undefined;
+    const customGpt = models.getModel('my-oneapi-relay', 'gpt-5.4') as CompatShape | undefined;
+    const customClaude = models.getModel('my-oneapi-relay', 'claude-sonnet-4-6') as CompatShape | undefined;
+    const wordlessDs = models.getModel('wordless', 'deepseek-v4.1-flash') as CompatShape | undefined;
+    const directDs = models.getModel('manual-deepseek-direct', 'deepseek-chat') as CompatShape | undefined;
+
+    // Arbitrary custom relay and Wordless receive identical compat defaults.
+    expect(customDs?.compat).toEqual({
+      sendSessionAffinityHeaders: true,
+      promptCacheKeyMode: 'enabled',
+      requiresReasoningContentOnAssistantMessages: true,
+    });
+    expect(wordlessDs?.compat).toEqual(customDs?.compat);
+    expect(customGpt?.compat).toEqual({
+      sendSessionAffinityHeaders: true,
+      promptCacheKeyMode: 'enabled',
+    });
+    expect(customClaude?.compat).toEqual({
+      sendSessionAffinityHeaders: true,
+      promptCacheKeyMode: 'enabled',
+      cacheControlFormat: 'anthropic',
+    });
+
+    // Known strict direct non-OpenAI hosts do not get injected with prompt_cache_key.
+    expect(directDs?.compat?.promptCacheKeyMode).toBeUndefined();
+    expect(directDs?.compat?.sendSessionAffinityHeaders).toBeUndefined();
+    expect(directDs?.compat?.requiresReasoningContentOnAssistantMessages).toBe(true);
+  });
+
   it('registers classifier cost fallback, explicit zero overrides, dual input/output rates, and tiers', async () => {
     const configs: ProviderConfig[] = [
       {

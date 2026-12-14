@@ -68,7 +68,7 @@ describe('worker contextHygiene', () => {
     expect((messages[1] as Extract<ContextMessage, { role: 'toolResult' }>).content[0]?.type).toBe('image');
   });
 
-  it('pruneToolImagesInMessages 超过 2 张时仅保留最新 2 张并卸载旧图，绝不触碰 user 消息附件图', () => {
+  it('pruneToolImagesInMessages 默认高水位（<=5 张且未超字节预算）下不改写历史以保护前缀缓存', () => {
     const messages: ContextMessage[] = [
       userWithImage(250_000),
       assistantToolCall('c1', 'output/p1.png'),
@@ -77,30 +77,58 @@ describe('worker contextHygiene', () => {
       toolResultWithImage('c2', 120_000),
       assistantToolCall('c3', 'output/p3.png'),
       toolResultWithImage('c3', 120_000),
+      assistantToolCall('c4', 'output/p4.png'),
+      toolResultWithImage('c4', 120_000),
+      assistantToolCall('c5', 'output/p5.png'),
+      toolResultWithImage('c5', 120_000),
     ];
 
-    const pruned = pruneToolImagesInMessages(messages);
-    expect(pruned).toBeDefined();
-    // user 附件图完整保留
-    expect((pruned![0] as Extract<ContextMessage, { role: 'user' }>).content[1]).toMatchObject({
-      type: 'image',
-    });
-    // 最早的 toolResult c1 被替换为带路径提示的占位文本
-    const c1Content = (pruned![2] as Extract<ContextMessage, { role: 'toolResult' }>).content;
-    expect(c1Content[0]).toMatchObject({ type: 'text' });
-    expect((c1Content[0] as { text: string }).text).toContain('output/p1.png');
-    expect((c1Content[0] as { text: string }).text).toContain('重新 read');
-    // 最新 2 张 c2, c3 保留
-    expect((pruned![4] as Extract<ContextMessage, { role: 'toolResult' }>).content[0]?.type).toBe('image');
-    expect((pruned![6] as Extract<ContextMessage, { role: 'toolResult' }>).content[0]?.type).toBe('image');
+    expect(pruneToolImagesInMessages(messages)).toBeUndefined();
   });
 
-  it('pruneToolImagesInMessages 在第 2 新图超出现有字节预算时仅保留最新 1 张大图', () => {
+  it('pruneToolImagesInMessages 达到第 6 张图时一次性批量卸载前 4 张，第 7~9 张保持同一前缀不变，且绝不触碰 user 消息附件图', () => {
+    const buildHistory = (count: number): ContextMessage[] => {
+      const list: ContextMessage[] = [userWithImage(250_000)];
+      for (let i = 1; i <= count; i += 1) {
+        list.push(assistantToolCall(`c${i}`, `output/p${i}.png`));
+        list.push(toolResultWithImage(`c${i}`, 120_000));
+      }
+      return list;
+    };
+
+    const pruned6 = pruneToolImagesInMessages(buildHistory(6))!;
+    expect(pruned6).toBeDefined();
+    // user 附件图完整保留
+    expect((pruned6[0] as Extract<ContextMessage, { role: 'user' }>).content[1]).toMatchObject({
+      type: 'image',
+    });
+    // 前 4 张（c1..c4）批量替换为占位文本，c5..c6 保留
+    for (let i = 1; i <= 4; i += 1) {
+      const content = (pruned6[i * 2] as Extract<ContextMessage, { role: 'toolResult' }>).content;
+      expect(content[0]).toMatchObject({ type: 'text' });
+      expect((content[0] as { text: string }).text).toContain(`output/p${i}.png`);
+    }
+    expect((pruned6[10] as Extract<ContextMessage, { role: 'toolResult' }>).content[0]?.type).toBe('image');
+    expect((pruned6[12] as Extract<ContextMessage, { role: 'toolResult' }>).content[0]?.type).toBe('image');
+
+    // 第 7 张图到来时，前 6 张的序列化前缀与第 6 轮完全一致（不重复改写 c5），保障缓存命中
+    const pruned7 = pruneToolImagesInMessages(buildHistory(7))!;
+    expect(pruned7.slice(0, pruned6.length)).toEqual(pruned6);
+    expect((pruned7[14] as Extract<ContextMessage, { role: 'toolResult' }>).content[0]?.type).toBe('image');
+
+    // 第 10 张图到来时，进入下一批次卸载前 8 张（保留 c9, c10）
+    const pruned10 = pruneToolImagesInMessages(buildHistory(10))!;
+    expect((pruned10[16] as Extract<ContextMessage, { role: 'toolResult' }>).content[0]?.type).toBe('text');
+    expect((pruned10[18] as Extract<ContextMessage, { role: 'toolResult' }>).content[0]?.type).toBe('image');
+    expect((pruned10[20] as Extract<ContextMessage, { role: 'toolResult' }>).content[0]?.type).toBe('image');
+  });
+
+  it('pruneToolImagesInMessages 超过字节硬预算时保底卸载最旧图片，仅保留最新可容纳图片', () => {
     const messages: ContextMessage[] = [
       assistantToolCall('c1', 'output/p1.png'),
-      toolResultWithImage('c1', 500_000),
+      toolResultWithImage('c1', 1_500_000),
       assistantToolCall('c2', 'output/p2.png'),
-      toolResultWithImage('c2', 500_000),
+      toolResultWithImage('c2', 1_500_000),
     ];
 
     const pruned = pruneToolImagesInMessages(messages);

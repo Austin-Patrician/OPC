@@ -6,6 +6,24 @@ import {
   type MarkdownMemoryStore,
   type MemorySignalOrigin,
 } from './markdownMemoryStore';
+import {
+  DAILY_ACTIVE_DAYS,
+  DAY_MS,
+  formatLocalDateFromMs,
+  formatRuntimePlatform,
+  HOUSEKEEPING_INTERVAL_MS,
+  MAX_PLAYBOOK_ENTRIES,
+  parseDailyDateMs,
+  PLAYBOOK_ARCHIVE_RETENTION,
+  PLAYBOOK_COLD_FLOOR_COUNT,
+  SOFT_PLAYBOOK_ENTRIES,
+  TOPIC_COMPACT_CHARS,
+  TOPIC_COMPACT_DELTA_CHARS,
+  TOPIC_DORMANT_DAYS,
+  topicMetaKey,
+  USER_FOCUS_EXPIRE_DAYS,
+} from './memoryLifecycle';
+import type { MemorySearchIndex } from './memorySearchIndex';
 
 export interface TranscriptMessageForReflection {
   id: string;
@@ -16,6 +34,7 @@ export interface TranscriptMessageForReflection {
 
 export interface MemoryReflectorDeps {
   store: MarkdownMemoryStore;
+  index?: MemorySearchIndex;
   complete: (input: { systemPrompt: string; userPrompt: string }) => Promise<string>;
   readMessagesSince: (
     afterMessageId: string | null,
@@ -29,14 +48,25 @@ export interface MemoryReflectorDeps {
   messageBatchThreshold?: number;
   /** Debounce window after a correction / failure signal (default 15s). */
   signalDebounceMs?: number;
+  now?: () => number;
+  platform?: string;
   onChanged?: () => void;
+}
+
+interface PlaybookReplaceOp {
+  section: string;
+  old: string | string[];
+  next: string;
 }
 
 interface ReflectionPatch {
   userSections?: Record<string, string[]>;
+  userConfirm?: string[];
   rulesRemove?: string[];
   rulesReplace?: { old: string; next: string }[];
   rulesAdd?: string[];
+  playbookRemove?: string[];
+  playbookReplace?: PlaybookReplaceOp[];
   playbookUpserts?: { section: string; entry: string }[];
   topicUpdates?: { slug: string; title?: string; content: string; mode?: 'append' | 'replace' }[];
   dailyNote?: string | null;
@@ -46,6 +76,7 @@ const DEFAULT_IDLE_MS = 10 * 60_000;
 const DEFAULT_SIGNAL_DEBOUNCE_MS = 15_000;
 const DEFAULT_BATCH_THRESHOLD = 8;
 const DEFAULT_IDLE_MIN_MESSAGES = 2;
+const REFLECTION_PLAYBOOK_LIMIT = 12;
 
 const ORIGIN_LABEL: Record<MemorySignalOrigin, string> = {
   rework: '用户退回返工',
@@ -58,16 +89,19 @@ const ORIGIN_LABEL: Record<MemorySignalOrigin, string> = {
 };
 
 /**
- * Single-flight background memory consolidator & post-mortem reflector.
+ * Single-flight background memory consolidator, post-mortem reflector, and
+ * lightweight lifecycle housekeeper.
  *
- * Replaces the old archive-only conversation consolidator and disconnected 5-minute
- * signal loop with whole-document-aware incremental Markdown patches.
+ * All automatic memory mutations share `activeRun` so reflection, archival,
+ * and compaction never race on `.md` files or `.state.json`.
  */
 export class MemoryReflector {
   private readonly idleMs: number;
   private readonly idleMinMessages: number;
   private readonly messageBatchThreshold: number;
   private readonly signalDebounceMs: number;
+  private readonly getNow: () => number;
+  private readonly platform: string;
 
   private pendingUserMessageCount = 0;
   private batchImmediate: ReturnType<typeof setImmediate> | null = null;
@@ -81,6 +115,8 @@ export class MemoryReflector {
     this.idleMinMessages = deps.idleMinMessages ?? DEFAULT_IDLE_MIN_MESSAGES;
     this.messageBatchThreshold = deps.messageBatchThreshold ?? DEFAULT_BATCH_THRESHOLD;
     this.signalDebounceMs = deps.signalDebounceMs ?? DEFAULT_SIGNAL_DEBOUNCE_MS;
+    this.getNow = deps.now ?? (() => Date.now());
+    this.platform = deps.platform ?? process.platform;
   }
 
   isReflecting(): boolean {
@@ -155,7 +191,7 @@ export class MemoryReflector {
         this.deps.store.consumeSignals(pending.map((signal) => signal.id));
       }
     }
-    this.deps.store.resetReflectionCursor(Date.now());
+    this.deps.store.resetReflectionCursor(this.getNow());
   }
 
   reflectNow(): Promise<MemoryReflectionRunView> {
@@ -164,6 +200,14 @@ export class MemoryReflector {
     this.clearIdleTimer();
     this.clearSignalTimer();
     return this.trigger('manual');
+  }
+
+  /**
+   * Startup / idle lightweight sweep sharing the exact same single-flight lock.
+   * Does nothing if housekeeping ran within the last 24 hours and PLAYBOOK is within cap.
+   */
+  runHousekeepingIfDue(): Promise<MemoryReflectionRunView> {
+    return this.trigger('conversation', { housekeepingOnly: true });
   }
 
   dispose(): void {
@@ -205,9 +249,10 @@ export class MemoryReflector {
 
   private trigger(
     trigger: MemoryReflectionRunView['trigger'],
+    options: { housekeepingOnly?: boolean } = {},
   ): Promise<MemoryReflectionRunView> {
     if (this.activeRun) return this.activeRun;
-    const run = this.execute(trigger).finally(() => {
+    const run = this.execute(trigger, options).finally(() => {
       if (this.activeRun === run) this.activeRun = null;
       if (!this.disposed && this.deps.store.readState().pendingSignals.length > 0 && !this.signalTimer) {
         this.armSignalTimer();
@@ -219,146 +264,541 @@ export class MemoryReflector {
 
   private async execute(
     trigger: MemoryReflectionRunView['trigger'],
+    options: { housekeepingOnly?: boolean } = {},
   ): Promise<MemoryReflectionRunView> {
-    const startedAt = Date.now();
+    const startedAt = this.getNow();
     const id = `reflect-${startedAt}-${crypto.randomUUID().slice(0, 6)}`;
     this.deps.store.ensureInitialized();
     const state = this.deps.store.readState();
-    const signals = state.pendingSignals;
-    const messages = this.deps
-      .readMessagesSince(state.lastReflectedMessageId, 40)
-      .filter((m) => m.text.trim().length > 0);
+    const signals = options.housekeepingOnly ? [] : state.pendingSignals;
+    const messages = options.housekeepingOnly
+      ? []
+      : this.deps
+          .readMessagesSince(state.lastReflectedMessageId, 40)
+          .filter((m) => m.text.trim().length > 0);
 
-    if (messages.length === 0 && signals.length === 0) {
+    const changedSet = new Set<string>();
+    const summaryParts: string[] = [];
+
+    if (messages.length > 0 || signals.length > 0) {
+      const userPrompt = this.buildIncrementalPrompt({
+        messages,
+        signals,
+        now: startedAt,
+      });
+
+      let rawOutput: string;
+      try {
+        rawOutput = await this.deps.complete({
+          systemPrompt: REFLECTION_SYSTEM_PROMPT,
+          userPrompt,
+        });
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        const run: MemoryReflectionRunView = {
+          id,
+          trigger,
+          startedAt,
+          finishedAt: this.getNow(),
+          status: reason.includes('未配置') ? 'skipped' : 'failed',
+          summary: reason.includes('未配置') ? '未配置默认模型，已保留待处理记录' : '记忆整理调用失败',
+          changedFiles: [],
+          error: reason,
+        };
+        this.deps.store.appendRun(run);
+        return run;
+      }
+
+      const patch = parseReflectionPatch(rawOutput);
+      const reason = `auto-reflect:${trigger}`;
+      const applyNow = this.getNow();
+
+      if (patch.userSections) {
+        for (const [sec, items] of Object.entries(patch.userSections)) {
+          if (!Array.isArray(items)) continue;
+          const valid = items.filter((item): item is string => typeof item === 'string');
+          if (this.deps.store.updateUserSection(sec, valid, { mode: 'replace', reason, now: applyNow })) {
+            changedSet.add('USER.md');
+          }
+        }
+      }
+
+      if (patch.userConfirm && patch.userConfirm.length > 0) {
+        this.deps.store.confirmUserEntries(patch.userConfirm, applyNow);
+      }
+
+      for (const target of patch.rulesRemove ?? []) {
+        if (this.deps.store.removeRule(target, reason).ok) {
+          changedSet.add('RULES.md');
+        }
+      }
+
+      for (const rep of patch.rulesReplace ?? []) {
+        const res = this.deps.store.addRule(rep.next, { replace: rep.old, reason });
+        if (res.ok && res.changed) changedSet.add('RULES.md');
+      }
+
+      for (const rule of patch.rulesAdd ?? []) {
+        const res = this.deps.store.addRule(rule, { reason });
+        if (res.ok && res.changed) changedSet.add('RULES.md');
+      }
+
+      if (patch.playbookRemove && patch.playbookRemove.length > 0) {
+        if (this.deps.store.removePlaybookEntries(patch.playbookRemove, reason) > 0) {
+          changedSet.add('PLAYBOOK.md');
+        }
+      }
+
+      for (const rep of patch.playbookReplace ?? []) {
+        const res = this.deps.store.replacePlaybookEntries(
+          rep.section,
+          rep.old,
+          rep.next,
+          reason,
+          applyNow,
+        );
+        if (res.ok && res.changed) changedSet.add('PLAYBOOK.md');
+      }
+
+      for (const item of patch.playbookUpserts ?? []) {
+        const res = this.deps.store.upsertPlaybookEntry(item.section, item.entry, reason, applyNow);
+        if (res.ok && res.changed) changedSet.add('PLAYBOOK.md');
+      }
+
+      for (const topic of patch.topicUpdates ?? []) {
+        const written = this.deps.store.upsertTopicDoc(
+          topic.slug,
+          topic.title || topic.slug,
+          topic.content,
+          { mode: topic.mode ?? 'append', reason },
+        );
+        changedSet.add(written.relPath);
+      }
+
+      if (patch.dailyNote && patch.dailyNote.trim()) {
+        const daily = this.deps.store.appendDailyNote(
+          patch.dailyNote,
+          new Date(applyNow),
+          reason,
+        );
+        if (daily) changedSet.add(daily.relPath);
+      }
+
+      const latestMessageId = messages.at(-1)?.id ?? null;
+      this.deps.store.consumeSignals(signals.map((s) => s.id));
+      this.deps.store.updateReflectionCursor(latestMessageId, applyNow);
+    }
+
+    // Run lightweight single-flight housekeeping (0-LLM TTL sweep + on-demand compaction).
+    const hk = await this.runHousekeepingStep({
+      force: trigger === 'manual',
+      now: this.getNow(),
+    });
+    for (const file of hk.changedFiles) changedSet.add(file);
+    if (hk.notes.length > 0) summaryParts.push(...hk.notes);
+
+    const changedFiles = [...changedSet];
+    if (messages.length === 0 && signals.length === 0 && changedFiles.length === 0) {
       const skipped: MemoryReflectionRunView = {
         id,
         trigger,
         startedAt,
-        finishedAt: Date.now(),
+        finishedAt: this.getNow(),
         status: 'skipped',
-        summary: '没有新增对话或待处理纠偏信号',
+        summary: '没有新增对话、待处理纠偏信号或待清理过期记忆',
         changedFiles: [],
       };
       if (trigger === 'manual') this.deps.store.appendRun(skipped);
       return skipped;
     }
 
-    const userDoc = this.deps.store.readDoc('USER.md').content;
+    const baseSummary =
+      changedFiles.length > 0
+        ? `更新了 ${changedFiles.join('、')}`
+        : '已检查增量上下文，无需改写现有记忆';
+    const summary =
+      summaryParts.length > 0
+        ? `${baseSummary}（${summaryParts.join('；')}）`
+        : baseSummary;
+
+    const run: MemoryReflectionRunView = {
+      id,
+      trigger,
+      startedAt,
+      finishedAt: this.getNow(),
+      status: 'done',
+      summary,
+      changedFiles,
+    };
+    if (!options.housekeepingOnly || changedFiles.length > 0) {
+      this.deps.store.appendRun(run);
+    }
+    if (changedFiles.length > 0) this.deps.onChanged?.();
+    return run;
+  }
+
+  private buildIncrementalPrompt(input: {
+    messages: readonly TranscriptMessageForReflection[];
+    signals: readonly { origin: MemorySignalOrigin; text: string; createdAt: number }[];
+    now: number;
+  }): string {
+    const today = formatLocalDate(new Date(input.now));
+    const platform = formatRuntimePlatform(this.platform);
     const rulesDoc = this.deps.store.readDoc('RULES.md').content;
-    const playbookDoc = this.deps.store.readDoc('PLAYBOOK.md').content;
+    const ruleCount = this.deps.store.listRules().length;
+    const userAnnotated = this.renderAnnotatedUserDoc(input.now);
+
+    const queryText = [
+      ...input.signals.map((s) => s.text),
+      ...input.messages.map((m) => m.text.slice(0, 300)),
+    ].join(' ');
+
+    const playbookSections = this.deps.store.listPlaybookSections();
+    const totalPlaybook = this.deps.store.countPlaybookEntries();
+    const relevantPlaybook = this.deps.index
+      ? this.deps.index.selectRelevantPlaybookForReflection(
+          queryText,
+          REFLECTION_PLAYBOOK_LIMIT,
+          input.now,
+        )
+      : this.deps.store
+          .listPlaybookEntriesWithMeta(input.now)
+          .sort((a, b) => b.meta.lastTouchedAt - a.meta.lastTouchedAt)
+          .slice(0, REFLECTION_PLAYBOOK_LIMIT)
+          .map((item) => ({
+            section: item.section,
+            entry: item.entry,
+            hits: item.meta.hits,
+            lastTouchedAt: item.meta.lastTouchedAt,
+          }));
+
     const topicNames = this.deps.store
-      .listDocs()
-      .filter((doc) => doc.category === 'topic')
+      .listTopicSummaries()
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, 20)
       .map((doc) => `${doc.relPath} (${doc.title})`);
 
-    const userPrompt = buildReflectionUserPrompt({
-      userDoc,
-      rulesDoc,
-      playbookDoc,
-      topicNames,
-      messages,
-      signals,
-      today: formatLocalDate(),
+    const parts: string[] = [
+      `今天日期：${today} · 当前实时系统平台：${platform}`,
+      '',
+      '### 现有 USER.md（带各条最后更新天数，仅供参考，请主动更新过时状态）',
+      userAnnotated,
+      '',
+      `### 现有 RULES.md（当前 ${ruleCount}/20 条${ruleCount >= 18 ? '，已接近上限，优先用 rulesReplace 合并同义条目' : ''}）`,
+      rulesDoc.trim(),
+      '',
+      `### 现有 PLAYBOOK.md（共 ${totalPlaybook} 条，活跃上限 ${MAX_PLAYBOOK_ENTRIES} 条）`,
+      `已有场景目录：${playbookSections.length > 0 ? playbookSections.join('、') : '（暂无）'}`,
+      relevantPlaybook.length > 0
+        ? [
+            `与本次上下文最相关的避坑条目（共展示 ${relevantPlaybook.length} 条，更新或合并请用 playbookReplace/playbookRemove）：`,
+            ...relevantPlaybook.map((item) => {
+              const ageDays = Math.max(0, Math.floor((input.now - item.lastTouchedAt) / DAY_MS));
+              return `- [${item.section}] ${item.entry} <!-- ${ageDays}天前更新，命中${item.hits}次 -->`;
+            }),
+          ].join('\n')
+        : '（暂无相关避坑条目）',
+      '',
+      '### 现有专题目录 (topics/，按最近活跃排序)',
+      topicNames.length > 0 ? topicNames.join('、') : '（暂无）',
+    ];
+
+    if (input.signals.length > 0) {
+      parts.push(
+        '',
+        '### 新增纠偏与复盘信号（高优先级，仔细提炼规则或避坑经验）',
+        ...input.signals.map(
+          (s) => `- [${ORIGIN_LABEL[s.origin] ?? s.origin}] ${s.text}`,
+        ),
+      );
+    }
+
+    if (input.messages.length > 0) {
+      parts.push(
+        '',
+        '### 新增对话记录',
+        ...input.messages.map((m) => {
+          const day = Number.isFinite(m.createdAt) ? `[${formatLocalDateFromMs(m.createdAt)}] ` : '';
+          return `${day}${m.senderId === 'user' ? '用户' : '助手'}：${m.text.slice(0, 800)}`;
+        }),
+      );
+    }
+
+    return parts.join('\n');
+  }
+
+  private renderAnnotatedUserDoc(now: number): string {
+    const entries = this.deps.store.listUserEntriesWithMeta(now);
+    const grouped = new Map<string, string[]>();
+    for (const sec of USER_PROFILE_SECTIONS) grouped.set(sec, []);
+    for (const item of entries) {
+      const ageDays = Math.max(0, Math.floor((now - item.meta.lastTouchedAt) / DAY_MS));
+      grouped.get(item.section)?.push(`- ${item.text} <!-- ${ageDays}天前更新 -->`);
+    }
+    const blocks: string[] = [];
+    for (const sec of USER_PROFILE_SECTIONS) {
+      const lines = grouped.get(sec) ?? [];
+      blocks.push(`## ${sec}\n${lines.length > 0 ? lines.join('\n') : '（空）'}`);
+    }
+    return blocks.join('\n\n');
+  }
+
+  /**
+   * Single-flight housekeeping:
+   * - Step A (0 LLM): expires >30d `近期关注`, archives >30d `daily/`, >90d dormant `topics/`,
+   *   and cold `PLAYBOOK` entries (`R < 0.25` when count > 30).
+   * - Step B (on-demand LLM + deterministic fallback): compacts `PLAYBOOK` when >= 45 entries
+   *   and enforces hard cap of 60; compacts oversized `topics/` (> 4000 chars with >= 1500 growth).
+   */
+  private async runHousekeepingStep(options: {
+    force: boolean;
+    now: number;
+  }): Promise<{ changedFiles: string[]; notes: string[] }> {
+    const { force, now } = options;
+    const state = this.deps.store.readState();
+    const playbookCountBefore = this.deps.store.countPlaybookEntries();
+    const sweepDue =
+      force ||
+      state.lastHousekeepingAt === null ||
+      now - state.lastHousekeepingAt >= HOUSEKEEPING_INTERVAL_MS ||
+      playbookCountBefore > MAX_PLAYBOOK_ENTRIES;
+
+    const changedFiles = new Set<string>();
+    const notes: string[] = [];
+
+    if (sweepDue) {
+      // 1. Archive expired USER.md#近期关注 (> 30 days untouched)
+      const expiredFocus = this.deps.store
+        .listUserEntriesWithMeta(now)
+        .filter(
+          (item) =>
+            item.section === '近期关注' &&
+            (now - item.meta.lastTouchedAt) / DAY_MS >= USER_FOCUS_EXPIRE_DAYS,
+        );
+      if (expiredFocus.length > 0) {
+        const archived = this.deps.store.archiveUserEntries(
+          expiredFocus.map((e) => ({ section: e.section, text: e.text })),
+          'housekeeping:user-focus-expire',
+          now,
+        );
+        if (archived > 0) {
+          changedFiles.add('USER.md');
+          changedFiles.add('archive/USER-expired.md');
+          notes.push(`归档 ${archived} 条过期近期关注`);
+        }
+      }
+
+      // 2. Archive daily/*.md older than 30 days (lossless move to archive/daily/)
+      const activeDocs = this.deps.store.listDocFiles({ includeArchive: false });
+      let archivedDailyCount = 0;
+      for (const doc of activeDocs) {
+        if (doc.category !== 'daily') continue;
+        const dateMs = parseDailyDateMs(doc.relPath);
+        if (dateMs === null) continue;
+        if ((now - dateMs) / DAY_MS > DAILY_ACTIVE_DAYS) {
+          const moved = this.deps.store.archiveDoc(doc.relPath, 'housekeeping:daily-archive');
+          if (moved) {
+            archivedDailyCount += 1;
+            changedFiles.add(moved);
+          }
+        }
+      }
+      if (archivedDailyCount > 0) {
+        notes.push(`归档 ${archivedDailyCount} 篇超 30 天日志`);
+      }
+
+      // 3. Archive dormant topics/*.md (> 90 days untouched and 0 hits)
+      const freshState = this.deps.store.readState();
+      let archivedTopicCount = 0;
+      for (const doc of activeDocs) {
+        if (doc.category !== 'topic') continue;
+        const meta = freshState.entryMeta[topicMetaKey(doc.relPath)];
+        const hits = meta?.hits ?? 0;
+        const lastActive = Math.max(meta?.lastTouchedAt ?? 0, doc.mtimeMs);
+        if (hits === 0 && (now - lastActive) / DAY_MS >= TOPIC_DORMANT_DAYS) {
+          const moved = this.deps.store.archiveDoc(doc.relPath, 'housekeeping:topic-dormant');
+          if (moved) {
+            archivedTopicCount += 1;
+            changedFiles.add(moved);
+          }
+        }
+      }
+      if (archivedTopicCount > 0) {
+        notes.push(`归档 ${archivedTopicCount} 篇沉睡专题`);
+      }
+
+      // 4. Archive cold PLAYBOOK entries (R < 0.25) while keeping at least PLAYBOOK_COLD_FLOOR_COUNT
+      const pbEntries = this.deps.store.listPlaybookEntriesWithMeta(now);
+      if (pbEntries.length > PLAYBOOK_COLD_FLOOR_COUNT) {
+        const cold = pbEntries
+          .filter((item) => item.retention < PLAYBOOK_ARCHIVE_RETENTION)
+          .sort((a, b) => a.retention - b.retention || a.meta.lastTouchedAt - b.meta.lastTouchedAt);
+        const maxCanArchive = Math.max(0, pbEntries.length - PLAYBOOK_COLD_FLOOR_COUNT);
+        const toArchive = cold.slice(0, maxCanArchive);
+        if (toArchive.length > 0) {
+          const archived = this.deps.store.archivePlaybookEntries(
+            toArchive.map((e) => ({ section: e.section, entry: e.entry })),
+            'housekeeping:playbook-cold',
+            now,
+          );
+          if (archived > 0) {
+            changedFiles.add('PLAYBOOK.md');
+            changedFiles.add('archive/PLAYBOOK.md');
+            notes.push(`归档 ${archived} 条冷门避坑`);
+          }
+        }
+      }
+
+      this.deps.store.updateHousekeepingState({ lastHousekeepingAt: now });
+    }
+
+    // Step B: On-demand LLM compaction for PLAYBOOK (>= 45) & oversized topics (> 4000 chars)
+    const afterSweepState = this.deps.store.readState();
+    const currentPlaybookCount = this.deps.store.countPlaybookEntries();
+    const oversizedTopics = this.findOversizedTopics(afterSweepState.topicCompactionChars);
+    const compactAllowedByTime =
+      force ||
+      currentPlaybookCount > MAX_PLAYBOOK_ENTRIES ||
+      afterSweepState.lastCompactedAt === null ||
+      now - afterSweepState.lastCompactedAt >= HOUSEKEEPING_INTERVAL_MS;
+
+    if (compactAllowedByTime && (currentPlaybookCount >= SOFT_PLAYBOOK_ENTRIES || oversizedTopics.length > 0)) {
+      let ranCompact = false;
+
+      if (currentPlaybookCount >= SOFT_PLAYBOOK_ENTRIES) {
+        ranCompact = true;
+        const merged = await this.compactPlaybookWithLlm(now);
+        if (merged > 0) {
+          changedFiles.add('PLAYBOOK.md');
+          notes.push(`合并精简 ${merged} 处避坑条目`);
+        }
+      }
+
+      // Deterministic hard-cap enforcement (works even if LLM is unconfigured or fails)
+      const postMergeEntries = this.deps.store.listPlaybookEntriesWithMeta(now);
+      if (postMergeEntries.length > MAX_PLAYBOOK_ENTRIES) {
+        ranCompact = true;
+        const overflowCount = postMergeEntries.length - MAX_PLAYBOOK_ENTRIES;
+        const coldest = [...postMergeEntries]
+          .sort((a, b) => a.retention - b.retention || a.meta.lastTouchedAt - b.meta.lastTouchedAt)
+          .slice(0, overflowCount);
+        const archived = this.deps.store.archivePlaybookEntries(
+          coldest.map((e) => ({ section: e.section, entry: e.entry })),
+          'housekeeping:playbook-cap',
+          now,
+        );
+        if (archived > 0) {
+          changedFiles.add('PLAYBOOK.md');
+          changedFiles.add('archive/PLAYBOOK.md');
+          notes.push(`超限归档 ${archived} 条低频避坑`);
+        }
+      }
+
+      // Compact at most 2 oversized topics per housekeeping pass to keep latency bounded.
+      for (const relPath of oversizedTopics.slice(0, 2)) {
+        ranCompact = true;
+        const compactedChars = await this.compactTopicWithLlm(relPath, now);
+        if (compactedChars !== null) {
+          changedFiles.add(relPath);
+          this.deps.store.updateHousekeepingState({
+            topicCompactionChars: { [relPath]: compactedChars },
+          });
+          notes.push(`精简超长专题 ${relPath}`);
+        }
+      }
+
+      if (ranCompact) {
+        this.deps.store.updateHousekeepingState({ lastCompactedAt: now });
+      }
+    }
+
+    return { changedFiles: [...changedFiles], notes };
+  }
+
+  private findOversizedTopics(baselines: Readonly<Record<string, number>>): string[] {
+    const candidates: string[] = [];
+    for (const summary of this.deps.store.listTopicSummaries()) {
+      const detail = this.deps.store.readDoc(summary.relPath);
+      if (detail.content.length <= TOPIC_COMPACT_CHARS) continue;
+      const baseline = baselines[summary.relPath];
+      if (baseline === undefined || detail.content.length - baseline >= TOPIC_COMPACT_DELTA_CHARS) {
+        candidates.push(summary.relPath);
+      }
+    }
+    return candidates;
+  }
+
+  private async compactPlaybookWithLlm(now: number): Promise<number> {
+    const entries = this.deps.store.listPlaybookEntriesWithMeta(now);
+    if (entries.length < SOFT_PLAYBOOK_ENTRIES) return 0;
+
+    const lines = entries.map((item) => {
+      const ageDays = Math.max(0, Math.floor((now - item.meta.lastTouchedAt) / DAY_MS));
+      return `- [${item.section}] ${item.entry} <!-- ${ageDays}天前，命中${item.meta.hits}次 -->`;
     });
 
     let rawOutput: string;
     try {
       rawOutput = await this.deps.complete({
-        systemPrompt: REFLECTION_SYSTEM_PROMPT,
-        userPrompt,
+        systemPrompt: PLAYBOOK_COMPACT_SYSTEM_PROMPT,
+        userPrompt: [
+          `今天日期：${formatLocalDateFromMs(now)}`,
+          `当前 PLAYBOOK.md 共 ${entries.length} 条（软阈值 ${SOFT_PLAYBOOK_ENTRIES}，硬上限 ${MAX_PLAYBOOK_ENTRIES}）：`,
+          '',
+          ...lines,
+        ].join('\n'),
       });
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      const run: MemoryReflectionRunView = {
-        id,
-        trigger,
-        startedAt,
-        finishedAt: Date.now(),
-        status: reason.includes('未配置') ? 'skipped' : 'failed',
-        summary: reason.includes('未配置') ? '未配置默认模型，已保留待处理记录' : '记忆整理调用失败',
-        changedFiles: [],
-        error: reason,
-      };
-      this.deps.store.appendRun(run);
-      return run;
+    } catch {
+      return 0;
     }
 
     const patch = parseReflectionPatch(rawOutput);
-    const changedSet = new Set<string>();
-    const reason = `auto-reflect:${trigger}`;
-
-    if (patch.userSections) {
-      for (const [sec, items] of Object.entries(patch.userSections)) {
-        if (!Array.isArray(items)) continue;
-        const valid = items.filter((item): item is string => typeof item === 'string');
-        if (this.deps.store.updateUserSection(sec, valid, { mode: 'replace', reason })) {
-          changedSet.add('USER.md');
-        }
-      }
+    let ops = 0;
+    if (patch.playbookRemove && patch.playbookRemove.length > 0) {
+      ops += this.deps.store.removePlaybookEntries(patch.playbookRemove, 'housekeeping:playbook-compact');
     }
-
-    for (const target of patch.rulesRemove ?? []) {
-      if (this.deps.store.removeRule(target, reason).ok) {
-        changedSet.add('RULES.md');
-      }
-    }
-
-    for (const rep of patch.rulesReplace ?? []) {
-      const res = this.deps.store.addRule(rep.next, { replace: rep.old, reason });
-      if (res.ok && res.changed) changedSet.add('RULES.md');
-    }
-
-    for (const rule of patch.rulesAdd ?? []) {
-      const res = this.deps.store.addRule(rule, { reason });
-      if (res.ok && res.changed) changedSet.add('RULES.md');
-    }
-
-    for (const item of patch.playbookUpserts ?? []) {
-      const res = this.deps.store.upsertPlaybookEntry(item.section, item.entry, reason);
-      if (res.ok && res.changed) changedSet.add('PLAYBOOK.md');
-    }
-
-    for (const topic of patch.topicUpdates ?? []) {
-      const written = this.deps.store.upsertTopicDoc(
-        topic.slug,
-        topic.title || topic.slug,
-        topic.content,
-        { mode: topic.mode ?? 'append', reason },
+    for (const rep of patch.playbookReplace ?? []) {
+      const res = this.deps.store.replacePlaybookEntries(
+        rep.section,
+        rep.old,
+        rep.next,
+        'housekeeping:playbook-compact',
+        now,
       );
-      changedSet.add(written.relPath);
+      if (res.ok && res.changed) ops += 1;
+    }
+    return ops;
+  }
+
+  private async compactTopicWithLlm(relPath: string, now: number): Promise<number | null> {
+    const doc = this.deps.store.readDoc(relPath);
+    if (doc.content.length <= TOPIC_COMPACT_CHARS) return null;
+
+    let rawOutput: string;
+    try {
+      rawOutput = await this.deps.complete({
+        systemPrompt: TOPIC_COMPACT_SYSTEM_PROMPT,
+        userPrompt: `今天日期：${formatLocalDateFromMs(now)}\n文档路径：${relPath}\n\n${doc.content}`,
+      });
+    } catch {
+      return null;
     }
 
-    if (patch.dailyNote && patch.dailyNote.trim()) {
-      const daily = this.deps.store.appendDailyNote(patch.dailyNote, new Date(), reason);
-      if (daily) changedSet.add(daily.relPath);
+    const cleaned = stripMarkdownFence(rawOutput).trim();
+    if (!cleaned || cleaned.length < 80 || cleaned.length >= doc.content.length) {
+      return null;
     }
-
-    const latestMessageId = messages.at(-1)?.id ?? null;
-    this.deps.store.consumeSignals(signals.map((s) => s.id));
-    this.deps.store.updateReflectionCursor(latestMessageId, Date.now());
-
-    const changedFiles = [...changedSet];
-    const run: MemoryReflectionRunView = {
-      id,
-      trigger,
-      startedAt,
-      finishedAt: Date.now(),
-      status: 'done',
-      summary:
-        changedFiles.length > 0
-          ? `更新了 ${changedFiles.join('、')}`
-          : '已检查增量上下文，无需改写现有记忆',
-      changedFiles,
-    };
-    this.deps.store.appendRun(run);
-    if (changedFiles.length > 0) this.deps.onChanged?.();
-    return run;
+    const saved = this.deps.store.writeDoc(relPath, cleaned, {
+      reason: 'housekeeping:topic-compact',
+      now,
+    });
+    return saved.content.length;
   }
 }
 
 const REFLECTION_SYSTEM_PROMPT = [
   '你是用户的个人长期记忆整理器。你会看到：',
-  '1) 当前已经存在于本地的四类记忆（USER.md、RULES.md、PLAYBOOK.md、topics/ 目录）',
+  '1) 当前已经存在于本地的四类记忆（USER.md、RULES.md、相关 PLAYBOOK.md 片段、topics/ 目录）',
   '2) 新增对话片段与用户纠偏/返工/任务复盘信号。',
   '',
   '请输出一个 **严格 JSON 对象**（可空字段直接省略），把真正长期有效或可复用避坑的知识合并更新到现有文件里，**严禁重复造近义词条目**：',
@@ -368,11 +808,16 @@ const REFLECTION_SYSTEM_PROMPT = [
   '  "userSections": {',
   `    "// 只包含需要更新的小节（可选值: ${USER_PROFILE_SECTIONS.join(' / ')}）；提供该小节整合去重后的完整列表": []`,
   '  },',
+  '  "userConfirm": ["本次对话再次印证但无需改字的现有 USER.md 条目原文或关键词（用于刷新鲜度）"],',
   '  "rulesRemove": ["确实过时或被用户推翻的旧铁律原文或子串"],',
   '  "rulesReplace": [{ "old": "旧铁律", "next": "替换后的更准确铁律" }],',
   '  "rulesAdd": ["仅限用户明确要求且跨任务必守的硬规则（总数<=20）"],',
+  '  "playbookRemove": ["已被证伪、环境修复或完全过时的旧避坑条目原文或子串"],',
+  '  "playbookReplace": [',
+  '    { "section": "场景分类", "old": ["旧条目1", "旧条目2"], "next": "合并或修正后的精炼避坑：避免：... → 正确做法：..." }',
+  '  ],',
   '  "playbookUpserts": [',
-  '    { "section": "场景分类(如 Windows PowerShell / 前端UI / 网络代理)", "entry": "避免：具体错误或踩坑原因 → 正确做法：具体可执行解法" }',
+  '    { "section": "优先复用已有场景分类(如 Windows PowerShell / 前端UI)", "entry": "避免：具体错误或踩坑原因 → 正确做法：具体可执行解法" }',
   '  ],',
   '  "topicUpdates": [',
   '    { "slug": "英文或中文短名", "title": "专题标题", "content": "- 长期有效的项目架构/联系人/术语事实", "mode": "append" }',
@@ -381,7 +826,10 @@ const REFLECTION_SYSTEM_PROMPT = [
   '}',
   '```',
   '',
-  '严禁写入的内容（违反会导致记忆污染）：',
+  '核心原则与禁止项（违反会导致记忆污染或过期）：',
+  '- **相对时间绝对化**：写入 USER.md / topics/ / PLAYBOOK.md 时，严禁留“昨天/今天/本周/下周/最近刚”等模糊相对词，请结合“今天日期”改写为具体月份或日期（如“2026-12 推进记忆系统优化”）。',
+  '- **状态变化即覆盖**：若对话表明用户已结束某项近期关注、更换了仓库/工具/系统或改变偏好，必须在 `userSections` 中移除/替换旧条，严禁新旧状态并存。',
+  '- **不要重复造避坑**：优先复用已有 `## 场景` 名；若新经验与下方展示的已有避坑高度相似或能修正旧避坑，优先使用 `playbookReplace` 合并改写而非 `playbookUpserts` 叠加。',
   '- 不要把「助手刚执行了某次任务」「某条指令跑通了」当成铁律或避坑；一次性的寒暄、临时状态也不要进 USER.md/RULES.md。',
   '- 严禁把助手/Router 自己猜测的运行时/沙箱/权限/授权弹窗/附件路径结论（如“bash 被硬禁用”“用户端看不到授权弹窗”“附件只传 D 盘路径”）写入 RULES.md 或 USER.md。RULES.md 只记录用户亲口明确要求的跨任务行为/输出规范（称呼、语气、排版标准等），绝不记录内部 steer_line 改道话术或单次环境排查猜想。',
   '- 若现有 RULES.md 或 USER.md 中出现已被后续工具进展推翻的过时环境/权限限制条目，应主动通过 `rulesRemove` / `userSections` 清理。',
@@ -390,53 +838,30 @@ const REFLECTION_SYSTEM_PROMPT = [
   '- 如果没有值得长期记住的变化，返回 `{}`。只输出 JSON，不要输出任何额外解释。',
 ].join('\n');
 
+const PLAYBOOK_COMPACT_SYSTEM_PROMPT = [
+  '你是避坑手册（PLAYBOOK.md）的去重合并整理器。',
+  '目标：把高度重复或同场景碎片化的条目合并精简，删掉空泛套话或明显重复的低质量条，同时**严格保留具体报错、环境条件、命令路径与可执行替代做法**。',
+  '仅输出严格 JSON（不需要改动返回 `{}`）：',
+  '```json',
+  '{',
+  '  "playbookRemove": ["空泛套话或完全重复的旧条目原文"],',
+  '  "playbookReplace": [',
+  '    { "section": "统一后的场景名", "old": ["相似旧条1", "相似旧条2"], "next": "合并后的精炼避坑：避免：... → 正确做法：..." }',
+  '  ]',
+  '}',
+  '```',
+  '要求：只合并语义明显重复的条目，绝不丢失具体报错与命令细节，不要编造新经验。',
+].join('\n');
+
+const TOPIC_COMPACT_SYSTEM_PROMPT = [
+  '你是专题笔记精简整理器。请将这份超长 Markdown 专题去重并整理结构：',
+  '- 保留 H1 标题和所有关键架构事实、路径、配置、最终决定与具体命令；',
+  '- 消除因多次追加产生的重复条和已被后续结论推翻的过时流水账；',
+  '- 禁止泛化成空洞总结，禁止编造原文没有的事实；',
+  '- 直接输出整理后的完整 Markdown 正文（以 `# ` 开头），不要输出额外解释。',
+].join('\n');
+
 export const MEMORY_REFLECTION_SYSTEM_PROMPT = REFLECTION_SYSTEM_PROMPT;
-
-function buildReflectionUserPrompt(input: {
-  userDoc: string;
-  rulesDoc: string;
-  playbookDoc: string;
-  topicNames: string[];
-  messages: readonly TranscriptMessageForReflection[];
-  signals: readonly { origin: MemorySignalOrigin; text: string; createdAt: number }[];
-  today: string;
-}): string {
-  const parts: string[] = [
-    `今天日期：${input.today}`,
-    '',
-    '### 现有 USER.md',
-    input.userDoc.trim(),
-    '',
-    '### 现有 RULES.md',
-    input.rulesDoc.trim(),
-    '',
-    '### 现有 PLAYBOOK.md',
-    input.playbookDoc.trim(),
-    '',
-    `### 现有专题目录 (topics/)`,
-    input.topicNames.length > 0 ? input.topicNames.join('、') : '（暂无）',
-  ];
-
-  if (input.signals.length > 0) {
-    parts.push(
-      '',
-      '### 新增纠偏与复盘信号（高优先级，仔细提炼规则或避坑经验）',
-      ...input.signals.map(
-        (s) => `- [${ORIGIN_LABEL[s.origin] ?? s.origin}] ${s.text}`,
-      ),
-    );
-  }
-
-  if (input.messages.length > 0) {
-    parts.push(
-      '',
-      '### 新增对话记录',
-      ...input.messages.map((m) => `${m.senderId === 'user' ? '用户' : '助手'}：${m.text.slice(0, 800)}`),
-    );
-  }
-
-  return parts.join('\n');
-}
 
 export function parseReflectionPatch(raw: string): ReflectionPatch {
   const trimmed = raw.trim();
@@ -467,6 +892,12 @@ export function parseReflectionPatch(raw: string): ReflectionPatch {
     if (Object.keys(validSections).length > 0) patch.userSections = validSections;
   }
 
+  if (Array.isArray(obj.userConfirm)) {
+    patch.userConfirm = obj.userConfirm.filter(
+      (v): v is string => typeof v === 'string' && v.trim().length > 0,
+    );
+  }
+
   if (Array.isArray(obj.rulesRemove)) {
     patch.rulesRemove = obj.rulesRemove.filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
   }
@@ -481,6 +912,28 @@ export function parseReflectionPatch(raw: string): ReflectionPatch {
   }
   if (Array.isArray(obj.rulesAdd)) {
     patch.rulesAdd = obj.rulesAdd.filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+  }
+  if (Array.isArray(obj.playbookRemove)) {
+    patch.playbookRemove = obj.playbookRemove.filter(
+      (v): v is string => typeof v === 'string' && v.trim().length > 0,
+    );
+  }
+  if (Array.isArray(obj.playbookReplace)) {
+    const validReplaces: PlaybookReplaceOp[] = [];
+    for (const entry of obj.playbookReplace) {
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      if (typeof rec.section !== 'string' || typeof rec.next !== 'string' || !rec.next.trim()) continue;
+      if (typeof rec.old === 'string' && rec.old.trim()) {
+        validReplaces.push({ section: rec.section, old: rec.old, next: rec.next });
+      } else if (Array.isArray(rec.old)) {
+        const olds = rec.old.filter((s): s is string => typeof s === 'string' && s.trim().length > 0);
+        if (olds.length > 0) {
+          validReplaces.push({ section: rec.section, old: olds, next: rec.next });
+        }
+      }
+    }
+    if (validReplaces.length > 0) patch.playbookReplace = validReplaces;
   }
   if (Array.isArray(obj.playbookUpserts)) {
     patch.playbookUpserts = obj.playbookUpserts.filter(
@@ -512,4 +965,10 @@ function extractFirstJsonObject(text: string): string | null {
   const end = text.lastIndexOf('}');
   if (start < 0 || end <= start) return null;
   return text.slice(start, end + 1);
+}
+
+function stripMarkdownFence(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = /^```(?:markdown|md)?\s*([\s\S]*?)```$/i.exec(trimmed);
+  return fenced ? fenced[1]! : trimmed;
 }

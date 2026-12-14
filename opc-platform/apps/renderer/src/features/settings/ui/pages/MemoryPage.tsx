@@ -12,6 +12,8 @@ import {
 } from 'react';
 import {
   AlertTriangle,
+  Archive,
+  ArchiveRestore,
   BookOpen,
   CalendarDays,
   ChevronLeft,
@@ -119,6 +121,7 @@ export function MemoryPage() {
   const [loadingDoc, setLoadingDoc] = useState(false);
   const [saving, setSaving] = useState(false);
   const [reflecting, setReflecting] = useState(false);
+  const [restoringArchive, setRestoringArchive] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const [pendingSwitch, setPendingSwitch] = useState<(() => Promise<void> | void) | null>(null);
 
@@ -132,6 +135,7 @@ export function MemoryPage() {
 
   // Instant search
   const [query, setQuery] = useState('');
+  const [includeArchiveSearch, setIncludeArchiveSearch] = useState(false);
   const [hits, setHits] = useState<MemorySearchHit[] | null>(null);
   const [searching, setSearching] = useState(false);
 
@@ -179,7 +183,7 @@ export function MemoryPage() {
   }, [loadMeta, openDocument]);
 
   const topicAndDailyDocs = useMemo(
-    () => docs.filter((d) => d.category === 'topic' || d.category === 'daily'),
+    () => docs.filter((d) => d.category === 'topic' || d.category === 'daily' || d.category === 'archive'),
     [docs],
   );
 
@@ -259,7 +263,7 @@ export function MemoryPage() {
     }
   };
 
-  const handleSearch = async (text: string) => {
+  const handleSearch = async (text: string, withArchive = includeArchiveSearch) => {
     setQuery(text);
     const trimmed = text.trim();
     if (!trimmed) {
@@ -270,10 +274,53 @@ export function MemoryPage() {
     if (!bridge) return;
     setSearching(true);
     try {
-      const results = await bridge.memory.search(trimmed, 10);
+      const results = await bridge.memory.search(trimmed, 10, withArchive);
       setHits(results);
     } finally {
       setSearching(false);
+    }
+  };
+
+  const handleToggleArchiveSearch = (checked: boolean) => {
+    setIncludeArchiveSearch(checked);
+    if (query.trim()) {
+      void handleSearch(query, checked);
+    }
+  };
+
+  const handleRestoreArchive = async (relPath: string) => {
+    const bridge = window.opc;
+    if (!bridge || restoringArchive || !relPath.startsWith('archive/')) return;
+    setRestoringArchive(true);
+    setNotice(null);
+    try {
+      const res = await bridge.memory.restoreArchive(relPath);
+      if (!res.ok) {
+        setNotice({ kind: 'error', text: res.reason ?? '恢复失败' });
+        return;
+      }
+      await loadMeta();
+      const target = res.targetRelPath;
+      if (target) {
+        const nextTab: MemoryTab =
+          target === 'USER.md'
+            ? 'user'
+            : target === 'RULES.md'
+              ? 'rules'
+              : target === 'PLAYBOOK.md'
+                ? 'playbook'
+                : 'topics';
+        setTab(nextTab);
+        await openDocument(target, 'preview');
+      }
+      setNotice({
+        kind: 'ok',
+        text: t('settings.memory.restoredNotice', { target: target ?? relPath }),
+      });
+    } catch (error) {
+      setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setRestoringArchive(false);
     }
   };
 
@@ -381,7 +428,9 @@ export function MemoryPage() {
     await bridge.memory.deleteDoc(relPath);
     await loadMeta();
     const remaining = docs.filter(
-      (d) => (d.category === 'topic' || d.category === 'daily') && d.relPath !== relPath,
+      (d) =>
+        (d.category === 'topic' || d.category === 'daily' || d.category === 'archive') &&
+        d.relPath !== relPath,
     );
     if (remaining[0]) {
       await openDocument(remaining[0].relPath, 'preview');
@@ -499,27 +548,77 @@ export function MemoryPage() {
       {/* Search + live status strip */}
       <div className="mb-4 space-y-2.5">
         <search className="relative block">
-          <label htmlFor={searchInputId} className="sr-only">
-            {t('settings.memory.searchPlaceholder')}
-          </label>
-          <Search
-            className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-ink-quaternary"
-            aria-hidden="true"
-          />
-          <input
-            id={searchInputId}
-            type="search"
-            value={query}
-            onChange={(e) => void handleSearch(e.target.value)}
-            placeholder={t('settings.memory.searchPlaceholder')}
-            className="w-full rounded-xl border border-line bg-surface py-2 pr-3 pl-9 text-sm text-ink placeholder:text-ink-quaternary focus:border-accent focus:outline-none"
-          />
+          <div className="flex items-center gap-1.5 rounded-xl border border-line bg-surface pr-1.5 pl-3 transition-colors focus-within:border-accent">
+            <Search
+              className="pointer-events-none size-3.5 shrink-0 text-ink-quaternary"
+              aria-hidden="true"
+            />
+            <label htmlFor={searchInputId} className="sr-only">
+              {t('settings.memory.searchPlaceholder')}
+            </label>
+            <input
+              id={searchInputId}
+              type="search"
+              value={query}
+              onChange={(e) => void handleSearch(e.target.value)}
+              placeholder={t('settings.memory.searchPlaceholder')}
+              className="min-w-0 flex-1 bg-transparent py-2 text-sm text-ink placeholder:text-ink-quaternary focus:outline-none [&::-webkit-search-cancel-button]:hidden"
+            />
+            {query ? (
+              <button
+                type="button"
+                onClick={() => void handleSearch('')}
+                aria-label={t('settings.memory.clearSearch')}
+                className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-ink-quaternary transition-colors hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+              >
+                <X className="size-3.5" aria-hidden="true" />
+              </button>
+            ) : null}
+            <span className="h-4 w-px shrink-0 bg-line" aria-hidden="true" />
+            <button
+              type="button"
+              data-testid="memory-search-archive-toggle"
+              aria-pressed={includeArchiveSearch}
+              onClick={() => handleToggleArchiveSearch(!includeArchiveSearch)}
+              className={cn(
+                'inline-flex min-h-7 shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent',
+                includeArchiveSearch
+                  ? 'bg-accent-soft font-medium text-accent-ink ring-1 ring-inset ring-accent/25'
+                  : 'text-ink-tertiary hover:bg-surface-hover hover:text-ink',
+              )}
+            >
+              <Archive className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>{t('settings.memory.includeArchive')}</span>
+              {(status?.health?.archiveDocCount ?? 0) > 0 ? (
+                <span
+                  className={cn(
+                    'font-mono text-[11px] tabular-nums',
+                    includeArchiveSearch ? 'text-accent-ink/80' : 'text-ink-quaternary',
+                  )}
+                >
+                  {status?.health?.archiveDocCount}
+                </span>
+              ) : null}
+            </button>
+          </div>
           {hits !== null ? (
             <div className="mt-1.5 overflow-hidden rounded-xl border border-line bg-surface shadow-sm">
               {searching ? (
                 <p className="px-4 py-3 text-xs text-ink-tertiary">搜索中…</p>
               ) : hits.length === 0 ? (
-                <p className="px-4 py-3 text-xs text-ink-tertiary">未找到匹配的记忆片段</p>
+                <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs text-ink-tertiary">
+                  <span>未找到匹配的记忆片段</span>
+                  {!includeArchiveSearch && (status?.health?.archiveDocCount ?? 0) > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => handleToggleArchiveSearch(true)}
+                      className="inline-flex min-h-6 items-center gap-1 rounded-md px-2 py-0.5 font-medium text-accent-ink transition-colors hover:bg-accent-soft focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+                    >
+                      <Archive className="size-3" aria-hidden="true" />
+                      {t('settings.memory.searchTryIncludeArchive')}
+                    </button>
+                  ) : null}
+                </div>
               ) : (
                 <ul className="divide-y divide-line">
                   {hits.map((hit) => (
@@ -531,6 +630,7 @@ export function MemoryPage() {
                       >
                         <div className="flex items-center justify-between gap-2 text-xs">
                           <span className="font-medium text-ink">
+                            {hit.category === 'archive' ? `[${t('settings.memory.archiveTag')}] ` : ''}
                             {hit.docTitle} · {hit.sectionTitle}
                           </span>
                           <span className="font-mono text-[11px] text-ink-quaternary">
@@ -553,6 +653,35 @@ export function MemoryPage() {
               铁律配额：<strong className="font-mono text-ink">{status?.ruleCount ?? 0}</strong> /{' '}
               {status?.maxRules ?? 20}
             </span>
+            {status?.health ? (
+              <>
+                <span>
+                  {t('settings.memory.playbookQuota')}：
+                  <strong
+                    className={cn(
+                      'font-mono',
+                      status.health.playbookCount >= status.health.softMaxPlaybook
+                        ? 'text-warning'
+                        : 'text-ink',
+                    )}
+                  >
+                    {status.health.playbookCount}
+                  </strong>{' '}
+                  / {status.health.maxPlaybook}
+                </span>
+                <span>
+                  {t('settings.memory.profileChars')}：
+                  <strong className="font-mono text-ink">{status.health.userChars}</strong> /{' '}
+                  {status.health.maxUserChars}
+                </span>
+                {status.health.archiveDocCount > 0 ? (
+                  <span>
+                    {t('settings.memory.archiveCount')}：
+                    <strong className="font-mono text-ink">{status.health.archiveDocCount}</strong>
+                  </span>
+                ) : null}
+              </>
+            ) : null}
             <span>文档数：{status?.docCount ?? docs.length}</span>
             <span>待整理信号：{status?.pendingSignals ?? 0}</span>
             {status?.lastReflectedAt ? (
@@ -737,6 +866,21 @@ export function MemoryPage() {
             mode={editorMode}
             onModeChange={setEditorMode}
             fillHeight
+            headerExtra={
+              activeRelPath.startsWith('archive/') ? (
+                <button
+                  type="button"
+                  disabled={restoringArchive || saving}
+                  onClick={() => void handleRestoreArchive(activeRelPath)}
+                  className={buttonClass.secondary}
+                >
+                  <ArchiveRestore className="size-3.5" aria-hidden="true" />
+                  {restoringArchive
+                    ? t('settings.memory.restoringArchive')
+                    : t('settings.memory.restoreArchive')}
+                </button>
+              ) : undefined
+            }
             content={content}
             dirty={dirty}
             loading={loadingDoc}
@@ -830,24 +974,30 @@ export function MemoryTopicsSidebar({
   onDelete: (relPath: string) => void;
 }) {
   const { t } = useTranslation();
-  const [page, setPage] = useState(() => pageIndexForDoc(docs, activeRelPath, pageSize));
+  const [categoryFilter, setCategoryFilter] = useState<'all' | 'topic' | 'daily' | 'archive'>('all');
+  const filteredDocs = useMemo(
+    () =>
+      categoryFilter === 'all' ? docs : docs.filter((doc) => doc.category === categoryFilter),
+    [categoryFilter, docs],
+  );
+  const [page, setPage] = useState(() => pageIndexForDoc(filteredDocs, activeRelPath, pageSize));
   const [syncedActivePath, setSyncedActivePath] = useState(activeRelPath);
   if (activeRelPath !== syncedActivePath) {
     setSyncedActivePath(activeRelPath);
-    const nextIdx = docs.findIndex((doc) => doc.relPath === activeRelPath);
+    const nextIdx = filteredDocs.findIndex((doc) => doc.relPath === activeRelPath);
     if (nextIdx >= 0) {
       setPage(Math.floor(nextIdx / pageSize));
     }
   }
 
-  const totalPages = Math.max(1, Math.ceil(docs.length / pageSize));
+  const totalPages = Math.max(1, Math.ceil(filteredDocs.length / pageSize));
   const safePage = Math.min(page, totalPages - 1);
 
-  const pageDocs = docs.slice(safePage * pageSize, (safePage + 1) * pageSize);
+  const pageDocs = filteredDocs.slice(safePage * pageSize, (safePage + 1) * pageSize);
 
   return (
     <Section
-      title={`${t('settings.memory.docsListTitle')} · ${docs.length}`}
+      title={`${t('settings.memory.docsListTitle')} · ${filteredDocs.length}`}
       className="flex h-full min-h-0 flex-col"
       action={
         <button
@@ -863,6 +1013,42 @@ export function MemoryTopicsSidebar({
       }
     >
       <div className="flex min-h-0 flex-1 flex-col p-2">
+        {docs.length > 0 ? (
+          <div
+            role="group"
+            aria-label={t('settings.memory.docsFilterAria')}
+            className="mb-2 flex shrink-0 flex-wrap gap-1 px-0.5"
+          >
+            {(
+              [
+                { id: 'all', label: t('settings.memory.docsFilterAll') },
+                { id: 'topic', label: t('settings.memory.topicTag') },
+                { id: 'daily', label: t('settings.memory.dailyTag') },
+                { id: 'archive', label: t('settings.memory.archiveTag') },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                data-testid={`memory-docs-filter-${opt.id}`}
+                aria-pressed={categoryFilter === opt.id}
+                onClick={() => {
+                  setCategoryFilter(opt.id);
+                  setPage(0);
+                }}
+                className={cn(
+                  'min-h-6 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors',
+                  categoryFilter === opt.id
+                    ? 'bg-ink text-surface'
+                    : 'bg-surface-muted/60 text-ink-secondary hover:bg-surface-hover hover:text-ink',
+                )}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        ) : null}
+
         {creatingTopic ? (
           <form onSubmit={onCreateTopic} className="mb-2 flex shrink-0 gap-1.5 p-1">
             <label htmlFor={newTopicInputId} className="sr-only">
@@ -886,7 +1072,7 @@ export function MemoryTopicsSidebar({
           </form>
         ) : null}
 
-        {docs.length === 0 ? (
+        {filteredDocs.length === 0 ? (
           <p className="flex flex-1 items-center justify-center px-2 py-6 text-center text-xs text-ink-tertiary">
             {t('settings.memory.docsEmpty')}
           </p>
@@ -898,6 +1084,7 @@ export function MemoryTopicsSidebar({
             {pageDocs.map((doc) => {
               const active = activeRelPath === doc.relPath;
               const isDaily = doc.category === 'daily';
+              const isArchive = doc.category === 'archive';
               return (
                 <li
                   key={doc.relPath}
@@ -916,7 +1103,15 @@ export function MemoryTopicsSidebar({
                     onClick={() => onSelect(doc.relPath)}
                     className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium"
                   >
-                    {isDaily ? (
+                    {isArchive ? (
+                      <Archive
+                        className={cn(
+                          'size-3.5 shrink-0',
+                          active ? 'text-accent-ink' : 'text-ink-quaternary',
+                        )}
+                        aria-hidden="true"
+                      />
+                    ) : isDaily ? (
                       <CalendarDays
                         className={cn(
                           'size-3.5 shrink-0',
@@ -937,9 +1132,11 @@ export function MemoryTopicsSidebar({
                       <div className="flex items-center justify-between gap-1.5">
                         <span className="truncate">{doc.title}</span>
                         <span className="shrink-0 rounded bg-surface-muted/80 px-1 py-px text-[10px] font-normal text-ink-tertiary">
-                          {isDaily
-                            ? t('settings.memory.dailyTag')
-                            : t('settings.memory.topicTag')}
+                          {isArchive
+                            ? t('settings.memory.archiveTag')
+                            : isDaily
+                              ? t('settings.memory.dailyTag')
+                              : t('settings.memory.topicTag')}
                         </span>
                       </div>
                       <div className="truncate font-mono text-[10px] font-normal text-ink-quaternary">

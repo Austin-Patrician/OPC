@@ -2,7 +2,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { MemoryDocCategory, MemorySearchHit } from '@opc/shared/ipc';
 import type { MarkdownMemoryStore } from './markdownMemoryStore';
-import { extractH1Title } from './markdownMemoryStore';
+import { extractH1Title, parseH2Document } from './markdownMemoryStore';
+import {
+  computeDailyDecay,
+  computeRetention,
+  entryMetaKey,
+  HALF_LIFE_PLAYBOOK_DAYS,
+  HALF_LIFE_TOPIC_DAYS,
+  topicMetaKey,
+} from './memoryLifecycle';
 
 interface IndexedChunk {
   id: string;
@@ -15,6 +23,7 @@ interface IndexedChunk {
   tokens: string[];
   tf: Map<string, number>;
   headingTokens: Set<string>;
+  metaKey?: string;
 }
 
 interface CachedFileEntry {
@@ -23,19 +32,35 @@ interface CachedFileEntry {
   chunks: IndexedChunk[];
 }
 
+export interface MemorySearchOptions {
+  categories?: readonly MemoryDocCategory[];
+  limit?: number;
+  minScore?: number;
+  includeArchive?: boolean;
+  now?: number;
+}
+
+interface ScoredChunkHit {
+  hit: MemorySearchHit;
+  metaKey?: string;
+}
+
 /**
  * Pure in-memory BM25 + CJK 2-gram + heading-boost index over `<userData>/memory/*.md`.
- * Zero SQLite dependencies; checks file `mtimeMs` on every read so external edits in
- * VS Code / Obsidian take effect immediately.
+ * Strictly read-only on `.md` files; checks `mtimeMs` on every read so external edits
+ * in VS Code / Obsidian take effect immediately.
  */
 export class MemorySearchIndex {
   private readonly cache = new Map<string, CachedFileEntry>();
 
   constructor(private readonly store: MarkdownMemoryStore) {}
 
-  refresh(): void {
+  refresh(includeArchive = false): void {
     this.store.ensureInitialized();
-    const files = this.store.listDocFiles();
+    // Prime state cache once per refresh so subsequent recall calls avoid extra reads.
+    this.store.getEntryMetaSnapshot();
+
+    const files = this.store.listDocFiles({ includeArchive });
     const activePaths = new Set<string>();
 
     for (const file of files) {
@@ -65,34 +90,38 @@ export class MemorySearchIndex {
     }
 
     for (const key of this.cache.keys()) {
+      if (!includeArchive && key.startsWith('archive/')) continue;
       if (!activePaths.has(key)) {
         this.cache.delete(key);
       }
     }
   }
 
-  search(
-    query: string,
-    options: { categories?: readonly MemoryDocCategory[]; limit?: number; minScore?: number } = {},
-  ): MemorySearchHit[] {
-    this.refresh();
-    return this.searchLoaded(query, options);
+  search(query: string, options: MemorySearchOptions = {}): MemorySearchHit[] {
+    const includeArchive =
+      Boolean(options.includeArchive) || Boolean(options.categories?.includes('archive'));
+    this.refresh(includeArchive);
+    return this.searchLoaded(query, { ...options, includeArchive }).map((item) => item.hit);
   }
 
   private searchLoaded(
     query: string,
-    options: { categories?: readonly MemoryDocCategory[]; limit?: number; minScore?: number } = {},
-  ): MemorySearchHit[] {
+    options: MemorySearchOptions = {},
+  ): ScoredChunkHit[] {
     const cleanQuery = query.trim();
     if (!cleanQuery) return [];
 
     const limit = options.limit ?? 8;
     const minScore = options.minScore ?? 0.3;
+    const includeArchive = Boolean(options.includeArchive);
     const allowed = options.categories ? new Set(options.categories) : null;
+    const now = options.now ?? Date.now();
+    const entryMeta = this.store.getEntryMetaSnapshot();
 
     const allChunks: IndexedChunk[] = [];
     for (const entry of this.cache.values()) {
       for (const chunk of entry.chunks) {
+        if (!includeArchive && chunk.category === 'archive') continue;
         if (!allowed || allowed.has(chunk.category)) {
           allChunks.push(chunk);
         }
@@ -120,7 +149,7 @@ export class MemorySearchIndex {
     const k1 = 1.5;
     const b = 0.75;
     const queryLower = cleanQuery.toLowerCase();
-    const scored: MemorySearchHit[] = [];
+    const scored: ScoredChunkHit[] = [];
 
     for (const chunk of allChunks) {
       let score = 0;
@@ -142,72 +171,200 @@ export class MemorySearchIndex {
       }
 
       if (queryLower.length >= 2) {
-        if (chunk.sectionTitle.toLowerCase().includes(queryLower) || chunk.docTitle.toLowerCase().includes(queryLower)) {
+        if (
+          chunk.sectionTitle.toLowerCase().includes(queryLower) ||
+          chunk.docTitle.toLowerCase().includes(queryLower)
+        ) {
           score += 2.5;
         } else if (chunk.body.toLowerCase().includes(queryLower)) {
           score += 1.5;
         }
       }
 
+      if (score <= 0) continue;
+
+      // Apply cognitive lifecycle weighting while keeping BM25 relevance dominant.
+      if (chunk.category === 'daily') {
+        score *= computeDailyDecay(chunk.relPath, now, chunk.updatedAt);
+      } else if (chunk.category === 'playbook') {
+        const meta = chunk.metaKey ? entryMeta[chunk.metaKey] : undefined;
+        const retention = meta
+          ? computeRetention(meta, HALF_LIFE_PLAYBOOK_DAYS, now)
+          : 1;
+        score *= 0.85 + 0.4 * retention;
+      } else if (chunk.category === 'topic') {
+        const meta = chunk.metaKey ? entryMeta[chunk.metaKey] : undefined;
+        const retention = computeRetention(
+          meta ?? { lastTouchedAt: chunk.updatedAt, hits: 0 },
+          HALF_LIFE_TOPIC_DAYS,
+          now,
+        );
+        score *= 0.9 + 0.25 * retention;
+      } else if (chunk.category === 'archive') {
+        score *= 0.85;
+      }
+
       if (score < minScore) continue;
       scored.push({
-        id: chunk.id,
-        relPath: chunk.relPath,
-        category: chunk.category,
-        docTitle: chunk.docTitle,
-        sectionTitle: chunk.sectionTitle,
-        snippet: compactSnippet(chunk.body),
-        score: Number(score.toFixed(3)),
-        updatedAt: chunk.updatedAt,
+        ...(chunk.metaKey ? { metaKey: chunk.metaKey } : {}),
+        hit: {
+          id: chunk.id,
+          relPath: chunk.relPath,
+          category: chunk.category,
+          docTitle: chunk.docTitle,
+          sectionTitle: chunk.sectionTitle,
+          snippet: compactSnippet(chunk.body, chunk.category === 'playbook' ? 360 : 280),
+          score: Number(score.toFixed(3)),
+          updatedAt: chunk.updatedAt,
+        },
       });
     }
 
-    scored.sort((a, bHit) => bHit.score - a.score || bHit.updatedAt - a.updatedAt);
+    scored.sort(
+      (a, bHit) => bHit.hit.score - a.hit.score || bHit.hit.updatedAt - a.hit.updatedAt,
+    );
     return scored.slice(0, limit);
   }
 
-  matchPlaybook(query: string, limit = 4): MemorySearchHit[] {
+  matchPlaybook(query: string, limit = 4, now = Date.now()): MemorySearchHit[] {
     return this.search(query, {
       categories: ['playbook'],
       limit,
       minScore: 0.45,
+      includeArchive: false,
+      now,
     });
   }
 
-  recallForRouter(query: string): {
+  recallForRouter(
+    query: string,
+    now = Date.now(),
+  ): {
     playbook: MemorySearchHit[];
     snippets: MemorySearchHit[];
   } {
-    this.refresh();
-    const playbook = this.searchLoaded(query, {
+    this.refresh(false);
+    const playbookRows = this.searchLoaded(query, {
       categories: ['playbook'],
       limit: 2,
       minScore: 0.45,
+      includeArchive: false,
+      now,
     });
-    const snippets = this.searchLoaded(query, {
+    const snippetRows = this.searchLoaded(query, {
       categories: ['topic', 'daily', 'user'],
       limit: 3,
       minScore: 0.45,
+      includeArchive: false,
+      now,
     });
-    return { playbook, snippets };
+    const hitKeys = [...playbookRows, ...snippetRows]
+      .map((row) => row.metaKey)
+      .filter((key): key is string => Boolean(key));
+    if (hitKeys.length > 0) {
+      this.store.recordRecallHits(hitKeys, now);
+    }
+    return {
+      playbook: playbookRows.map((row) => row.hit),
+      snippets: snippetRows.map((row) => row.hit),
+    };
   }
 
-  recallForWorker(query: string): {
+  recallForWorker(
+    query: string,
+    now = Date.now(),
+  ): {
     playbook: MemorySearchHit[];
     topics: MemorySearchHit[];
   } {
-    this.refresh();
-    const playbook = this.searchLoaded(query, {
+    this.refresh(false);
+    const playbookRows = this.searchLoaded(query, {
       categories: ['playbook'],
       limit: 4,
       minScore: 0.45,
+      includeArchive: false,
+      now,
     });
-    const topics = this.searchLoaded(query, {
+    const topicRows = this.searchLoaded(query, {
       categories: ['topic'],
       limit: 3,
       minScore: 0.45,
+      includeArchive: false,
+      now,
     });
-    return { playbook, topics };
+    const hitKeys = [...playbookRows, ...topicRows]
+      .map((row) => row.metaKey)
+      .filter((key): key is string => Boolean(key));
+    if (hitKeys.length > 0) {
+      this.store.recordRecallHits(hitKeys, now);
+    }
+    return {
+      playbook: playbookRows.map((row) => row.hit),
+      topics: topicRows.map((row) => row.hit),
+    };
+  }
+
+  /**
+   * Selects up to `limit` most relevant active `PLAYBOOK.md` entries for incremental
+   * reflection, preventing whole-file prompt bloat as PLAYBOOK grows.
+   */
+  selectRelevantPlaybookForReflection(
+    query: string,
+    limit = 12,
+    now = Date.now(),
+  ): Array<{ section: string; entry: string; hits: number; lastTouchedAt: number }> {
+    const allEntries = this.store.listPlaybookEntriesWithMeta(now);
+    if (allEntries.length <= limit) {
+      return allEntries.map((item) => ({
+        section: item.section,
+        entry: item.entry,
+        hits: item.meta.hits,
+        lastTouchedAt: item.meta.lastTouchedAt,
+      }));
+    }
+
+    this.refresh(false);
+    const rows = this.searchLoaded(query, {
+      categories: ['playbook'],
+      limit,
+      minScore: 0.15,
+      includeArchive: false,
+      now,
+    });
+
+    const metaByKey = new Map(allEntries.map((item) => [item.key, item]));
+    const selected: Array<{ section: string; entry: string; hits: number; lastTouchedAt: number }> = [];
+    const seenKeys = new Set<string>();
+
+    for (const row of rows) {
+      if (!row.metaKey || seenKeys.has(row.metaKey)) continue;
+      const matched = metaByKey.get(row.metaKey);
+      if (!matched) continue;
+      seenKeys.add(row.metaKey);
+      selected.push({
+        section: matched.section,
+        entry: matched.entry,
+        hits: matched.meta.hits,
+        lastTouchedAt: matched.meta.lastTouchedAt,
+      });
+    }
+
+    if (selected.length < limit) {
+      const recentFallback = [...allEntries]
+        .filter((item) => !seenKeys.has(item.key))
+        .sort((a, b) => b.meta.lastTouchedAt - a.meta.lastTouchedAt);
+      for (const item of recentFallback) {
+        if (selected.length >= limit) break;
+        selected.push({
+          section: item.section,
+          entry: item.entry,
+          hits: item.meta.hits,
+          lastTouchedAt: item.meta.lastTouchedAt,
+        });
+      }
+    }
+
+    return selected;
   }
 
   readByRef(rawRef: string): string | null {
@@ -235,7 +392,29 @@ export class MemorySearchIndex {
       }
     }
 
-    this.refresh();
+    if (detail.relPath === 'PLAYBOOK.md' || detail.relPath === 'archive/PLAYBOOK.md') {
+      const parsed = parseH2Document(detail.content, '');
+      const indexedMatch = /^(.+)#(\d+)$/.exec(anchor);
+      const secQuery = (indexedMatch ? indexedMatch[1]! : anchor).trim().toLowerCase();
+      const bulletIndex = indexedMatch ? Number(indexedMatch[2]) - 1 : null;
+
+      for (const [sec, lines] of parsed.sections.entries()) {
+        if (sec.toLowerCase() === secQuery || sec.toLowerCase().includes(secQuery)) {
+          const bodyLines = lines
+            .map((line) => line.trim())
+            .filter((line) => line && !line.startsWith('<!--'));
+          if (bulletIndex !== null) {
+            const bullets = bodyLines.filter((line) => /^[-*]\s+/.test(line));
+            if (bulletIndex >= 0 && bulletIndex < bullets.length) {
+              return `## ${sec}\n${bullets[bulletIndex]}`;
+            }
+          }
+          return `## ${sec}\n${bodyLines.join('\n')}`;
+        }
+      }
+    }
+
+    this.refresh(detail.relPath.startsWith('archive/'));
     const cached = this.cache.get(detail.relPath);
     if (cached) {
       const found = cached.chunks.find(
@@ -274,19 +453,68 @@ function parseMarkdownChunks(
   if (current.lines.length > 0) rawSections.push(current);
 
   const chunks: IndexedChunk[] = [];
-  for (const section of rawSections) {
-    const cleanedBody = section.lines
-      .filter((line) => !line.trim().startsWith('<!--'))
-      .join('\n')
-      .trim();
-    if (!cleanedBody) continue;
+  const isPlaybookDoc = relPath === 'PLAYBOOK.md' || relPath === 'archive/PLAYBOOK.md';
 
-    const tokens = tokenizeForSearch(cleanedBody);
-    const tf = new Map<string, number>();
-    for (const token of tokens) {
-      tf.set(token, (tf.get(token) ?? 0) + 1);
-    }
+  for (const section of rawSections) {
+    const visibleLines = section.lines
+      .map((line) => line.trim())
+      .filter((line) => Boolean(line) && !line.startsWith('<!--'));
+    if (visibleLines.length === 0) continue;
+
     const headingTokens = new Set(tokenizeForSearch(`${docTitle} ${section.title}`));
+
+    if (isPlaybookDoc) {
+      let bulletIdx = 0;
+      const nonBulletLines: string[] = [];
+
+      for (const line of visibleLines) {
+        const bulletMatch = /^[-*]\s+(.+)$/.exec(line);
+        if (bulletMatch && bulletMatch[1]!.trim()) {
+          bulletIdx += 1;
+          const entryText = bulletMatch[1]!.trim();
+          const tokens = tokenizeForSearch(entryText);
+          const tf = buildTermFreq(tokens);
+          chunks.push({
+            id: `memory:${relPath}#${section.title}#${bulletIdx}`,
+            relPath,
+            category,
+            docTitle,
+            sectionTitle: section.title,
+            body: entryText,
+            updatedAt,
+            tokens,
+            tf,
+            headingTokens,
+            ...(relPath === 'PLAYBOOK.md'
+              ? { metaKey: entryMetaKey('PLAYBOOK.md', section.title, entryText) }
+              : {}),
+          });
+        } else {
+          nonBulletLines.push(line);
+        }
+      }
+
+      if (nonBulletLines.length > 0) {
+        const cleanedBody = nonBulletLines.join('\n').trim();
+        const tokens = tokenizeForSearch(cleanedBody);
+        chunks.push({
+          id: `memory:${relPath}#${section.title}`,
+          relPath,
+          category,
+          docTitle,
+          sectionTitle: section.title,
+          body: cleanedBody,
+          updatedAt,
+          tokens,
+          tf: buildTermFreq(tokens),
+          headingTokens,
+        });
+      }
+      continue;
+    }
+
+    const cleanedBody = visibleLines.join('\n').trim();
+    const tokens = tokenizeForSearch(cleanedBody);
     const id =
       section.title === docTitle
         ? `memory:${relPath}`
@@ -301,11 +529,20 @@ function parseMarkdownChunks(
       body: cleanedBody,
       updatedAt,
       tokens,
-      tf,
+      tf: buildTermFreq(tokens),
       headingTokens,
+      ...(category === 'topic' ? { metaKey: topicMetaKey(relPath) } : {}),
     });
   }
   return chunks;
+}
+
+function buildTermFreq(tokens: readonly string[]): Map<string, number> {
+  const tf = new Map<string, number>();
+  for (const token of tokens) {
+    tf.set(token, (tf.get(token) ?? 0) + 1);
+  }
+  return tf;
 }
 
 export function tokenizeForSearch(raw: string): string[] {

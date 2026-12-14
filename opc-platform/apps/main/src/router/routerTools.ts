@@ -231,6 +231,7 @@ export function createRouterTools(deps: RouterToolDeps) {
           '',
           '## 你要记得',
           '你的系统上下文里每轮都带有用户画像（USER.md）、长期铁律（RULES.md）和专题目录，输入里也会自动附带相关的避坑提醒（PLAYBOOK.md）与专题片段。',
+          '用户画像（USER.md）是历史记录，若与用户当前最新表述或实时环境冲突，一律以当前事实为准，并及时用 remember（使用相同 subject）覆盖旧值或用 forget_memory 撤掉已失效条目。',
           '听到用户明确说“以后都这样”“别再做 X”时，用 remember 记下来；发现某条规则过时或用户否决时，先 recall_memory 查出引用 id（如 memory:RULES.md#1），再 forget_memory。',
           '遇到与专题/过往经历相关但当前输入未附带的细节，主动用 recall_memory 或 recall 读取（memory:topics/<slug>.md 等），不要用猜测填空。',
           '输入或系统段里如果带着“工作台的规矩”与“长期铁律”，那是长期有效的约定，优先于你的临时判断。',

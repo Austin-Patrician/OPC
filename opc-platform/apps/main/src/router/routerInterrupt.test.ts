@@ -236,7 +236,7 @@ describe('RouterSession 死分支裁剪、完成折叠与上下文体检', () =>
     expect(env.onTurnCalls).toEqual([{ ok: false, error: expect.stringContaining('provider_error') }]);
   });
 
-  it('collapseThreadTurns 将已结束工作线的轮次折叠为 1 行摘要', async () => {
+  it('collapseThreadTurns 将已结束工作线的轮次折叠为 1 行摘要，并在低于 minUsageRatio 水位时跳过以保护前缀缓存', async () => {
     const env = fakeSession();
     const running = env.session.deliver('处理 th-99');
     await new Promise((resolve) => setImmediate(resolve));
@@ -244,6 +244,18 @@ describe('RouterSession 死分支裁剪、完成折叠与上下文体检', () =>
     env.finishOk();
     await running;
 
+    // 低水位时传 minUsageRatio: 0.35 应跳过原地改写，保留前缀缓存
+    const skipped = await env.session.collapseThreadTurns('th-99', '产出 report.md', {
+      minUsageRatio: 0.35,
+    });
+    expect(skipped).toBe(0);
+    expect(
+      env.submitted.some(
+        (item) => (item as { entry?: { data?: { reason?: string } } }).entry?.data?.reason === 'thread_collapse',
+      ),
+    ).toBe(false);
+
+    // 不设门槛（或水位达标）时正常折叠
     const collapsed = await env.session.collapseThreadTurns('th-99', '产出 report.md');
     expect(collapsed).toBe(2);
 

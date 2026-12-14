@@ -398,12 +398,14 @@ const bridge: OpcBridge = {
       ipcRenderer.invoke(IPC.memory.writeDoc, relPath, content),
     deleteDoc: (relPath: string) =>
       ipcRenderer.invoke(IPC.memory.deleteDoc, relPath),
-    search: (query: string, limit?: number) =>
-      ipcRenderer.invoke(IPC.memory.search, query, limit),
+    search: (query: string, limit?: number, includeArchive?: boolean) =>
+      ipcRenderer.invoke(IPC.memory.search, query, limit, includeArchive),
     reflectNow: () => ipcRenderer.invoke(IPC.memory.reflectNow),
     listSnapshots: () => ipcRenderer.invoke(IPC.memory.listSnapshots),
     rollbackSnapshot: (snapshotId: string) =>
       ipcRenderer.invoke(IPC.memory.rollbackSnapshot, snapshotId),
+    restoreArchive: (relPath: string) =>
+      ipcRenderer.invoke(IPC.memory.restoreArchive, relPath),
     openFolder: () => ipcRenderer.invoke(IPC.memory.openFolder),
     status: () => ipcRenderer.invoke(IPC.memory.status),
   },
