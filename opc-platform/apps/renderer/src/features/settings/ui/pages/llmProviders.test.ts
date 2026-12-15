@@ -192,4 +192,51 @@ describe('buildLlmProviders', () => {
     expect(entries.map((entry) => entry.id)).toEqual(['wordless', 'anthropic', 'openai']);
     expect(entries[0]).toMatchObject({ group: 'default', baseUrl: 'https://newapi.20250230.xyz/v1' });
   });
+
+  it('overlays stored per-model api overrides onto catalog rows and aggregates active apis on custom relays', () => {
+    const wordless = catalogProvider({
+      id: 'wordless',
+      apis: ['openai-completions'],
+      models: [chatModel({ id: 'claude-sonnet-4-6', api: 'openai-completions' })],
+    });
+    const customRelay = provider([
+      stored({ id: 'deepseek-v4.1-flash', api: 'openai-completions' }),
+      stored({ id: 'claude-sonnet-4-6', api: 'anthropic-messages' }),
+    ]);
+
+    const entries = buildLlmProviders(
+      [wordless],
+      [
+        provider([stored({ id: 'claude-sonnet-4-6', api: 'anthropic-messages' })], {
+          id: 'wordless',
+          isCustom: false,
+        }),
+        customRelay,
+      ],
+      noMeta,
+    );
+
+    const wl = entries.find((entry) => entry.id === 'wordless');
+    expect(wl?.models.find((model) => model.id === 'claude-sonnet-4-6')?.api).toBe('anthropic-messages');
+    expect(wl?.apis).toContain('anthropic-messages');
+
+    const relay = entries.find((entry) => entry.id === 'custom-relay');
+    expect(relay?.apis).toEqual(['openai-completions', 'anthropic-messages']);
+    expect(relay?.models.find((model) => model.id === 'claude-sonnet-4-6')?.api).toBe('anthropic-messages');
+  });
+
+  it('propagates supportsOauth from catalog entries and sets false for custom providers', () => {
+    const entries = buildLlmProviders(
+      [
+        catalogProvider({ id: 'openai-codex', supportsOauth: true }),
+        catalogProvider({ id: 'deepseek', supportsOauth: false }),
+      ],
+      [provider([stored()], { id: 'custom-relay' })],
+      noMeta,
+    );
+
+    expect(entries.find((entry) => entry.id === 'openai-codex')?.supportsOauth).toBe(true);
+    expect(entries.find((entry) => entry.id === 'deepseek')?.supportsOauth).toBe(false);
+    expect(entries.find((entry) => entry.id === 'custom-relay')?.supportsOauth).toBe(false);
+  });
 });

@@ -136,6 +136,8 @@ export function useModels() {
     setRouterThinking: (level: string | null) => run(() => bridge?.setRouterThinking(level)),
     setModels: (providerId: string, models: ModelOption[]) =>
       run(() => bridge?.setModels(providerId, models)),
+    setModelApi: (providerId: string, modelId: string, api: string) =>
+      run(() => bridge?.setModelApi(providerId, modelId, api)),
     applyBuiltinPricing: async (providerId: string) => {
       try {
         const result = await bridge?.applyBuiltinPricing(providerId);

@@ -1,8 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Brain, ChevronDown, Eye, KeyRound, Loader2, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { CatalogModel, ModelOption, ProviderDraft } from '@opc/shared/domain';
-import { WORDLESS_PROVIDER_ID, isChatModelEnabled } from '@opc/shared/domain';
+import {
+  CHAT_PROTOCOLS,
+  PRIMARY_CHAT_PROTOCOLS,
+  WORDLESS_PROVIDER_ID,
+  inferNativeChatProtocol,
+  isChatModelEnabled,
+} from '@opc/shared/domain';
 import { useModels } from '@/features/models/model/useModels';
 import { useCatalog } from '@/features/models/model/useCatalog';
 import { useModelToggle } from '@/features/settings/model/useModelToggle';
@@ -16,6 +22,7 @@ import {
 import { providerIconUrl } from '@/shared/providers/visuals';
 import { ProviderMark } from '@/shared/ui/ProviderMark';
 import { ModelPicker, pickerGroups } from '@/shared/ui/ModelPicker';
+import { Select } from '@/shared/ui/Select';
 import { cn } from '@/shared/lib/cn';
 import {
   buttonClass,
@@ -24,6 +31,7 @@ import {
   Section,
   SecretField,
   Segmented,
+  SelectField,
   StatusBadge,
   TextField,
   Toggle,
@@ -47,12 +55,29 @@ type PriceField = (typeof ALL_PRICE_FIELDS)[number];
 const EMPTY_MODEL_DRAFT = {
   id: '',
   name: '',
+  api: '',
   contextWindow: '',
   input: '',
   output: '',
   cacheRead: '',
   cacheWrite: '',
 };
+
+const CHAT_PROTOCOL_SET: ReadonlySet<string> = new Set(CHAT_PROTOCOLS);
+
+/** Builds ordered chat protocol options for a model row: 4 primary protocols first, plus any specialized protocol in use. */
+function protocolOptionsFor(currentApi: string, providerApis: readonly string[]): string[] {
+  const options: string[] = [...PRIMARY_CHAT_PROTOCOLS];
+  for (const candidate of [...providerApis, currentApi]) {
+    if (candidate && CHAT_PROTOCOL_SET.has(candidate) && !options.includes(candidate)) {
+      options.push(candidate);
+    }
+  }
+  if (currentApi && !options.includes(currentApi)) {
+    options.push(currentApi);
+  }
+  return options;
+}
 
 /**
  * A catalog row in the stored shape. Speech and classifier ids never reach this
@@ -80,37 +105,60 @@ function toStoredModel(model: CatalogModel): ModelOption {
  * with the model list rendered as a table whose price columns are prefilled from
  * pi and editable per model.
  */
+/** Module-level fallback cache when a catalog entry omits `supportsOauth` (e.g. test mocks). */
+const oauthSupportCache = new Map<string, boolean>();
+
 /** OAuth only exists for a few providers; the rest log in with an API key. */
 function OauthSection({
   providerId,
+  knownSupported,
   onAuthChanged,
 }: {
   providerId: string;
+  knownSupported?: boolean;
   onAuthChanged: () => void | Promise<void>;
 }) {
   const { t } = useTranslation();
-  const [supported, setSupported] = useState<boolean | null>(null);
+  const [fetched, setFetched] = useState<{ providerId: string; value: boolean } | null>(null);
+
+  const supported =
+    knownSupported !== undefined
+      ? knownSupported
+      : oauthSupportCache.has(providerId)
+        ? oauthSupportCache.get(providerId)!
+        : fetched?.providerId === providerId
+          ? fetched.value
+          : null;
 
   useEffect(() => {
+    if (knownSupported !== undefined || oauthSupportCache.has(providerId)) return;
     let alive = true;
-    setSupported(null);
     void window.opc?.models
       .supportsOauth(providerId)
       .then((value) => {
-        if (alive) setSupported(value);
+        oauthSupportCache.set(providerId, value);
+        if (alive) setFetched({ providerId, value });
       })
       .catch(() => {
-        if (alive) setSupported(false);
+        oauthSupportCache.set(providerId, false);
+        if (alive) setFetched({ providerId, value: false });
       });
     return () => {
       alive = false;
     };
-  }, [providerId]);
+  }, [providerId, knownSupported]);
 
-  if (supported === null) return null;
+  if (supported === null) {
+    // Reserve the single-line height while resolving so Base URL and the model table never jump.
+    return (
+      <p aria-hidden="true" className="invisible min-h-4 text-xs">
+        &nbsp;
+      </p>
+    );
+  }
   if (!supported) {
     return (
-      <p data-testid="apikey-only" className="text-xs text-ink-quaternary">
+      <p data-testid="apikey-only" className="min-h-4 text-xs text-ink-quaternary">
         {t('settings.llm.apiKeyOnly')}
       </p>
     );
@@ -123,17 +171,26 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
   const models = useModels();
   const { catalog, loading } = useCatalog();
   const [query, setQuery] = useState('');
+  const [modelQuery, setModelQuery] = useState('');
+  const [enabledOnly, setEnabledOnly] = useState(false);
   const [selectedId, setSelectedId] = useState<string>(() => initialProviderId ?? '');
   const [keyDraft, setKeyDraft] = useState('');
   const [savedKey, setSavedKey] = useState('');
   const [baseUrlDraft, setBaseUrlDraft] = useState('');
+  const [providerApiDraft, setProviderApiDraft] = useState('');
   const [iconDraft, setIconDraft] = useState('');
   const [iconDialogOpen, setIconDialogOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [priceDraft, setPriceDraft] = useState<Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number }>>({});
+  const [apiDraft, setApiDraft] = useState<Record<string, string>>({});
   const [customOpen, setCustomOpen] = useState(false);
   const [customModel, setCustomModel] = useState(EMPTY_MODEL_DRAFT);
+  const [customApiTouched, setCustomApiTouched] = useState(false);
   const customRowRef = useRef<HTMLTableRowElement>(null);
+  const detailBodyRef = useRef<HTMLDivElement>(null);
+  const tableScrollRef = useRef<HTMLDivElement>(null);
+  const keyCacheRef = useRef<Map<string, string>>(new Map());
+  const prevProviderIdRef = useRef<string | undefined>(undefined);
   const [customError, setCustomError] = useState<string | null>(null);
   const [modelNotice, setModelNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -186,6 +243,12 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
   const selected = providers.find((provider) => provider.id === selectedId) ?? providers[0];
   const selectedConfig = selected ? configured.get(selected.id) : undefined;
   const chatModels = selected?.models.filter((model) => model.type === 'chat') ?? [];
+  const headerApis = useMemo(() => {
+    if (!selected) return { visible: [] as string[], hidden: [] as string[] };
+    const chatApis = selected.apis.filter((api) => CHAT_PROTOCOL_SET.has(api));
+    const list = chatApis.length > 0 ? chatApis : selected.apis;
+    return { visible: list.slice(0, 2), hidden: list.slice(2) };
+  }, [selected]);
   const statusOf = (providerId: string) => {
     const config = configured.get(providerId);
     if (!config) return { tone: 'gray' as const, label: t('settings.llm.unconfigured') };
@@ -295,44 +358,105 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
     ? new Map(selectedConfig.models.map((model) => [model.id, model]))
     : new Map<string, ModelOption>();
 
-  // Load the stored key lazily per selection: the field is always shown masked,
-  // and the eye reveals it without a round-trip.
+  // Load the stored key lazily per selection, using a per-provider cache so
+  // switching between providers does not trigger stale-frame flashes or extra
+  // full-table re-renders for unconfigured providers.
   const activeProviderId = selected?.id;
+  const activeHasKey = Boolean(selectedConfig?.hasKey);
   const selectedBaseUrl = selected?.baseUrl;
-  useEffect(() => {
-    let alive = true;
-    setKeyDraft('');
-    setSavedKey('');
-    if (activeProviderId) {
-      void window.opc?.models
-        .getKey(activeProviderId, 'llm')
-        .then((key) => {
-          if (alive) {
-            setKeyDraft(key);
-            setSavedKey(key);
-          }
-        })
-        .catch(() => {});
-    }
-    return () => {
-      alive = false;
-    };
-  }, [activeProviderId]);
-
-  useEffect(() => setBaseUrlDraft(selectedBaseUrl ?? ''), [activeProviderId, selectedBaseUrl]);
-
+  const selectedProviderApi = selectedConfig?.api ?? selected?.apis[0] ?? 'openai-completions';
   const selectedIcon = selectedConfig?.icon;
-  useEffect(() => setIconDraft(selectedIcon ?? ''), [activeProviderId, selectedIcon]);
 
-  // A half-filled draft belongs to the provider it was started on.
-  useEffect(() => {
+  const selectProvider = (nextId: string) => {
+    if (nextId === activeProviderId) return;
+    const nextProvider = providers.find((provider) => provider.id === nextId);
+    const nextConfig = nextProvider ? configured.get(nextProvider.id) : undefined;
+    const cachedKey = nextConfig?.hasKey ? (keyCacheRef.current.get(nextId) ?? '') : '';
+    prevProviderIdRef.current = nextId;
+    setSelectedId(nextId);
+    setKeyDraft(cachedKey);
+    setSavedKey(cachedKey);
+    setBaseUrlDraft(nextProvider?.baseUrl ?? '');
+    setProviderApiDraft(nextConfig?.api ?? nextProvider?.apis[0] ?? 'openai-completions');
+    setIconDraft(nextConfig?.icon ?? '');
+    setModelQuery('');
+    setEnabledOnly(false);
     setCustomOpen(false);
     setCustomModel(EMPTY_MODEL_DRAFT);
+    setCustomApiTouched(false);
     setCustomError(null);
+    setModelNotice(null);
     setPriceDraft({});
+    setApiDraft({});
     setSaveError(null);
     setSavedNotice(false);
     setIconDialogOpen(false);
+  };
+
+  useEffect(() => {
+    if (activeProviderId === prevProviderIdRef.current) return;
+    prevProviderIdRef.current = activeProviderId;
+    const cachedKey = activeProviderId && activeHasKey ? (keyCacheRef.current.get(activeProviderId) ?? '') : '';
+    setKeyDraft(cachedKey);
+    setSavedKey(cachedKey);
+    setBaseUrlDraft(selectedBaseUrl ?? '');
+    setProviderApiDraft(selectedProviderApi);
+    setIconDraft(selectedIcon ?? '');
+    setModelQuery('');
+    setEnabledOnly(false);
+    setCustomOpen(false);
+    setCustomModel(EMPTY_MODEL_DRAFT);
+    setCustomApiTouched(false);
+    setCustomError(null);
+    setModelNotice(null);
+    setPriceDraft({});
+    setApiDraft({});
+    setSaveError(null);
+    setSavedNotice(false);
+    setIconDialogOpen(false);
+  }, [activeProviderId, activeHasKey, selectedBaseUrl, selectedProviderApi, selectedIcon]);
+
+  useEffect(() => {
+    let alive = true;
+    if (!activeProviderId) return () => { alive = false; };
+    if (!activeHasKey) {
+      keyCacheRef.current.delete(activeProviderId);
+      setSavedKey((previous) => (previous === '' ? previous : ''));
+      setKeyDraft((previous) => (previous === '' ? previous : ''));
+      return () => { alive = false; };
+    }
+    void window.opc?.models
+      .getKey(activeProviderId, 'llm')
+      .then((key) => {
+        keyCacheRef.current.set(activeProviderId, key);
+        if (!alive) return;
+        setSavedKey((previous) => (previous === key ? previous : key));
+        setKeyDraft((previous) => (previous === key ? previous : key));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [activeProviderId, activeHasKey]);
+
+  useEffect(() => {
+    setBaseUrlDraft((previous) => (previous === (selectedBaseUrl ?? '') ? previous : (selectedBaseUrl ?? '')));
+  }, [selectedBaseUrl]);
+  useEffect(() => {
+    setProviderApiDraft((previous) => (previous === selectedProviderApi ? previous : selectedProviderApi));
+  }, [selectedProviderApi]);
+  useEffect(() => {
+    setIconDraft((previous) => (previous === (selectedIcon ?? '') ? previous : (selectedIcon ?? '')));
+  }, [selectedIcon]);
+
+  // Reset detail & table scroll position synchronously before paint so switching
+  // away from a scrolled long model list never flashes the previous scroll offset.
+  useLayoutEffect(() => {
+    if (detailBodyRef.current) detailBodyRef.current.scrollTop = 0;
+    if (tableScrollRef.current) {
+      tableScrollRef.current.scrollTop = 0;
+      tableScrollRef.current.scrollLeft = 0;
+    }
   }, [activeProviderId]);
 
   // The draft row lives at the bottom of a scrollable table: bring it into view,
@@ -354,31 +478,76 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
     );
   };
 
+  const apiOf = (model: CatalogModel) =>
+    apiDraft[model.id] ?? storedById.get(model.id)?.api ?? model.api ?? selectedProviderApi;
+
+  const modelNeedle = modelQuery.trim().toLowerCase();
+  const isFilteringModels = Boolean(modelNeedle) || enabledOnly;
+  const filteredChatModels = chatModels.filter((model) => {
+    if (enabledOnly) {
+      const enabled = rowToggles.checkedOf(
+        `${selected?.id ?? ''}:${model.id}`,
+        isChatModelEnabled(storedById.get(model.id) ?? {}),
+      );
+      if (!enabled) return false;
+    }
+    if (!modelNeedle) return true;
+    return (
+      model.name.toLowerCase().includes(modelNeedle) ||
+      model.id.toLowerCase().includes(modelNeedle) ||
+      apiOf(model).toLowerCase().includes(modelNeedle)
+    );
+  });
+
   // Everything in the detail panel is a draft until the single Save button runs:
-  // key, base URL, price cells and the pending custom-model row.
-  const customRowFilled = Object.values(customModel).some((value) => value.trim() !== '');
+  // key, base URL, provider/model protocols, price cells and the pending custom-model row.
+  const customRowFilled = [
+    customModel.id,
+    customModel.name,
+    customModel.contextWindow,
+    customModel.input,
+    customModel.output,
+    customModel.cacheRead,
+    customModel.cacheWrite,
+  ].some((value) => value.trim() !== '');
   const keyDirty = Boolean(selected) && keyDraft !== savedKey;
   const baseUrlDirty =
     Boolean(selectedConfig?.isCustom) && baseUrlDraft.trim() !== (selectedBaseUrl ?? '').trim();
+  const providerApiDirty =
+    Boolean(selectedConfig?.isCustom) &&
+    providerApiDraft.trim() !== '' &&
+    providerApiDraft !== (selectedConfig?.api ?? selectedProviderApi);
   const iconDirty =
     Boolean(selectedConfig?.isCustom) && iconDraft !== (selectedConfig?.icon ?? '');
   const pricesDirty = Object.keys(priceDraft).length > 0;
-  const dirty = keyDirty || baseUrlDirty || iconDirty || pricesDirty || (customOpen && customRowFilled);
+  const apisDirty = Object.keys(apiDraft).length > 0;
+  const dirty =
+    keyDirty ||
+    baseUrlDirty ||
+    providerApiDirty ||
+    iconDirty ||
+    pricesDirty ||
+    apisDirty ||
+    (customOpen && customRowFilled);
 
   const cancelCustomModel = () => {
     setCustomOpen(false);
     setCustomModel(EMPTY_MODEL_DRAFT);
+    setCustomApiTouched(false);
     setCustomError(null);
   };
 
   const discardChanges = () => {
     setKeyDraft(savedKey);
     setBaseUrlDraft(selectedBaseUrl ?? '');
+    setProviderApiDraft(selectedProviderApi);
     setIconDraft(selectedConfig?.icon ?? '');
     setIconDialogOpen(false);
     setPriceDraft({});
+    setApiDraft({});
     setCustomOpen(false);
     setCustomModel(EMPTY_MODEL_DRAFT);
+    setCustomApiTouched(false);
     setCustomError(null);
     setSaveError(null);
     setSavedNotice(false);
@@ -398,27 +567,58 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
       await ensureProvider(selected);
       if (keyDirty) {
         await bridge.setKey(selected.id, keyDraft, 'llm');
+        if (keyDraft) keyCacheRef.current.set(selected.id, keyDraft);
+        else keyCacheRef.current.delete(selected.id);
         setSavedKey(keyDraft);
       }
-      if (baseUrlDirty || iconDirty) {
+      if (baseUrlDirty || providerApiDirty || iconDirty) {
         await bridge.saveProvider({
           id: selected.id,
           name: selected.name,
           baseUrl: baseUrlDraft.trim(),
-          api: selectedConfig?.api ?? selected.apis[0] ?? 'openai-completions',
+          api: providerApiDraft.trim() || selectedConfig?.api || selected.apis[0] || 'openai-completions',
           isCustom: true,
           icon: iconDraft,
         });
       }
+      if (Object.keys(apiDraft).length > 0) {
+        const missingFromStore = Object.entries(apiDraft).filter(([modelId]) => !storedById.has(modelId));
+        if (missingFromStore.length > 0) {
+          const stored = (await bridge.list()).find((entry) => entry.id === selected.id)?.models ?? [];
+          const storedIds = new Set(stored.map((entry) => entry.id));
+          const toAppend: ModelOption[] = [];
+          for (const [modelId, api] of missingFromStore) {
+            if (storedIds.has(modelId)) continue;
+            const catalogModel = chatModels.find((entry) => entry.id === modelId);
+            if (catalogModel) {
+              toAppend.push({ ...toStoredModel(catalogModel), api });
+            }
+          }
+          if (toAppend.length > 0) {
+            await bridge.setModels(selected.id, [...stored, ...toAppend]);
+          }
+        }
+        for (const [modelId, api] of Object.entries(apiDraft)) {
+          await bridge.setModelApi(selected.id, modelId, api);
+        }
+      }
+      setApiDraft({});
       for (const [modelId, price] of Object.entries(priceDraft)) {
         await bridge.setModelPricing(selected.id, modelId, price);
       }
       setPriceDraft({});
       if (customOpen && customModel.id.trim()) {
         const contextWindow = Number(customModel.contextWindow);
+        const resolvedApi =
+          customModel.api.trim() ||
+          providerApiDraft.trim() ||
+          selectedConfig?.api ||
+          selected.apis[0] ||
+          'openai-completions';
         await bridge.addModel(selected.id, {
           id: customModel.id.trim(),
           name: customModel.name.trim() || undefined,
+          api: resolvedApi,
           contextWindow: contextWindow > 0 ? contextWindow : undefined,
           inputUsdPerM: Math.max(0, Number(customModel.input) || 0),
           outputUsdPerM: Math.max(0, Number(customModel.output) || 0),
@@ -426,6 +626,7 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
           cacheWriteUsdPerM: Math.max(0, Number(customModel.cacheWrite) || 0),
         });
         setCustomModel(EMPTY_MODEL_DRAFT);
+        setCustomApiTouched(false);
         setCustomOpen(false);
       }
       await models.reload();
@@ -559,22 +760,21 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
             </button>
           }
         >
-          <div className="flex min-h-[34rem]">
-            <div className="relative w-[14.75rem] shrink-0 border-r border-line bg-sidebar">
-              <div className="absolute inset-0 flex flex-col">
-                <div className="shrink-0 p-2.5">
-                  <div className="relative">
-                    <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-ink-quaternary" />
-                    <TextField
-                      ariaLabel={t('settings.llm.search')}
-                      value={query}
-                      onChange={setQuery}
-                      placeholder={t('settings.llm.search')}
-                      className="pl-8"
-                    />
-                  </div>
+          <div className="flex h-[clamp(38rem,calc(100dvh-9rem),48rem)]">
+            <div className="flex w-[14.75rem] shrink-0 flex-col border-r border-line bg-sidebar [contain:layout_style_paint]">
+              <div className="shrink-0 p-2.5">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-ink-quaternary" />
+                  <TextField
+                    ariaLabel={t('settings.llm.search')}
+                    value={query}
+                    onChange={setQuery}
+                    placeholder={t('settings.llm.search')}
+                    className="pl-8"
+                  />
                 </div>
-                <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+              </div>
+              <nav className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] px-2 pb-3">
                 {[...PROVIDER_GROUPS, { id: OTHER_GROUP.id, label: OTHER_GROUP.label }].map((group) => {
                   const items = visible.filter((provider) => provider.group === group.id);
                   if (items.length === 0) return null;
@@ -589,7 +789,7 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                             key={provider.id}
                             type="button"
                             data-testid="provider-row"
-                            onClick={() => setSelectedId(provider.id)}
+                            onClick={() => selectProvider(provider.id)}
                             aria-current={active ? 'true' : undefined}
                             className={cn(
                               'flex h-11 w-full items-center gap-2.5 rounded-lg px-2 text-left transition-colors',
@@ -629,127 +829,147 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                   );
                 })}
                 {loading ? <p className="px-3 py-4 text-sm text-ink-tertiary">…</p> : null}
-                </nav>
-              </div>
+              </nav>
             </div>
 
-            <div className="flex min-w-0 flex-1 flex-col">
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col [contain:layout_style_paint]">
               {!selected ? null : (
                 <>
-                  <div className="flex items-start gap-3 border-b border-line px-5 py-4">
-                    {selectedConfig?.isCustom ? (
-                      <button
-                        type="button"
-                        data-testid="provider-icon-picker"
-                        onClick={() => setIconDialogOpen(true)}
-                        aria-label={t('settings.llm.iconChoose')}
-                        title={t('settings.llm.iconChoose')}
-                        className="group relative shrink-0 self-start rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                      >
-                        <ProviderMark
-                          providerId={selected.id}
-                          icon={iconDraft || selected.icon}
-                          label={selected.name}
-                          size="lg"
-                        />
-                        <span className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-xl bg-black/45 text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
-                          <Pencil className="size-4" />
-                        </span>
-                      </button>
-                    ) : (
-                      <ProviderMark providerId={selected.id} size="lg" />
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h4 className="text-lg font-bold text-ink">{selected.name}</h4>
-                        <StatusBadge {...statusOf(selected.id)} />
-                      </div>
-                      <p className="mt-1 text-sm leading-relaxed text-ink-tertiary">
-                        {selected.description ?? `${selected.apis.join(' · ')}`}
-                      </p>
-                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                        {selected.apis.map((api) => (
-                          <KeyTag key={api}>{api}</KeyTag>
-                        ))}
-                        <span className="ml-0.5 text-xs text-ink-tertiary">
-                          {t('settings.llm.counts', {
-                            chat: selected.counts.chat,
-                            image: selected.counts.image,
-                            classifier: selected.counts.classifier,
-                          })}
-                        </span>
-                        {chatModels.length > 0 ? (
-                          <span className="text-xs text-ink-tertiary">
-                            ·{' '}
-                            {t('settings.llm.enabledCount', {
-                              enabled: chatModels.filter((model) =>
-                                isChatModelEnabled(storedById.get(model.id) ?? {}),
-                              ).length,
-                              total: chatModels.length,
+                  <div className="shrink-0 border-b border-line px-5 py-4">
+                    <div className="flex items-start gap-3">
+                      {selectedConfig?.isCustom ? (
+                        <button
+                          type="button"
+                          data-testid="provider-icon-picker"
+                          onClick={() => setIconDialogOpen(true)}
+                          aria-label={t('settings.llm.iconChoose')}
+                          title={t('settings.llm.iconChoose')}
+                          className="group relative shrink-0 self-start rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        >
+                          <ProviderMark
+                            key={selected.id}
+                            providerId={selected.id}
+                            icon={iconDraft || selected.icon}
+                            label={selected.name}
+                            size="lg"
+                          />
+                          <span className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-xl bg-black/45 text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+                            <Pencil className="size-4" />
+                          </span>
+                        </button>
+                      ) : (
+                        <ProviderMark key={selected.id} providerId={selected.id} size="lg" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex min-w-0 items-center gap-2 pt-0.5">
+                            <h4 title={selected.name} className="truncate text-lg font-bold text-ink">
+                              {selected.name}
+                            </h4>
+                            <StatusBadge {...statusOf(selected.id)} />
+                          </div>
+                          <div className="flex shrink-0 flex-col items-end gap-1">
+                            <div className="flex items-center justify-end gap-2">
+                              {/* Fixed slot: mounting/unmounting or swapping this text must not
+                                  resize the header, which re-wraps the title beside it. */}
+                              <span
+                                aria-live="polite"
+                                className={cn(
+                                  'w-12 shrink-0 text-right text-2xs',
+                                  dirty ? 'text-ink-tertiary' : 'text-success',
+                                )}
+                              >
+                                {dirty ? t('settings.llm.unsaved') : savedNotice ? t('settings.llm.saved') : null}
+                              </span>
+                              {selectedConfig?.isCustom && selected.id !== WORDLESS_PROVIDER_ID ? (
+                                <button
+                                  type="button"
+                                  data-testid="remove-provider"
+                                  disabled={saving}
+                                  onClick={async () => {
+                                    if (!window.confirm(t('settings.llm.removeConfirm', { name: selected.name }))) return;
+                                    keyCacheRef.current.delete(selected.id);
+                                    await models.removeProvider(selected.id);
+                                    setSelectedId('');
+                                  }}
+                                  aria-label={t('settings.llm.removeProvider')}
+                                  title={t('settings.llm.removeProvider')}
+                                  className="flex size-7 items-center justify-center rounded-md text-danger transition-colors hover:bg-danger/10 disabled:opacity-50"
+                                >
+                                  <Trash2 className="size-3.5" />
+                                </button>
+                              ) : null}
+                              <button
+                                type="button"
+                                disabled={!dirty || saving}
+                                onClick={discardChanges}
+                                className={buttonClass.secondary}
+                              >
+                                {t('settings.llm.discard')}
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="save-provider"
+                                disabled={!dirty || saving}
+                                aria-busy={saving}
+                                onClick={() => void saveAll()}
+                                className={cn(buttonClass.primary, 'relative')}
+                              >
+                                {/* Keep the label centered when idle and preserve button width while spinning. */}
+                                <span className={cn(saving && 'invisible')}>{t('common.save')}</span>
+                                {saving ? (
+                                  <Loader2
+                                    className="pointer-events-none absolute inset-0 m-auto size-3.5 animate-spin motion-reduce:animate-[spin_6s_linear_infinite]"
+                                    aria-hidden="true"
+                                  />
+                                ) : null}
+                              </button>
+                            </div>
+                            {saveError ? <p className="max-w-[16rem] text-right text-2xs text-danger">{saveError}</p> : null}
+                          </div>
+                        </div>
+                        <p
+                          title={selected.description ?? selected.apis.join(' · ')}
+                          className="mt-1 line-clamp-2 [line-clamp:2] min-h-[2.5rem] text-sm leading-5 text-ink-tertiary"
+                        >
+                          {selected.description ?? `${selected.apis.join(' · ')}`}
+                        </p>
+                        <div className="mt-2 flex min-h-5 flex-wrap items-center gap-1.5">
+                          {headerApis.visible.map((api) => (
+                            <KeyTag key={api}>{api}</KeyTag>
+                          ))}
+                          {headerApis.hidden.length > 0 ? (
+                            <KeyTag title={headerApis.hidden.join(', ')}>+{headerApis.hidden.length}</KeyTag>
+                          ) : null}
+                          <span className="ml-0.5 text-xs text-ink-tertiary">
+                            {t('settings.llm.counts', {
+                              chat: selected.counts.chat,
+                              image: selected.counts.image,
+                              classifier: selected.counts.classifier,
                             })}
                           </span>
-                        ) : null}
+                          {chatModels.length > 0 ? (
+                            <span className="text-xs text-ink-tertiary">
+                              ·{' '}
+                              {t('settings.llm.enabledCount', {
+                                enabled: chatModels.filter((model) =>
+                                  isChatModelEnabled(storedById.get(model.id) ?? {}),
+                                ).length,
+                                total: chatModels.length,
+                              })}
+                            </span>
+                          ) : null}
+                        </div>
                       </div>
-                    </div>
-                    <div className="flex shrink-0 flex-col items-end gap-1">
-                      <div className="flex flex-wrap items-center justify-end gap-2">
-                        {/* Fixed slot: mounting/unmounting or swapping this text must not
-                            resize the header, which re-wraps the description beside it. */}
-                        <span
-                          aria-live="polite"
-                          className={cn(
-                            'w-12 shrink-0 text-right text-2xs',
-                            dirty ? 'text-ink-tertiary' : 'text-success',
-                          )}
-                        >
-                          {dirty ? t('settings.llm.unsaved') : savedNotice ? t('settings.llm.saved') : null}
-                        </span>
-                        {selectedConfig?.isCustom && selected.id !== WORDLESS_PROVIDER_ID ? (
-                          <button
-                            type="button"
-                            data-testid="remove-provider"
-                            disabled={saving}
-                            onClick={async () => {
-                              if (!window.confirm(t('settings.llm.removeConfirm', { name: selected.name }))) return;
-                              await models.removeProvider(selected.id);
-                              setSelectedId('');
-                            }}
-                            aria-label={t('settings.llm.removeProvider')}
-                            title={t('settings.llm.removeProvider')}
-                            className="flex size-7 items-center justify-center rounded-md text-danger transition-colors hover:bg-danger/10 disabled:opacity-50"
-                          >
-                            <Trash2 className="size-3.5" />
-                          </button>
-                        ) : null}
-                        <button
-                          type="button"
-                          disabled={!dirty || saving}
-                          onClick={discardChanges}
-                          className={buttonClass.secondary}
-                        >
-                          {t('settings.llm.discard')}
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="save-provider"
-                          disabled={!dirty || saving}
-                          aria-busy={saving}
-                          onClick={() => void saveAll()}
-                          className={buttonClass.primary}
-                        >
-                          {/* The spinner always occupies its box: swapping the label to
-                              "加载中…" resized the button and shook the whole header. */}
-                          <Loader2 className={cn('size-3.5 animate-spin', !saving && 'invisible')} />
-                          {t('common.save')}
-                        </button>
-                      </div>
-                      {saveError ? <p className="max-w-[16rem] text-right text-2xs text-danger">{saveError}</p> : null}
                     </div>
                   </div>
 
-                  <div className="space-y-4 px-5 py-4">
-                    <div>
-                      <div className="mb-1.5 flex items-center justify-between">
+                  <div
+                    ref={detailBodyRef}
+                    className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] px-5 py-4"
+                  >
+                    <div className="shrink-0">
+                      <div className="mb-1.5 flex min-h-5 items-center justify-between">
                         <span className="flex items-center gap-1.5 text-sm font-medium text-ink-secondary">
                           <KeyRound className="size-3.5 text-ink-tertiary" />
                           {t('models.field.key')}
@@ -767,15 +987,25 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                       />
                     </div>
 
-                    <OauthSection
-                      providerId={selected.id}
-                      onAuthChanged={() => models.reload()}
-                    />
+                    <div className="shrink-0">
+                      <OauthSection
+                        providerId={selected.id}
+                        knownSupported={selected.supportsOauth}
+                        onAuthChanged={() => models.reload()}
+                      />
+                    </div>
 
-                    <div>
-                      <div className="mb-1.5 flex items-center justify-between">
-                        <span className="text-sm font-medium text-ink-secondary">Base URL</span>
-                        {!selectedConfig?.isCustom ? <KeyTag>{selected.baseUrl || '—'}</KeyTag> : null}
+                    <div className="shrink-0">
+                      <div className="mb-1.5 flex min-h-5 items-center justify-between gap-3">
+                        <span className="shrink-0 text-sm font-medium text-ink-secondary">Base URL</span>
+                        {!selectedConfig?.isCustom ? (
+                          <KeyTag
+                            className="max-w-[24rem] truncate"
+                            title={selected.baseUrl || undefined}
+                          >
+                            {selected.baseUrl || '—'}
+                          </KeyTag>
+                        ) : null}
                       </div>
                       {selectedConfig?.isCustom ? (
                         <input
@@ -786,15 +1016,44 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                             setSavedNotice(false);
                           }}
                           placeholder="https://api.example.com/v1"
+                          autoCorrect="off"
+                          autoCapitalize="none"
                           spellCheck={false}
-                          className="h-[30px] w-full rounded-md border border-line bg-surface px-2.5 font-mono text-sm text-ink outline-none focus:border-accent"
+                          className="h-[30px] w-full rounded-md border border-line bg-surface px-2.5 font-mono text-sm text-ink focus-visible:border-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/30"
                         />
                       ) : null}
                     </div>
 
-                    <div>
-                      <div className="mb-1.5 flex items-center justify-between gap-2">
-                        <span className="text-sm font-medium text-ink-secondary">
+                    {selectedConfig?.isCustom ? (
+                      <div className="shrink-0">
+                        <span className="mb-1.5 block text-sm font-medium text-ink-secondary">
+                          {t('settings.llm.defaultProtocolLabel')}
+                        </span>
+                        <SelectField
+                          ariaLabel={t('settings.llm.defaultProtocolLabel')}
+                          value={providerApiDraft || selectedProviderApi}
+                          onChange={(next) => {
+                            setProviderApiDraft(next);
+                            setSavedNotice(false);
+                          }}
+                        >
+                          {protocolOptionsFor(providerApiDraft || selectedProviderApi, CHAT_PROTOCOLS).map(
+                            (kind) => (
+                              <option key={kind} value={kind}>
+                                {kind}
+                              </option>
+                            ),
+                          )}
+                        </SelectField>
+                        <p className="mt-1 text-2xs text-ink-quaternary">
+                          {t('settings.llm.defaultProtocolHint')}
+                        </p>
+                      </div>
+                    ) : null}
+
+                    <div className="flex min-h-[15rem] flex-1 flex-col">
+                      <div className="mb-1.5 flex shrink-0 items-center justify-between gap-2">
+                        <span id="llm-models-table-title" className="text-sm font-medium text-ink-secondary">
                           {t('settings.llm.tableTitle')}
                         </span>
                         <div className="flex items-center gap-3">
@@ -853,6 +1112,11 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                             data-testid="add-custom-model"
                             onClick={() => {
                               setCustomError(null);
+                              setCustomApiTouched(false);
+                              setCustomModel((current) => ({
+                                ...current,
+                                api: current.api || selectedProviderApi,
+                              }));
                               setCustomOpen(true);
                             }}
                             className="text-xs text-accent-ink hover:text-accent"
@@ -890,24 +1154,84 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                         </div>
                       </div>
 
-                      {customError ? <p className="mb-2 text-xs text-danger">{customError}</p> : null}
-                      {modelNotice ? <p className="mb-2 text-2xs text-ink-tertiary">{modelNotice}</p> : null}
+                      {customError ? <p className="mb-2 shrink-0 text-xs text-danger">{customError}</p> : null}
+                      {modelNotice ? <p className="mb-2 shrink-0 text-2xs text-ink-tertiary">{modelNotice}</p> : null}
 
-                      <div className="overflow-hidden rounded-lg border border-line">
+                      <search className="mb-2 flex shrink-0 items-center gap-2">
+                        <div className="flex h-7 min-w-0 flex-1 items-center rounded-md border border-line bg-surface px-2 transition-colors focus-within:border-accent focus-within:ring-1 focus-within:ring-accent/20">
+                          <Search
+                            className="size-3.5 shrink-0 text-ink-quaternary"
+                            aria-hidden="true"
+                          />
+                          <input
+                            type="search"
+                            data-testid="llm-model-filter"
+                            aria-label={t('settings.llm.filterModels')}
+                            value={modelQuery}
+                            onChange={(event) => setModelQuery(event.target.value)}
+                            placeholder={t('settings.llm.filterModelsPlaceholder')}
+                            autoCorrect="off"
+                            autoCapitalize="none"
+                            spellCheck={false}
+                            className="h-full min-w-0 flex-1 bg-transparent px-1.5 text-xs text-ink outline-none placeholder:text-ink-quaternary [&::-webkit-search-cancel-button]:hidden"
+                          />
+                          {modelQuery ? (
+                            <button
+                              type="button"
+                              aria-label={t('settings.llm.filterClear')}
+                              title={t('settings.llm.filterClear')}
+                              onClick={() => setModelQuery('')}
+                              className="mr-1 flex size-4 shrink-0 items-center justify-center rounded text-ink-quaternary transition-colors hover:bg-ink/5 hover:text-ink"
+                            >
+                              <X className="size-3" aria-hidden="true" />
+                            </button>
+                          ) : null}
+                          <span className="mx-1 h-3.5 w-px shrink-0 bg-line" aria-hidden="true" />
+                          <button
+                            type="button"
+                            data-testid="llm-filter-enabled-only"
+                            aria-pressed={enabledOnly}
+                            onClick={() => setEnabledOnly((previous) => !previous)}
+                            className={cn(
+                              'shrink-0 rounded px-1.5 py-0.5 text-2xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent',
+                              enabledOnly
+                                ? 'bg-accent/12 text-accent-ink'
+                                : 'text-ink-tertiary hover:bg-ink/5 hover:text-ink-secondary',
+                            )}
+                          >
+                            {t('settings.llm.filterEnabledOnly')}
+                          </button>
+                        </div>
+                        {isFilteringModels ? (
+                          <span
+                            data-testid="llm-model-filter-count"
+                            className="shrink-0 font-mono text-2xs tabular-nums text-ink-tertiary"
+                          >
+                            {filteredChatModels.length}/{chatModels.length}
+                          </span>
+                        ) : null}
+                      </search>
+
+                      <div className="min-h-0 flex-1 overflow-hidden rounded-lg border border-line">
                         {/* One table in one scroller: horizontal scrolling keeps the
                             header aligned with the body, and a sticky header survives
                             the vertical scroll. The cache columns are folded away by
                             default so the name column keeps its room. */}
                         <div
+                          ref={tableScrollRef}
                           data-testid="llm-model-table"
-                          className="max-h-[22rem] overflow-auto [scrollbar-gutter:stable]"
+                          tabIndex={0}
+                          role="region"
+                          aria-labelledby="llm-models-table-title"
+                          className="h-full overflow-auto overscroll-contain [scrollbar-gutter:stable] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/40"
                         >
                           <table
                             className="w-full table-fixed border-collapse text-sm"
-                            style={{ minWidth: showAdvancedColumns ? '47.5rem' : '38rem' }}
+                            style={{ minWidth: showAdvancedColumns ? '57rem' : '47.5rem' }}
                           >
                             <colgroup>
                               <col />
+                              <col style={{ width: '9.5rem' }} />
                               <col style={{ width: '4.5rem' }} />
                               <col style={{ width: '4.25rem' }} />
                               <col style={{ width: '4.75rem' }} />
@@ -922,40 +1246,75 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                             </colgroup>
                             <thead>
                               <tr className="text-2xs text-ink-tertiary">
-                                <th className="sticky top-0 z-10 border-b border-line bg-surface-muted px-3 py-1.5 text-left font-medium">
+                                <th
+                                  scope="col"
+                                  className="sticky top-0 z-10 border-b border-line bg-surface-muted px-3 py-1.5 text-left font-medium"
+                                >
                                   {t('settings.llm.col.name')}
                                 </th>
-                                <th className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-center font-medium">
+                                <th
+                                  scope="col"
+                                  className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1.5 py-1.5 text-left font-medium"
+                                >
+                                  {t('settings.llm.col.protocol')}
+                                </th>
+                                <th
+                                  scope="col"
+                                  className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-center font-medium"
+                                >
                                   {t('settings.llm.col.capability')}
                                 </th>
-                                <th className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-right font-medium">
+                                <th
+                                  scope="col"
+                                  className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-right font-medium"
+                                >
                                   {t('settings.llm.col.context')}
                                 </th>
-                                <th className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-right font-medium">
+                                <th
+                                  scope="col"
+                                  className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-right font-medium"
+                                >
                                   {t('settings.pricing.input')}
                                 </th>
-                                <th className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-right font-medium">
+                                <th
+                                  scope="col"
+                                  className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-right font-medium"
+                                >
                                   {t('settings.pricing.output')}
                                 </th>
                                 {showAdvancedColumns ? (
                                   <>
-                                    <th className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-right font-medium">
+                                    <th
+                                      scope="col"
+                                      className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-right font-medium"
+                                    >
                                       {t('settings.pricing.cacheRead')}
                                     </th>
-                                    <th className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-right font-medium">
+                                    <th
+                                      scope="col"
+                                      className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-right font-medium"
+                                    >
                                       {t('settings.pricing.cacheWrite')}
                                     </th>
                                   </>
                                 ) : null}
-                                <th className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-center font-medium">
+                                <th
+                                  scope="col"
+                                  className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-center font-medium"
+                                >
                                   <span className="sr-only">{t('settings.llm.col.enabled')}</span>
                                 </th>
                               </tr>
                             </thead>
                             <tbody className="[&>tr:first-child]:border-t-0">
-                              {chatModels.map((model) => {
+                              {filteredChatModels.map((model) => {
                                 const price = priceOf(model);
                                 const priceDirty = Boolean(priceDraft[model.id]);
+                                const currentApi = apiOf(model);
+                                const savedApi = storedById.get(model.id)?.api ?? model.api ?? selectedProviderApi;
+                                const apiDirty = Boolean(apiDraft[model.id]);
+                                const isProtocolOverride = currentApi !== selectedProviderApi;
+                                const rowProtocolOptions = protocolOptionsFor(currentApi, selected.apis);
                                 const enabled = rowToggles.checkedOf(
                                   `${selected.id}:${model.id}`,
                                   isChatModelEnabled(storedById.get(model.id) ?? {}),
@@ -979,6 +1338,47 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                                       >
                                         {model.id}
                                       </div>
+                                    </td>
+                                    <td className="px-1.5 py-1.5">
+                                      <Select
+                                        testId="llm-model-protocol"
+                                        size="compact"
+                                        searchable={false}
+                                        menuMinWidth={196}
+                                        ariaLabel={`${model.id} ${t('settings.llm.col.protocol')}`}
+                                        disabled={!enabled}
+                                        value={currentApi}
+                                        title={
+                                          isProtocolOverride
+                                            ? t('settings.llm.protocolOverrideHint', {
+                                                defaultApi: selectedProviderApi,
+                                              })
+                                            : currentApi
+                                        }
+                                        onValueChange={(nextApi) => {
+                                          setSavedNotice(false);
+                                          setApiDraft((previous) => {
+                                            if (nextApi === savedApi) {
+                                              const next = { ...previous };
+                                              delete next[model.id];
+                                              return next;
+                                            }
+                                            return { ...previous, [model.id]: nextApi };
+                                          });
+                                        }}
+                                        options={rowProtocolOptions.map((protocol) => ({
+                                          value: protocol,
+                                          label: protocol,
+                                        }))}
+                                        className={cn(
+                                          'font-mono text-2xs',
+                                          apiDirty
+                                            ? 'border-accent bg-accent/5 text-ink'
+                                            : isProtocolOverride
+                                              ? 'border-transparent text-accent-ink hover:border-line'
+                                              : 'border-transparent text-ink-secondary hover:border-line',
+                                        )}
+                                      />
                                     </td>
                                     <td className="px-1 py-1.5">
                                       {model.reasoning || model.vision ? (
@@ -1054,6 +1454,26 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                                   </tr>
                                 );
                               })}
+                              {chatModels.length > 0 && filteredChatModels.length === 0 && !customOpen ? (
+                                <tr className="border-t border-line">
+                                  <td
+                                    colSpan={showAdvancedColumns ? 9 : 7}
+                                    className="px-3 py-6 text-center text-xs text-ink-tertiary"
+                                  >
+                                    <span>{t('settings.llm.filterEmpty')}</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setModelQuery('');
+                                        setEnabledOnly(false);
+                                      }}
+                                      className="ml-2 text-accent-ink hover:text-accent"
+                                    >
+                                      {t('settings.llm.filterClear')}
+                                    </button>
+                                  </td>
+                                </tr>
+                              ) : null}
                               {customOpen ? (
                                 <tr
                                   ref={customRowRef}
@@ -1082,19 +1502,32 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                                           data-testid="custom-model-id"
                                           autoFocus
                                           value={customModel.id}
-                                          onChange={(event) =>
+                                          onChange={(event) => {
+                                            const nextId = event.target.value;
+                                            const suggestedApi =
+                                              !customApiTouched &&
+                                              (selected.id === WORDLESS_PROVIDER_ID ||
+                                                selectedConfig?.isCustom)
+                                                ? inferNativeChatProtocol(nextId)
+                                                : null;
                                             setCustomModel((current) => ({
                                               ...current,
-                                              id: event.target.value,
-                                            }))
-                                          }
+                                              id: nextId,
+                                              ...(suggestedApi &&
+                                              (suggestedApi !== 'openai-completions' || !current.api)
+                                                ? { api: suggestedApi }
+                                                : {}),
+                                            }));
+                                          }}
                                           onKeyDown={(event) => {
                                             if (event.key === 'Escape') cancelCustomModel();
                                           }}
                                           aria-label={t('settings.llm.modelId')}
                                           placeholder="model-id"
+                                          autoCorrect="off"
+                                          autoCapitalize="none"
                                           spellCheck={false}
-                                          className="mt-1 h-6 w-full rounded border border-line bg-surface px-1 font-mono text-2xs text-ink outline-none focus:border-accent"
+                                          className="mt-1 h-6 w-full rounded border border-line bg-surface px-1 font-mono text-2xs text-ink focus-visible:border-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/30"
                                         />
                                       </div>
                                       <div className="flex shrink-0 flex-col gap-1">
@@ -1109,6 +1542,31 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                                         </button>
                                       </div>
                                     </div>
+                                  </td>
+                                  <td className="px-1.5 py-1.5">
+                                    <Select
+                                      testId="custom-model-protocol"
+                                      size="compact"
+                                      searchable={false}
+                                      menuMinWidth={196}
+                                      ariaLabel={`${t('settings.llm.modelId')} ${t('settings.llm.col.protocol')}`}
+                                      value={customModel.api || selectedProviderApi}
+                                      onValueChange={(api) => {
+                                        setCustomApiTouched(true);
+                                        setCustomModel((current) => ({
+                                          ...current,
+                                          api,
+                                        }));
+                                      }}
+                                      options={protocolOptionsFor(
+                                        customModel.api || selectedProviderApi,
+                                        selected.apis,
+                                      ).map((protocol) => ({
+                                        value: protocol,
+                                        label: protocol,
+                                      }))}
+                                      className="font-mono text-2xs text-ink-tertiary"
+                                    />
                                   </td>
                                   <td className="px-1 py-1.5" />
                                   <td className="px-1 py-1.5">
@@ -1155,10 +1613,10 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                           </table>
                         </div>
                       </div>
-                      <p className="mt-1.5 text-xs text-ink-tertiary">{t('settings.pricing.hint')}</p>
+                      <p className="mt-1.5 shrink-0 text-xs text-ink-tertiary">{t('settings.pricing.hint')}</p>
                     </div>
 
-                    {models.error ? <p className="text-xs text-danger">{models.error}</p> : null}
+                    {models.error ? <p className="shrink-0 text-xs text-danger">{models.error}</p> : null}
                   </div>
                 </>
               )}
@@ -1183,11 +1641,7 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
 
       {addOpen ? (
         <AddProviderDialog
-          apiKinds={Array.from(new Set(providers.flatMap((provider) => provider.apis)))
-            // Speech protocols are per-model, not a chat transport: offering one
-            // as a provider's `api` would produce a provider pi cannot talk to.
-            .filter((api) => api !== 'xiaomi-audio' && api !== 'openai-audio')
-            .sort()}
+          apiKinds={[...CHAT_PROTOCOLS]}
           onClose={() => setAddOpen(false)}
           onCreate={(draft: ProviderDraft) => {
             void models.saveProvider({ ...draft, apiKeyScope: 'llm' });

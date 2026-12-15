@@ -52,12 +52,19 @@ describe('imageCapabilitiesForModel', () => {
     expect(caps).toEqual(GPT_IMAGE_2_6_CAPABILITIES);
   });
 
-  it('keeps openrouter-images conservative unless explicitly overridden', () => {
-    const caps = imageCapabilitiesForModel({
-      id: 'openai/gpt-image-2.6-flare',
-      api: 'openrouter-images',
-    });
-    expect(caps.parameters).toEqual({});
+  it('keeps openrouter-images and openrouter-chat-images conservative unless explicitly overridden', () => {
+    expect(
+      imageCapabilitiesForModel({
+        id: 'openai/gpt-image-2.6-flare',
+        api: 'openrouter-images',
+      }).parameters,
+    ).toEqual({});
+    expect(
+      imageCapabilitiesForModel({
+        id: 'google/gemini-nano-banana-3',
+        api: 'openrouter-chat-images',
+      }).parameters,
+    ).toEqual({});
   });
 
   it('does not leak 2.6 parameters onto legacy gpt-image-1 or gpt-image-2.5 models', () => {

@@ -11,6 +11,8 @@ export interface DisplayProvider {
   group: string;
   baseUrl: string;
   apis: string[];
+  /** Whether this provider supports OAuth sign-in (known synchronously from the catalog). */
+  supportsOauth?: boolean;
   /** Reused icon from the provider catalogue (custom providers only). */
   icon?: string;
   counts: { chat: number; image: number; classifier: number };
@@ -52,7 +54,12 @@ export function buildLlmProviders(
     // Stored models the pi catalogue does not know about (typically ids returned by
     // "拉取模型") still belong in the table, otherwise a refresh looks like a no-op.
     const stored = configured.get(entry.id);
+    const storedById = new Map((stored?.models ?? []).map((model) => [model.id, model]));
     const catalogIds = new Set(entry.models.map((model) => model.id));
+    const catalogModels = entry.models.map<CatalogModel>((model) => {
+      const overrideApi = storedById.get(model.id)?.api;
+      return overrideApi && overrideApi !== model.api ? { ...model, api: overrideApi } : model;
+    });
     const extra = (stored?.models ?? [])
       .filter((model) => !catalogIds.has(model.id))
       .map<CatalogModel>((model) => ({
@@ -79,6 +86,15 @@ export function buildLlmProviders(
       }));
     const chatCount = entry.counts.chat + extra.filter((model) => model.type === 'chat').length;
     if (chatCount === 0) return [];
+    const mergedModels = [...catalogModels, ...extra];
+    const apis = Array.from(
+      new Set([
+        ...entry.apis,
+        ...mergedModels
+          .filter((model) => model.type === 'chat' && model.api)
+          .map((model) => model.api),
+      ]),
+    );
 
     return [
       {
@@ -86,7 +102,8 @@ export function buildLlmProviders(
         name: design?.name ?? entry.id,
         group: design?.group ?? OTHER_GROUP.id,
         baseUrl: stored?.baseUrl || entry.baseUrl,
-        apis: entry.apis,
+        apis,
+        supportsOauth: entry.supportsOauth,
         icon: stored?.icon,
         counts: {
           chat: chatCount,
@@ -94,7 +111,7 @@ export function buildLlmProviders(
           classifier:
             entry.counts.classifier + extra.filter((model) => model.type === 'classifier').length,
         },
-        models: [...entry.models, ...extra],
+        models: mergedModels,
         description: design?.description,
       },
     ];
@@ -112,19 +129,8 @@ export function buildLlmProviders(
       (provider) =>
         provider.isCustom && isLlmProvider(provider) && !catalog.some((entry) => entry.id === provider.id),
     )
-    .map<DisplayProvider>((provider) => ({
-      id: provider.id,
-      name: provider.name,
-      group: OTHER_GROUP.id,
-      baseUrl: provider.baseUrl,
-      apis: [provider.api],
-      icon: provider.icon,
-      counts: {
-        chat: provider.models.filter((model) => model.capability === 'chat').length,
-        image: provider.models.filter((model) => model.capability === 'image').length,
-        classifier: 0,
-      },
-      models: provider.models.map((model) => ({
+    .map<DisplayProvider>((provider) => {
+      const models = provider.models.map((model) => ({
         id: model.id,
         name: model.name,
         type: model.capability,
@@ -145,8 +151,31 @@ export function buildLlmProviders(
             cacheWrite: tier.cacheWriteUsdPerM,
           })),
         },
-      })),
-    }));
+      }));
+      const apis = Array.from(
+        new Set([
+          provider.api,
+          ...models
+            .filter((model) => model.type === 'chat' && model.api)
+            .map((model) => model.api),
+        ]),
+      );
+      return {
+        id: provider.id,
+        name: provider.name,
+        group: OTHER_GROUP.id,
+        baseUrl: provider.baseUrl,
+        apis,
+        supportsOauth: false,
+        icon: provider.icon,
+        counts: {
+          chat: provider.models.filter((model) => model.capability === 'chat').length,
+          image: provider.models.filter((model) => model.capability === 'image').length,
+          classifier: 0,
+        },
+        models,
+      };
+    });
 
   return [...fromCatalog, ...custom];
 }

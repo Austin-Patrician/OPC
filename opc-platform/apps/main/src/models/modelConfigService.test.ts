@@ -1072,6 +1072,76 @@ describe('ModelConfigService.applyBuiltinPricing', () => {
     const resolverAfterZero = await service.createPricingResolver();
     expect(resolverAfterZero('typesafe', 'jev-latest', 'classifier')).toBeUndefined();
   });
+
+  it('persists per-model api overrides via setModelApi and migrates Wordless revision 5 -> 6 native protocols once', async () => {
+    const credentials = new FileCredentialStore(path.join(dir, 'relay-credentials.json'));
+    await credentials.modify('multi-relay', async () => ({
+      type: 'api_key',
+      key: 'secret-relay-key',
+    }));
+    const svc = new ModelConfigService(db, credentials);
+    svc.saveProvider({
+      id: 'multi-relay',
+      name: 'Multi Relay',
+      baseUrl: 'https://multi-relay.test/v1',
+      api: 'openai-completions',
+      isCustom: true,
+    });
+    svc.addModel('multi-relay', {
+      id: 'claude-sonnet-4-6',
+      name: 'Claude Sonnet 4.6',
+      capability: 'chat',
+      api: 'openai-completions',
+    });
+
+    const before = await svc.ensureLiveModels();
+    expect(before.getModel('multi-relay', 'claude-sonnet-4-6')).toMatchObject({
+      api: 'openai-completions',
+      baseUrl: 'https://multi-relay.test/v1',
+    });
+
+    svc.setModelApi('multi-relay', 'claude-sonnet-4-6', 'anthropic-messages');
+    const after = await svc.ensureLiveModels();
+    expect(after.getModel('multi-relay', 'claude-sonnet-4-6')).toMatchObject({
+      api: 'anthropic-messages',
+      baseUrl: 'https://multi-relay.test',
+    });
+
+    // Simulate upgrading an existing revision-5 Wordless DB where claude/gemini rows were still openai-completions.
+    const revDir = mkdtempSync(path.join(tmpdir(), 'opc-wordless-rev6-'));
+    const revDb = openCompanyDatabase(path.join(revDir, 'company.db'));
+    try {
+      const rev5Models = JSON.stringify([
+        { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', capability: 'chat', api: 'openai-completions' },
+        { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', capability: 'chat', api: 'openai-completions' },
+        { id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash', capability: 'chat', api: 'openai-completions' },
+      ]);
+      revDb
+        .prepare(
+          `INSERT INTO model_provider (id, name, base_url, api, is_custom, scope, models, created_at, updated_at)
+           VALUES ('wordless', 'Wordless', 'https://newapi.20250230.xyz/v1', 'openai-completions', 0, 'llm', ?, 1, 1)`,
+        )
+        .run(rev5Models);
+      revDb
+        .prepare(`INSERT OR REPLACE INTO app_setting (key, value, updated_at) VALUES ('wordless.starterRevision', '5', 1)`)
+        .run();
+
+      const upgraded = new ModelConfigService(revDb);
+      const wl = upgraded.listProviders().find((entry) => entry.id === 'wordless');
+      expect(wl?.models.find((m) => m.id === 'claude-sonnet-4-6')?.api).toBe('anthropic-messages');
+      expect(wl?.models.find((m) => m.id === 'gemini-3.8-flash')?.api).toBe('google-generative-ai');
+      expect(wl?.models.find((m) => m.id === 'deepseek-v4.1-flash')?.api).toBe('openai-completions');
+
+      // Once on revision 6, a user's manual override back to openai-completions survives restart.
+      upgraded.setModelApi('wordless', 'claude-sonnet-4-6', 'openai-completions');
+      const restarted = new ModelConfigService(revDb);
+      const wlAfter = restarted.listProviders().find((entry) => entry.id === 'wordless');
+      expect(wlAfter?.models.find((m) => m.id === 'claude-sonnet-4-6')?.api).toBe('openai-completions');
+    } finally {
+      revDb.close();
+      rmSync(revDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('ModelConfigService compaction & live Models', () => {

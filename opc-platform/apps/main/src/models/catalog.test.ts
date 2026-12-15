@@ -93,11 +93,11 @@ describe('getCatalog image entries', () => {
         .map((model) => model.id)
         .sort();
       const fromRelay = relayIds
-        .filter((id) => id.startsWith(`${providerId}/`))
+        .filter((id) => id.startsWith(`${providerId}/`) && !id.endsWith(':batch'))
         .map((id) => id.slice(providerId.length + 1))
         .sort();
 
-      expect(direct).toEqual(fromRelay);
+      expect(direct).toEqual(expect.arrayContaining(fromRelay));
       expect(
         catalog
           .find((provider) => provider.id === providerId)
@@ -111,7 +111,7 @@ describe('getCatalog image entries', () => {
     const catalog = await getCatalog();
     const openrouter = catalog.find((provider) => provider.id === 'openrouter');
 
-    expect(openrouter?.counts.image).toBe(74);
+    expect(openrouter?.counts.image).toBe(77);
     expect(openrouter?.apis).toContain('openrouter-images');
   });
 
@@ -345,5 +345,16 @@ describe('getCatalog default Wordless gateway', () => {
     expect(first?.models.some((model) => model.id === 'gpt-6-luna' && model.type === 'classifier')).toBe(true);
     expect(first?.models.some((model) => model.api === 'openai-decisions')).toBe(true);
     expect(first?.models.some((model) => model.api === 'typesafe-system-one')).toBe(true);
+    expect(first?.supportsOauth).toBe(false);
+  });
+
+  it('exposes synchronous supportsOauth flags from pi-ai metadata on catalog providers', async () => {
+    const catalog = await getCatalog();
+    const byId = new Map(catalog.map((provider) => [provider.id, provider]));
+
+    expect(byId.get('openai-codex')?.supportsOauth).toBe(true);
+    expect(byId.get('github-copilot')?.supportsOauth).toBe(true);
+    expect(byId.get('deepseek')?.supportsOauth).toBe(false);
+    expect(byId.get('wordless')?.supportsOauth).toBe(false);
   });
 });

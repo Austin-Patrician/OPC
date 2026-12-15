@@ -49,6 +49,8 @@ export interface CatalogProvider {
   baseUrl: string;
   /** Every API kind this provider's models use. */
   apis: string[];
+  /** Whether this built-in provider supports OAuth sign-in. */
+  supportsOauth?: boolean;
   counts: { chat: number; image: number; video: number; classifier: number; asr: number; tts: number };
   models: CatalogModel[];
 }
@@ -404,8 +406,18 @@ const DIRECT_VOICE_BASE_URLS: Record<string, string> = {
 export async function getCatalog(): Promise<CatalogProvider[]> {
   if (cache) return cache;
 
-  const { getBuiltinProviders, getBuiltinModels, getBuiltinImageModels, getBuiltinClassifierModels } =
-    await import('@earendil-works/pi-ai/providers/all');
+  const {
+    builtinProviders,
+    getBuiltinProviders,
+    getBuiltinModels,
+    getBuiltinImageModels,
+    getBuiltinClassifierModels,
+  } = await import('@earendil-works/pi-ai/providers/all');
+  const oauthProviders = new Set<string>(
+    builtinProviders()
+      .filter((provider) => Boolean(provider.auth && (provider.auth as { oauth?: unknown }).oauth))
+      .map((provider) => provider.id),
+  );
   // 动态导入，和上面同一份理由：这个包只有 `import` 条件，主进程是 CJS，
   // 静态 `import` 会被编译成 `require('@earendil-works/pi-ai/models')` 并报
   // ERR_PACKAGE_PATH_NOT_EXPORTED。
@@ -511,6 +523,7 @@ export async function getCatalog(): Promise<CatalogProvider[]> {
         DIRECT_VOICE_BASE_URLS[providerId] ??
         '',
       apis: Array.from(new Set(models.map((model) => model.api))).sort(),
+      supportsOauth: oauthProviders.has(providerId),
       counts: {
         chat: chat.length,
         image: image.length,
@@ -547,6 +560,7 @@ export async function getCatalog(): Promise<CatalogProvider[]> {
         DIRECT_VOICE_BASE_URLS[providerId] ??
         '',
       apis: Array.from(new Set(models.map((model) => model.api))).sort(),
+      supportsOauth: false,
       counts: {
         chat: 0,
         image: imageModels.length,
@@ -561,7 +575,7 @@ export async function getCatalog(): Promise<CatalogProvider[]> {
   }
 
   // Built-in default AI aggregation gateway (Wordless) serving LLM, Image, and Decision.
-  const wordless = buildWordlessCatalogProvider();
+  const wordless = { ...buildWordlessCatalogProvider(), supportsOauth: false };
   if (!covered.has(wordless.id)) {
     providers.push(wordless);
     covered.add(wordless.id);

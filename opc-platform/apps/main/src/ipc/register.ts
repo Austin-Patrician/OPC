@@ -986,6 +986,24 @@ export function registerIpc({
   );
 
   ipcMain.handle(
+    IPC.models.setModelApi,
+    async (_event, providerId: unknown, modelId: unknown, api: unknown) => {
+      if (
+        typeof providerId !== "string" ||
+        typeof modelId !== "string" ||
+        typeof api !== "string" ||
+        !api.trim()
+      ) {
+        throw new Error("models:setModelApi 参数非法");
+      }
+      const next = models.setModelApi(providerId, modelId, api.trim());
+      watchdog.onModelChanged?.();
+      await work.invalidateAllHarnesses();
+      return next;
+    },
+  );
+
+  ipcMain.handle(
     IPC.models.setModelPricing,
     async (_event, providerId: unknown, modelId: unknown, price: unknown) => {
       const rates = (price ?? {}) as Record<string, unknown>;

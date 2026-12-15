@@ -121,9 +121,18 @@ export function Row({
   );
 }
 
-export function KeyTag({ children, className = '' }: { children: ReactNodeType; className?: string }) {
+export function KeyTag({
+  children,
+  className = '',
+  title,
+}: {
+  children: ReactNodeType;
+  className?: string;
+  title?: string;
+}) {
   return (
     <code
+      title={title}
       className={cn(
         'inline-block rounded bg-surface-muted px-1.5 py-px font-mono text-2xs whitespace-nowrap text-ink-tertiary select-text',
         className,

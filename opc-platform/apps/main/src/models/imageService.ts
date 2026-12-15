@@ -216,6 +216,7 @@ export class ImageService {
 const DEFAULT_BASE_URLS: Record<string, string> = {
   "openai-images": "https://api.openai.com/v1",
   "openrouter-images": "https://openrouter.ai/api/v1",
+  "openrouter-chat-images": "https://openrouter.ai/api/v1",
   "google-images": "https://generativelanguage.googleapis.com/v1beta",
   "volcengine-ark-images": "https://ark.cn-beijing.volces.com/api/v3",
   "dashscope-images": "https://dashscope.aliyuncs.com/api/v1",

@@ -2,8 +2,10 @@ import {
   WORDLESS_BASE_URL,
   WORDLESS_PROVIDER_ID,
   WORDLESS_PROVIDER_NAME,
+  inferNativeChatProtocol,
   type CatalogModel,
   type CatalogProvider,
+  type ChatProtocol,
   type ModelOption,
   type ProviderDraft,
 } from '@opc/shared/domain';
@@ -142,12 +144,20 @@ export const GOOGLE_DIRECT_IMAGE_MODELS: readonly CatalogModel[] = [
     api: 'google-images',
     price: { input: 1.5, output: 30, cacheRead: 0, cacheWrite: 0 },
   },
+  {
+    id: 'gemini-nano-banana-3',
+    name: 'Nano Banana 3',
+    type: 'image',
+    api: 'google-images',
+    price: { input: 1.5, output: 30, cacheRead: 0, cacheWrite: 0 },
+  },
 ];
 
 interface ChatSpec {
   id: string;
   name: string;
   contextWindow: number;
+  api?: ChatProtocol;
   reasoning?: boolean;
   thinkingLevels?: string[];
   vision?: boolean;
@@ -162,7 +172,7 @@ const chat = (spec: ChatSpec): CatalogModel => {
     id: spec.id,
     name: spec.name,
     type: 'chat',
-    api: 'openai-completions',
+    api: spec.api ?? inferNativeChatProtocol(spec.id),
     contextWindow: spec.contextWindow,
     reasoning,
     thinkingLevels,
@@ -195,6 +205,13 @@ const WORDLESS_CHAT_SPECS: readonly ChatSpec[] = [
     thinkingLevels: ['high', 'max'],
     vision: false,
     price: [0.13, 0.26, 0.028, 0],
+  },
+  {
+    id: 'deepseek-v4.1-flash-1214',
+    name: 'DeepSeek V4.1 Flash 1214',
+    contextWindow: 1_048_576,
+    thinkingLevels: ['low', 'high', 'max'],
+    price: [0.3, 1.2, 0.007, 0],
   },
   {
     id: 'deepseek-v4.1-flash-1017',
@@ -233,6 +250,7 @@ const WORDLESS_CHAT_SPECS: readonly ChatSpec[] = [
     name: 'GLM-5.4',
     contextWindow: 1_000_000,
     thinkingLevels: ['low', 'high', 'max'],
+    price: [1.4, 4.4, 0.26, 0],
   },
   {
     id: 'glm-5.3',
@@ -248,6 +266,13 @@ const WORDLESS_CHAT_SPECS: readonly ChatSpec[] = [
     contextWindow: 1_000_000,
     thinkingLevels: ['low', 'high', 'max'],
     price: [0.15, 0.5, 0.03, 0],
+  },
+  {
+    id: 'MiniMax-M4',
+    name: 'MiniMax M4',
+    contextWindow: 1_000_000,
+    thinkingLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    price: [0.8, 3.1, 0.05, 0],
   },
   {
     id: 'MiniMax-M3.1-Flash',
@@ -385,6 +410,13 @@ const WORDLESS_CHAT_SPECS: readonly ChatSpec[] = [
 
   // ── OpenAI GPT 全系列 ───────────────────────────────────────────────────
   {
+    id: 'gpt-6.3-astra',
+    name: 'GPT-6.3 Astra',
+    contextWindow: 272_000,
+    thinkingLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    price: [8, 40, 0.4, 10],
+  },
+  {
     id: 'gpt-6.2-astra',
     name: 'GPT-6.2 Astra',
     contextWindow: 272_000,
@@ -431,7 +463,7 @@ const WORDLESS_CHAT_SPECS: readonly ChatSpec[] = [
     name: 'Daybreak Blue',
     contextWindow: 1_050_000,
     thinkingLevels: ['off', 'low', 'medium', 'high', 'xhigh', 'max'],
-    price: [4, 20, 0.4, 5],
+    price: [5, 30, 0.5, 6.25],
   },
   {
     id: 'gpt-5.6-sol',
@@ -456,11 +488,18 @@ const WORDLESS_CHAT_SPECS: readonly ChatSpec[] = [
   },
   // ── Google Gemini 系列 (仅保留 Gemini 3 及以后) ─────────────────────────────
   {
+    id: 'gemini-4-carbon',
+    name: 'Gemini 4 Carbon',
+    contextWindow: 1_048_576,
+    thinkingLevels: ['low', 'medium', 'high'],
+    price: [4, 20, 0.2, 0],
+  },
+  {
     id: 'gemini-4-argon',
     name: 'Gemini 4 Argon',
     contextWindow: 1_048_576,
     thinkingLevels: ['low', 'medium', 'high'],
-    price: [2, 10, 0.1, 0],
+    price: [4, 20, 0.2, 0],
   },
   {
     id: 'gemini-4-neon',
@@ -588,7 +627,7 @@ export const WORDLESS_PROVIDER_PRESET: Omit<ProviderDraft, 'apiKey'> = {
   scope: 'llm',
 };
 
-export const WORDLESS_STARTER_REVISION = '5';
+export const WORDLESS_STARTER_REVISION = '6';
 
 /**
  * Legacy Wordless starter IDs retired across Wordless catalog trims (including
@@ -711,6 +750,45 @@ export function buildWordlessStarterChatModels(): ModelOption[] {
   }));
 }
 
+const ORIGIN_ONLY_URL = /^https?:\/\/[^/]+$/i;
+const V1_PATH_PROTOCOLS = new Set([
+  'openai-completions',
+  'openai-responses',
+  'openai-images',
+  'openrouter-images',
+  'openrouter-chat-images',
+  'openai-decisions',
+  'typesafe-system-one',
+  'openai-audio',
+  'openai-realtime-asr',
+]);
+
+/**
+ * Adapts a multi-protocol aggregator/relay base URL (e.g. New API / One API /
+ * OpenRouter-style gateways) when a model uses a protocol with a different
+ * version-path convention than the provider's base URL:
+ * - `anthropic-messages` (`@anthropic-ai/sdk` appends `/v1/messages`) -> strip trailing `/v1` or `/v1beta`
+ * - `google-generative-ai` / `google-images` -> swap `/v1` to `/v1beta` (or append `/v1beta` on origin-only URLs)
+ * - OpenAI-compatible `/v1` protocols -> swap `/v1beta` to `/v1` (or append `/v1` on origin-only URLs)
+ */
+export function adaptMultiProtocolBaseUrl(rawBaseUrl: string, api?: string): string {
+  const trimmed = rawBaseUrl.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (api === 'anthropic-messages') {
+    return trimmed.replace(/\/(?:v1beta|v1)$/i, '');
+  }
+  if (api === 'google-generative-ai' || api === 'google-images') {
+    if (/\/v1beta$/i.test(trimmed)) return trimmed;
+    if (/\/v1$/i.test(trimmed)) return trimmed.replace(/\/v1$/i, '/v1beta');
+    return ORIGIN_ONLY_URL.test(trimmed) ? `${trimmed}/v1beta` : trimmed;
+  }
+  if (!api || V1_PATH_PROTOCOLS.has(api)) {
+    if (/\/v1beta$/i.test(trimmed)) return trimmed.replace(/\/v1beta$/i, '/v1');
+    return ORIGIN_ONLY_URL.test(trimmed) ? `${trimmed}/v1` : trimmed;
+  }
+  return trimmed;
+}
+
 /**
  * Adapts Wordless's New API gateway base URL (`https://newapi.20250230.xyz/v1` or root)
  * to the path convention required by each upstream protocol:
@@ -733,10 +811,25 @@ export function adaptWordlessBaseUrl(rawBaseUrl: string, api?: string): string {
   }
 }
 
-/** Resolves a provider's wire base URL for a specific protocol, adapting Wordless when needed. */
-export function resolveProviderBaseUrl(providerId: string, rawBaseUrl: string, api?: string): string {
+/**
+ * Resolves a provider's wire base URL for a specific protocol.
+ *
+ * - Wordless always adapts across `/v1`, root, and `/v1beta`.
+ * - Any other provider adapts automatically when a model explicitly overrides
+ *   the provider's default protocol (`providerApi && api && api !== providerApi`),
+ *   keeping single-protocol direct providers and custom paths untouched.
+ */
+export function resolveProviderBaseUrl(
+  providerId: string,
+  rawBaseUrl: string,
+  api?: string,
+  providerApi?: string,
+): string {
   if (providerId === WORDLESS_PROVIDER_ID) {
     return adaptWordlessBaseUrl(rawBaseUrl, api);
+  }
+  if (providerApi && api && api !== providerApi) {
+    return adaptMultiProtocolBaseUrl(rawBaseUrl, api);
   }
   return rawBaseUrl.replace(/\/+$/, '');
 }

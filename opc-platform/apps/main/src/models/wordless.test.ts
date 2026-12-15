@@ -10,7 +10,12 @@ import { createNetworkClient } from '../network/networkClient';
 import { ImageService } from './imageService';
 import { DecisionService } from './decisionService';
 import { ModelConfigService } from './modelConfigService';
-import { adaptWordlessBaseUrl, buildWordlessCatalogProvider, resolveProviderBaseUrl } from './wordless';
+import {
+  adaptMultiProtocolBaseUrl,
+  adaptWordlessBaseUrl,
+  buildWordlessCatalogProvider,
+  resolveProviderBaseUrl,
+} from './wordless';
 
 vi.mock('electron', () => ({
   safeStorage: {
@@ -38,13 +43,54 @@ describe('wordless baseUrl protocol adaptation', () => {
     }
   });
 
-  it('leaves non-wordless provider baseUrls unchanged', () => {
+  it('leaves non-wordless provider baseUrls unchanged when protocol matches provider default or providerApi is omitted', () => {
     expect(resolveProviderBaseUrl('openai', 'http://127.0.0.1:9000/v1/', 'google-images')).toBe(
       'http://127.0.0.1:9000/v1',
     );
-    expect(resolveProviderBaseUrl('anthropic', 'https://api.anthropic.com/', 'anthropic-messages')).toBe(
-      'https://api.anthropic.com',
+    expect(
+      resolveProviderBaseUrl('anthropic', 'https://api.anthropic.com/', 'anthropic-messages', 'anthropic-messages'),
+    ).toBe('https://api.anthropic.com');
+    expect(
+      resolveProviderBaseUrl('groq', 'https://api.groq.com/openai/v1/', 'openai-completions', 'openai-completions'),
+    ).toBe('https://api.groq.com/openai/v1');
+  });
+
+  it('adapts custom multi-protocol relay baseUrls whenever a model overrides the provider default protocol', () => {
+    expect(
+      resolveProviderBaseUrl('custom-relay', 'https://my-newapi.example/v1', 'anthropic-messages', 'openai-completions'),
+    ).toBe('https://my-newapi.example');
+    expect(
+      resolveProviderBaseUrl('custom-relay', 'https://my-newapi.example/v1', 'google-generative-ai', 'openai-completions'),
+    ).toBe('https://my-newapi.example/v1beta');
+    expect(
+      resolveProviderBaseUrl('custom-relay', 'https://my-newapi.example/v1', 'openai-responses', 'openai-completions'),
+    ).toBe('https://my-newapi.example/v1');
+    expect(
+      resolveProviderBaseUrl('custom-relay', 'https://my-newapi.example', 'openai-completions', 'anthropic-messages'),
+    ).toBe('https://my-newapi.example/v1');
+    expect(
+      resolveProviderBaseUrl('custom-relay', 'https://my-newapi.example', 'google-generative-ai', 'anthropic-messages'),
+    ).toBe('https://my-newapi.example/v1beta');
+    expect(adaptMultiProtocolBaseUrl('https://openrouter.ai/api/v1', 'anthropic-messages')).toBe(
+      'https://openrouter.ai/api',
     );
+  });
+
+  it('assigns native chat protocols by model family on Wordless catalog models', () => {
+    const provider = buildWordlessCatalogProvider();
+    const apiOf = (id: string) => provider.models.find((model) => model.id === id)?.api;
+    expect(apiOf('claude-opus-5-5')).toBe('anthropic-messages');
+    expect(apiOf('claude-sonnet-4-6')).toBe('anthropic-messages');
+    expect(apiOf('gemini-4-carbon')).toBe('google-generative-ai');
+    expect(apiOf('gemini-4-argon')).toBe('google-generative-ai');
+    expect(apiOf('gemini-3.8-flash')).toBe('google-generative-ai');
+    expect(apiOf('deepseek-v4.1-flash')).toBe('openai-completions');
+    expect(apiOf('deepseek-v4.1-flash-1214')).toBe('openai-completions');
+    expect(apiOf('gpt-6.3-astra')).toBe('openai-completions');
+    expect(apiOf('gpt-6.2-sol')).toBe('openai-completions');
+    expect(apiOf('MiniMax-M4')).toBe('openai-completions');
+    expect(apiOf('kimi-k3.1-pro')).toBe('openai-completions');
+    expect(apiOf('grok-4.7')).toBe('openai-completions');
   });
 
   it('advertises openai-completions first alongside LLM, Image, and Decision capabilities', () => {

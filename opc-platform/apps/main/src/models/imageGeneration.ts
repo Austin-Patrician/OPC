@@ -77,6 +77,7 @@ export async function generateImage(input: GenerateImageInput): Promise<Generate
 }
 
 function normalizeProtocol(value: string | undefined): (typeof IMAGE_PROTOCOLS)[number] {
+  if (value === 'openrouter-chat-images') return 'openrouter-images';
   return IMAGE_PROTOCOLS.find((protocol) => protocol === value) ?? 'openai-images';
 }
 

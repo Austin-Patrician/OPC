@@ -144,6 +144,7 @@ export const IPC = {
     setCompaction: "models:setCompaction",
     setModelContext: "models:setModelContext",
     setModels: "models:setModels",
+    setModelApi: "models:setModelApi",
     setModelPricing: "models:setModelPricing",
     applyBuiltinPricing: "models:applyBuiltinPricing",
     getThinking: "models:getThinking",
@@ -765,6 +766,12 @@ export interface ModelsBridge {
     matched: number;
     unmatched: string[];
   }>;
+  /** Overrides the wire protocol (`model.api`) for one model on a provider. */
+  setModelApi(
+    providerId: string,
+    modelId: string,
+    api: string,
+  ): Promise<ProviderConfig[]>;
   /** USD per 1M tokens; drives the ledger's money column. */
   setModelPricing(
     providerId: string,

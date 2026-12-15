@@ -48,6 +48,7 @@ function defaultImageProtocol(entry?: ImageProviderView): ImageProtocol {
     entry?.images.find((model) => model.api)?.api ??
     entry?.catalogImages.find((model) => model.api)?.api ??
     entry?.api;
+  if (candidate === 'openrouter-chat-images') return 'openrouter-images';
   return IMAGE_PROTOCOLS.find((protocol) => protocol === candidate) ?? IMAGE_PROTOCOLS[0];
 }
 
@@ -627,10 +628,15 @@ export function ImagePage() {
                         disabled={!dirty || saving}
                         aria-busy={saving}
                         onClick={() => void saveAll()}
-                        className={buttonClass.primary}
+                        className={cn(buttonClass.primary, 'relative')}
                       >
-                        <Loader2 className={cn('size-3.5 animate-spin', !saving && 'invisible')} />
-                        {t('common.save')}
+                        <span className={cn(saving && 'invisible')}>{t('common.save')}</span>
+                        {saving ? (
+                          <Loader2
+                            className="pointer-events-none absolute inset-0 m-auto size-3.5 animate-spin motion-reduce:animate-[spin_6s_linear_infinite]"
+                            aria-hidden="true"
+                          />
+                        ) : null}
                       </button>
                     </div>
                     {saveError ? (

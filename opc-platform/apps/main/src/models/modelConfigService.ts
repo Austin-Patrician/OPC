@@ -164,16 +164,32 @@ export class ModelConfigService {
       });
     }
     const revision = this.repository.getSetting(WORDLESS_STARTER_REVISION_KEY);
-    const shouldPruneRetired = revision !== WORDLESS_STARTER_REVISION;
-    const baseModels = shouldPruneRetired
-      ? existing.models.filter((model) => !isRetiredWordlessStarterModel(model))
-      : existing.models;
+    const shouldUpgradeRevision = revision !== WORDLESS_STARTER_REVISION;
+    const starterApiById = new Map(starterChats.map((model) => [model.id, model.api]));
+    let upgradedExistingApis = false;
+    const baseModels = (
+      shouldUpgradeRevision
+        ? existing.models.filter((model) => !isRetiredWordlessStarterModel(model))
+        : existing.models
+    ).map((model) => {
+      if (!shouldUpgradeRevision || model.capability !== 'chat') return model;
+      const targetApi = starterApiById.get(model.id);
+      if (
+        targetApi &&
+        targetApi !== 'openai-completions' &&
+        (!model.api || model.api === 'openai-completions')
+      ) {
+        upgradedExistingApis = true;
+        return { ...model, api: targetApi };
+      }
+      return model;
+    });
     const baseIds = new Set(baseModels.map((model) => model.id));
     const missing = starterChats.filter((model) => !baseIds.has(model.id));
-    if (baseModels.length !== existing.models.length || missing.length > 0) {
+    if (baseModels.length !== existing.models.length || missing.length > 0 || upgradedExistingApis) {
       this.repository.saveModels(WORDLESS_PROVIDER_ID, [...baseModels, ...missing]);
     }
-    if (shouldPruneRetired) {
+    if (shouldUpgradeRevision) {
       this.clearRetiredWordlessDefaults();
       this.repository.setSetting(WORDLESS_STARTER_REVISION_KEY, WORDLESS_STARTER_REVISION);
     }
@@ -539,7 +555,8 @@ export class ModelConfigService {
       }
       return {
         ...model,
-        ...(catalogCapability ? { capability: catalogCapability, api: catalogEntry?.api ?? model.api } : {}),
+        ...(catalogCapability ? { capability: catalogCapability } : {}),
+        ...(catalogEntry?.api ? { api: catalogEntry.api } : {}),
         vision: model.vision ?? catalogEntry?.vision ?? builtin?.vision,
         reasoning: model.reasoning ?? catalogEntry?.reasoning ?? builtin?.reasoning,
         contextWindow: model.contextWindow ?? catalogEntry?.contextWindow ?? builtin?.contextWindow,
@@ -1036,6 +1053,29 @@ export class ModelConfigService {
     const models = provider.models.map((model) =>
       model.id === modelId ? { ...model, contextWindow: clamp(contextWindow, 1024, 10_000_000) } : model,
     );
+    this.repository.saveModels(providerId, models);
+    this.invalidateLiveModels();
+    return this.listProviders();
+  };
+
+  /** Persists a per-model wire protocol override (`model.api`). */
+  setModelApi = (providerId: string, modelId: string, api: string): ProviderConfig[] => {
+    const provider = this.repository.getProvider(providerId);
+    if (!provider) throw new Error('未知 provider');
+    const cleanApi = api.trim();
+    if (!cleanApi) throw new Error('模型协议不能为空');
+    const exists = provider.models.some((model) => model.id === modelId);
+    const models = exists
+      ? provider.models.map((model) => (model.id === modelId ? { ...model, api: cleanApi } : model))
+      : [
+          ...provider.models,
+          {
+            id: modelId,
+            name: modelId,
+            capability: 'chat' as const,
+            api: cleanApi,
+          },
+        ];
     this.repository.saveModels(providerId, models);
     this.invalidateLiveModels();
     return this.listProviders();

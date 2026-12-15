@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Search } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -23,6 +23,8 @@ export interface SelectProps {
   size?: SelectSize;
   searchable?: boolean | 'auto';
   testId?: string;
+  title?: string;
+  menuMinWidth?: number;
 }
 
 interface MenuPosition {
@@ -97,6 +99,8 @@ export function Select({
   size = 'default',
   searchable = 'auto',
   testId,
+  title,
+  menuMinWidth = 0,
 }: SelectProps) {
   const { t } = useTranslation();
   const generatedId = useId();
@@ -149,12 +153,14 @@ export function Select({
     close();
   };
 
-  const updatePosition = () => {
+  const updatePosition = useCallback(() => {
     const trigger = triggerRef.current;
     if (!trigger) return;
     const rect = trigger.getBoundingClientRect();
-    setPosition(getSelectMenuPosition(rect, document.documentElement.clientWidth, window.innerHeight));
-  };
+    setPosition(
+      getSelectMenuPosition(rect, document.documentElement.clientWidth, window.innerHeight, menuMinWidth),
+    );
+  }, [menuMinWidth]);
 
   const openMenu = (direction: 'first' | 'last' = 'first') => {
     if (disabled || open) return;
@@ -206,7 +212,7 @@ export function Select({
       window.removeEventListener('scroll', onViewportChange, true);
       observer?.disconnect();
     };
-  }, [open]);
+  }, [open, updatePosition]);
 
   useEffect(() => {
     if (!open) return;
@@ -353,6 +359,7 @@ export function Select({
         aria-activedescendant={open && !hasSearch && activeOption ? `${listboxId}-option-${activeIndex}` : undefined}
         disabled={disabled}
         data-testid={testId}
+        title={title}
         onClick={() => open ? close(false) : openMenu()}
         onKeyDown={(event) => {
           if (open) {

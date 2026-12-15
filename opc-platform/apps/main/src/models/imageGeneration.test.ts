@@ -279,6 +279,24 @@ describe('generateImage · openrouter-images', () => {
     expect(result.mimeType).toBe('image/png');
   });
 
+  it('routes openrouter-chat-images through the OpenRouter chat completions path', async () => {
+    mode = 'chat-ok';
+    const result = await generateImage({
+      baseUrl,
+      apiKey: 'or-key',
+      model: 'google/gemini-nano-banana-3',
+      prompt: 'a golden banana',
+      protocol: 'openrouter-chat-images',
+    });
+
+    expect(lastPath).toBe('/v1/chat/completions');
+    expect(lastBody).toMatchObject({
+      model: 'google/gemini-nano-banana-3',
+      modalities: ['image', 'text'],
+    });
+    expect(result.bytes.byteLength).toBeGreaterThan(0);
+  });
+
   it('reports a text-only refusal instead of returning empty bytes', async () => {
     mode = 'chat-text';
     await expect(

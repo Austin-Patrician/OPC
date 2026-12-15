@@ -1,5 +1,5 @@
 /**
- * Curated snapshot of the built-in catalog shipped in `@earendil-works/pi-ai` 1.4.0
+ * Curated snapshot of the built-in catalog shipped in `@earendil-works/pi-ai` 1.10.0
  * (https://github.com/earendil-works/pi, packages/ai).
  *
  * Provider IDs, API identifiers, base URLs, environment variables and model IDs are copied
@@ -8,13 +8,13 @@
  */
 
 export const PI_AI_PACKAGE = '@earendil-works/pi-ai';
-export const PI_AI_VERSION = '1.4.0';
+export const PI_AI_VERSION = '1.10.0';
 export const PI_REPO_URL = 'https://github.com/earendil-works/pi';
 export const PI_SITE_URL = 'https://pi.dev';
 export const PI_NPM_URL = 'https://www.npmjs.com/package/@earendil-works/pi-ai';
 export const PI_AGENT_DIR = '~/.pi/agent';
 /** Built-in providers that ship chat models (`typesafe` is classifier-only and excluded). */
-export const PI_CHAT_PROVIDER_TOTAL = 41;
+export const PI_CHAT_PROVIDER_TOTAL = 43;
 
 export type AuthMode = 'apiKey' | 'oauth' | 'ambient';
 
@@ -100,12 +100,12 @@ export const LLM_PROVIDERS: PiProvider[] = [
     envVars: ['ANTHROPIC_API_KEY'],
     auth: ['apiKey', 'oauth'],
     oauthLabel: 'Claude Pro / Max',
-    modelCount: 17,
+    modelCount: 16,
     models: [
-      m('claude-sonnet-5-5', 'Claude Sonnet 5.5', 1000),
       m('claude-opus-5-5', 'Claude Opus 5.5', 1000),
+      m('claude-sonnet-5-5', 'Claude Sonnet 5.5', 1000),
       m('claude-haiku-5-5', 'Claude Haiku 5.5', 1000),
-      m('claude-fable-5-1', 'Claude Fable 5.1', 1000),
+      m('claude-fable-5-2', 'Claude Fable 5.2', 1000),
       m('claude-sonnet-4-6', 'Claude Sonnet 4.6', 1000),
     ],
   },
@@ -122,11 +122,11 @@ export const LLM_PROVIDERS: PiProvider[] = [
     auth: ['apiKey'],
     modelCount: 42,
     models: [
+      m('gpt-6.3-astra', 'GPT-6.3 Astra', 272),
+      m('gpt-6.2-sol', 'GPT-6.2 Sol', 272),
       m('gpt-6.1-sol', 'GPT-6.1 Sol', 272),
-      m('gpt-6-astra', 'GPT-6 Astra', 272),
-      m('gpt-5.5', 'GPT-5.5', 272),
+      m('gpt-5.6-sol', 'GPT-5.6 Sol', 272),
       m('gpt-5.4-mini', 'GPT-5.4 mini', 400),
-      m('o4-mini', 'o4-mini', 200),
     ],
   },
   {
@@ -142,11 +142,11 @@ export const LLM_PROVIDERS: PiProvider[] = [
     auth: ['apiKey'],
     modelCount: 24,
     models: [
-      m('gemini-pro-latest', 'Gemini Pro Latest', 1049),
-      m('gemini-flash-latest', 'Gemini Flash Latest', 1049),
+      m('gemini-4-carbon', 'Gemini 4 Carbon', 1049),
+      m('gemini-4-neon', 'Gemini 4 Neon', 1049),
       m('gemini-4-argon', 'Gemini 4 Argon', 1049),
+      m('gemini-4-hydrogen', 'Gemini 4 Hydrogen', 1049),
       m('gemini-3.8-flash', 'Gemini 3.8 Flash', 1049),
-      m('gemini-2.5-pro', 'Gemini 2.5 Pro', 1049),
     ],
   },
   {
@@ -180,7 +180,7 @@ export const LLM_PROVIDERS: PiProvider[] = [
     baseUrl: 'https://api.mistral.ai',
     envVars: ['MISTRAL_API_KEY'],
     auth: ['apiKey'],
-    modelCount: 37,
+    modelCount: 22,
     models: [
       m('mistral-large-4', 'Mistral Large 4', 1049),
       m('mistral-medium-2604', 'Mistral Medium 3.5', 262),
@@ -200,11 +200,11 @@ export const LLM_PROVIDERS: PiProvider[] = [
     baseUrl: 'https://api.groq.com/openai/v1',
     envVars: ['GROQ_API_KEY'],
     auth: ['apiKey'],
-    modelCount: 7,
+    modelCount: 4,
     models: [
       m('openai/gpt-oss-120b', 'GPT OSS 120B', 131, true, false),
+      m('openai/gpt-oss-20b', 'GPT OSS 20B', 131, true, false),
       m('qwen/qwen3.8-27b', 'Qwen3.8 27B', 131),
-      m('llama-3.3-70b-versatile', 'Llama 3.3 70B', 131, false, false),
     ],
   },
   {
@@ -219,10 +219,10 @@ export const LLM_PROVIDERS: PiProvider[] = [
     envVars: [],
     auth: ['oauth'],
     oauthLabel: 'ChatGPT Plus / Pro',
-    modelCount: 7,
+    modelCount: 11,
     models: [
+      m('gpt-6.2-sol', 'GPT-6.2 Sol', 272),
       m('gpt-6.1-sol', 'GPT-6.1 Sol', 500),
-      m('gpt-6-sol', 'GPT-6 Sol', 272),
       m('gpt-6-astra', 'GPT-6 Astra', 272),
       m('gpt-5.6-sol', 'GPT-5.6 Sol', 272),
     ],
@@ -240,12 +240,13 @@ export const LLM_PROVIDERS: PiProvider[] = [
     auth: ['oauth', 'apiKey'],
     keyLabel: 'GitHub Token',
     oauthLabel: 'GitHub Copilot',
-    modelCount: 26,
+    modelCount: 28,
     models: [
       m('claude-sonnet-5.5', 'Claude Sonnet 5.5', 1000),
-      m('gpt-6.1-sol', 'GPT-6.1 Sol', 1050),
+      m('claude-opus-5.5', 'Claude Opus 5.5', 1000),
+      m('gpt-6.2-sol', 'GPT-6.2 Sol', 1050),
       m('gemini-4-argon', 'Gemini 4 Argon', 1049),
-      m('grok-4.6', 'Grok 4.6', 500),
+      m('grok-4.7', 'Grok 4.7', 500),
     ],
   },
   {
@@ -260,7 +261,7 @@ export const LLM_PROVIDERS: PiProvider[] = [
     envVars: ['RADIUS_API_KEY'],
     auth: ['oauth', 'apiKey'],
     oauthLabel: 'Radius',
-    modelCount: 32,
+    modelCount: 36,
     models: [
       m('balanced', 'Balanced', 1049),
       m('cheap', 'Cheap', 1000),
@@ -289,7 +290,7 @@ export const LLM_PROVIDERS: PiProvider[] = [
       { env: 'AWS_PROFILE', label: '配置档案', placeholder: 'default' },
       { env: 'AWS_REGION', label: '区域', placeholder: 'us-east-1' },
     ],
-    modelCount: 193,
+    modelCount: 211,
     models: [
       m('anthropic.claude-sonnet-5-5', 'Claude Sonnet 5.5', 1000),
       m('anthropic.claude-opus-5-5', 'Claude Opus 5.5', 1000),
@@ -346,10 +347,10 @@ export const LLM_PROVIDERS: PiProvider[] = [
     ],
     modelCount: 43,
     models: [
+      m('gpt-6.2-sol', 'GPT-6.2 Sol', 272),
       m('gpt-6.1-sol', 'GPT-6.1 Sol', 272),
       m('gpt-5.5', 'GPT-5.5', 1050),
       m('gpt-5.4-mini', 'GPT-5.4 mini', 400),
-      m('o4-mini', 'o4-mini', 200),
     ],
   },
   {
@@ -364,7 +365,7 @@ export const LLM_PROVIDERS: PiProvider[] = [
     envVars: ['OPENROUTER_API_KEY'],
     auth: ['apiKey', 'oauth'],
     oauthLabel: 'OpenRouter',
-    modelCount: 401,
+    modelCount: 412,
     models: [
       m('~anthropic/claude-sonnet-latest', 'Anthropic: Claude Sonnet Latest', 1000),
       m('~openai/gpt-sol-latest', 'OpenAI: GPT Sol Latest', 1050),
@@ -384,10 +385,10 @@ export const LLM_PROVIDERS: PiProvider[] = [
     baseUrl: 'https://ai-gateway.vercel.sh',
     envVars: ['AI_GATEWAY_API_KEY'],
     auth: ['apiKey'],
-    modelCount: 305,
+    modelCount: 303,
     models: [
       m('anthropic/claude-sonnet-5.5', 'Claude Sonnet 5.5', 1000),
-      m('openai/gpt-6.1-sol', 'GPT-6.1 Sol', 1050),
+      m('openai/gpt-6.2-sol', 'GPT-6.2 Sol', 1050),
       m('google/gemini-4-argon', 'Gemini 4 Argon', 1000),
       m('deepseek/deepseek-v4-pro', 'DeepSeek V4 Pro', 1000, true, false),
     ],
@@ -434,11 +435,12 @@ export const LLM_PROVIDERS: PiProvider[] = [
         envVar: 'MOONSHOT_API_KEY',
       },
     ],
-    modelCount: 4,
+    modelCount: 6,
     models: [
+      m('kimi-k3.1-pro', 'Kimi K3.1 Pro', 1049),
+      m('kimi-k3.1-pro-highspeed', 'Kimi K3.1 Pro Highspeed', 1049),
       m('kimi-k3', 'Kimi K3', 1049),
       m('kimi-k2.7-code', 'Kimi K2.7 Code', 262),
-      m('kimi-k2.6', 'Kimi K2.6', 262),
     ],
   },
   {
@@ -452,12 +454,12 @@ export const LLM_PROVIDERS: PiProvider[] = [
     baseUrl: 'https://api.z.ai/api/coding/paas/v4',
     envVars: ['ZAI_API_KEY'],
     auth: ['apiKey'],
-    modelCount: 7,
+    modelCount: 8,
     models: [
+      m('glm-5.4', 'GLM-5.4', 1000),
       m('glm-5.3', 'GLM-5.3', 1000, true, false),
       m('glm-5.3-flash', 'GLM-5.3-Flash', 1000),
       m('glm-5.2', 'GLM-5.2', 1000, true, false),
-      m('glm-4.7', 'GLM-4.7', 205, true, false),
     ],
   },
   {
@@ -466,7 +468,7 @@ export const LLM_PROVIDERS: PiProvider[] = [
     group: 'china',
     mark: 'MM',
     color: '#E2445C',
-    description: 'MiniMax M3 系列，兼容 Anthropic Messages 协议，可选国际站或中国站。',
+    description: 'MiniMax M4 / M3 系列，兼容 Anthropic Messages 协议，可选国际站或中国站。',
     apis: ['anthropic-messages'],
     baseUrl: 'https://api.minimax.io/anthropic',
     envVars: ['MINIMAX_API_KEY'],
@@ -485,8 +487,9 @@ export const LLM_PROVIDERS: PiProvider[] = [
         envVar: 'MINIMAX_CN_API_KEY',
       },
     ],
-    modelCount: 4,
+    modelCount: 5,
     models: [
+      m('MiniMax-M4', 'MiniMax-M4', 1000),
       m('MiniMax-M3', 'MiniMax-M3', 1000),
       m('MiniMax-M3.1-Flash', 'MiniMax-M3.1-Flash', 1000),
       m('MiniMax-M2.7', 'MiniMax-M2.7', 205, true, false),
@@ -533,6 +536,11 @@ export const PROVIDER_EXTRA_META: Record<
   },
 
   // Subscription plans
+  'google-ai-ultra': {
+    name: 'Google AI Ultra',
+    group: 'subscription',
+    description: 'Google AI Ultra 订阅配额，通过 Google Interactions API 访问 Gemini 4 系列模型。',
+  },
   'kimi-coding': {
     name: 'Kimi For Coding',
     group: 'subscription',
@@ -623,6 +631,11 @@ export const PROVIDER_EXTRA_META: Record<
     name: 'Qwen Token Plan（个人版）',
     group: 'china',
     description: '通义千问 Token 套餐，个人版端点。',
+  },
+  'qwen-token-plan-individual-cn': {
+    name: 'Qwen Token Plan（个人版·中国站）',
+    group: 'china',
+    description: '通义千问 Token 套餐，个人版中国站端点。',
   },
   'volcengine-ark': {
     name: '火山引擎方舟（Volcengine Ark）',

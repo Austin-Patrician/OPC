@@ -651,6 +651,36 @@ export interface BundledRuntime {
 
 export type ModelCapability = 'chat' | 'image' | 'classifier' | 'asr' | 'tts' | 'video';
 
+/** Primary chat wire protocols offered in Settings → Models → LLM. */
+export const PRIMARY_CHAT_PROTOCOLS = [
+  'openai-completions',
+  'openai-responses',
+  'anthropic-messages',
+  'google-generative-ai',
+] as const;
+
+/** All chat wire protocols supported by pi-ai (`runtime.ts:apiFor`). */
+export const CHAT_PROTOCOLS = [
+  ...PRIMARY_CHAT_PROTOCOLS,
+  'google-interactions',
+  'openai-codex-responses',
+  'azure-openai-responses',
+  'bedrock-converse-stream',
+  'google-vertex',
+  'mistral-conversations',
+  'pi-messages',
+] as const;
+
+export type ChatProtocol = (typeof CHAT_PROTOCOLS)[number];
+
+/** Suggests a native chat protocol from a model id (used for presets & manual-add hints). */
+export function inferNativeChatProtocol(modelId: string): ChatProtocol {
+  const normalized = modelId.trim().toLowerCase().replace(/^[^/]+\//, '');
+  if (normalized.startsWith('claude-')) return 'anthropic-messages';
+  if (normalized.startsWith('gemini-')) return 'google-generative-ai';
+  return 'openai-completions';
+}
+
 /** Wire protocols supported by the video generation engine. Mirrors `ModelOption.api`. */
 export const VIDEO_PROTOCOLS = [
   'fal-queue',
@@ -824,6 +854,8 @@ export interface CatalogProvider {
   id: string;
   baseUrl: string;
   apis: string[];
+  /** Whether this built-in provider supports OAuth login (computed from pi-ai metadata). */
+  supportsOauth?: boolean;
   counts: { chat: number; image: number; video: number; classifier: number; asr: number; tts: number };
   models: CatalogModel[];
 }

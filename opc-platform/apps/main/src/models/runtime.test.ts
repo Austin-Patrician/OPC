@@ -553,4 +553,59 @@ describe('ModelRuntime.createModels', () => {
       cacheWrite: 0,
     });
   });
+
+  it('registers multiple chat protocols under one custom relay and adapts baseUrl per overridden model protocol', async () => {
+    const configs: ProviderConfig[] = [
+      {
+        id: 'custom-newapi',
+        name: 'My NewAPI',
+        baseUrl: 'https://my-newapi.example/v1',
+        api: 'openai-completions',
+        isCustom: true,
+        hasKey: true,
+        models: [
+          { id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash', capability: 'chat', api: 'openai-completions' },
+          { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', capability: 'chat', api: 'openai-responses' },
+          { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', capability: 'chat', api: 'anthropic-messages' },
+          { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', capability: 'chat', api: 'google-generative-ai' },
+        ],
+        updatedAt: 0,
+      },
+      {
+        id: 'custom-root-relay',
+        name: 'Root Relay',
+        baseUrl: 'https://root-relay.example',
+        api: 'anthropic-messages',
+        isCustom: true,
+        hasKey: true,
+        models: [
+          { id: 'claude-opus-4-6', name: 'Claude Opus 4.6', capability: 'chat', api: 'anthropic-messages' },
+          { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro', capability: 'chat', api: 'openai-completions' },
+        ],
+        updatedAt: 0,
+      },
+    ];
+    const repository = { listProviders: () => configs } as unknown as ModelConfigRepository;
+    const runtime = new ModelRuntime(repository, () => 'relay-key');
+    const models = await runtime.createModels();
+
+    const ds = models.getModel('custom-newapi', 'deepseek-v4.1-flash');
+    const gpt = models.getModel('custom-newapi', 'gpt-6.2-sol');
+    const claude = models.getModel('custom-newapi', 'claude-sonnet-4-6');
+    const gemini = models.getModel('custom-newapi', 'gemini-3.8-flash');
+
+    expect(ds).toMatchObject({ api: 'openai-completions', baseUrl: 'https://my-newapi.example/v1' });
+    expect(gpt).toMatchObject({ api: 'openai-responses', baseUrl: 'https://my-newapi.example/v1' });
+    expect(claude).toMatchObject({ api: 'anthropic-messages', baseUrl: 'https://my-newapi.example' });
+    expect(gemini).toMatchObject({ api: 'google-generative-ai', baseUrl: 'https://my-newapi.example/v1beta' });
+
+    expect(models.getModel('custom-root-relay', 'claude-opus-4-6')).toMatchObject({
+      api: 'anthropic-messages',
+      baseUrl: 'https://root-relay.example',
+    });
+    expect(models.getModel('custom-root-relay', 'deepseek-v4-pro')).toMatchObject({
+      api: 'openai-completions',
+      baseUrl: 'https://root-relay.example/v1',
+    });
+  });
 });

@@ -66,6 +66,7 @@ const PROTOCOL_CAPABILITIES: Record<string, ImageModelCapabilities> = {
   // OpenRouter relays several vendors with incompatible option shapes. Until a
   // catalog entry declares a model-specific mapping, expose prompt only.
   'openrouter-images': { parameters: {} },
+  'openrouter-chat-images': { parameters: {} },
 };
 
 const SEEDREAM_4_SIZE_PRESETS = [
@@ -372,15 +373,17 @@ function matchKnownImageCapabilities(modelId?: string, api?: string): ImageModel
 export function imageCapabilitiesForModel(
   model: Pick<ModelOption, 'api' | 'imageParameters'> & { id?: string },
 ): ImageModelCapabilities {
+  const isOpenRouterImageApi =
+    model.api === 'openrouter-images' || model.api === 'openrouter-chat-images';
   if (
     model.imageParameters &&
-    (model.api === 'openrouter-images' ||
+    (isOpenRouterImageApi ||
       !isGptImage26Model(model.id) ||
       Boolean(model.imageParameters.parameters.frame_count))
   ) {
     return clone(model.imageParameters);
   }
-  if (model.api !== 'openrouter-images') {
+  if (!isOpenRouterImageApi) {
     const matched = matchKnownImageCapabilities(model.id, model.api);
     if (matched) return clone(matched);
   }

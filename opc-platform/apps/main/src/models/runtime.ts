@@ -433,7 +433,12 @@ export class ModelRuntime {
               config.id === 'openai' && activeOAuth && rawApi === 'openai-completions'
                 ? (builtinModel?.api ?? 'openai-responses')
                 : rawApi;
-            const modelBaseUrl = resolveProviderBaseUrl(config.id, config.baseUrl, modelApi);
+            const modelBaseUrl = resolveProviderBaseUrl(
+              config.id,
+              config.baseUrl,
+              modelApi,
+              config.api,
+            );
             const builtin = builtinModel;
             const known = globalCapabilities?.get(normalizeModelId(model.id));
             const vision = model.vision ?? builtin?.input?.includes('image') ?? known?.vision ?? false;
@@ -504,7 +509,7 @@ export class ModelRuntime {
               name: model.name,
               api: modelApi,
               provider: config.id,
-              baseUrl: resolveProviderBaseUrl(config.id, config.baseUrl, modelApi),
+              baseUrl: resolveProviderBaseUrl(config.id, config.baseUrl, modelApi, config.api),
               input: (model.vision ? ['text', 'image'] : ['text']) as ('text' | 'image')[],
               cost: rate,
               contextWindow: model.contextWindow ?? 64_000,
@@ -577,6 +582,8 @@ async function apiFor(kind: string): Promise<unknown> {
       return (await import('@earendil-works/pi-ai/api/bedrock-converse-stream.lazy')).bedrockConverseStreamApi();
     case 'google-generative-ai':
       return (await import('@earendil-works/pi-ai/api/google-generative-ai.lazy')).googleGenerativeAIApi();
+    case 'google-interactions':
+      return (await import('@earendil-works/pi-ai/api/google-interactions.lazy')).googleInteractionsApi();
     case 'google-vertex':
       return (await import('@earendil-works/pi-ai/api/google-vertex.lazy')).googleVertexApi();
     case 'mistral-conversations':

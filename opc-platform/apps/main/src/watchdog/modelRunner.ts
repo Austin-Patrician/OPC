@@ -102,6 +102,8 @@ async function apiFor(kind: string): Promise<unknown> {
       return (await import('@earendil-works/pi-ai/api/azure-openai-responses.lazy')).azureOpenAIResponsesApi();
     case 'google-generative-ai':
       return (await import('@earendil-works/pi-ai/api/google-generative-ai.lazy')).googleGenerativeAIApi();
+    case 'google-interactions':
+      return (await import('@earendil-works/pi-ai/api/google-interactions.lazy')).googleInteractionsApi();
     case 'mistral-conversations':
       return (await import('@earendil-works/pi-ai/api/mistral-conversations.lazy')).mistralConversationsApi();
     case 'pi-messages':

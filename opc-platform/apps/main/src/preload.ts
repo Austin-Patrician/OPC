@@ -643,6 +643,8 @@ const bridge: OpcBridge = {
       ),
     setModels: (providerId: string, models: ModelOption[]) =>
       ipcRenderer.invoke(IPC.models.setModels, providerId, models),
+    setModelApi: (providerId: string, modelId: string, api: string) =>
+      ipcRenderer.invoke(IPC.models.setModelApi, providerId, modelId, api),
     setModelPricing: (
       providerId: string,
       modelId: string,

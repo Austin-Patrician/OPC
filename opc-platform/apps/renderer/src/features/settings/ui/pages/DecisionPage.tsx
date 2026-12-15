@@ -831,10 +831,15 @@ export function DecisionPage() {
                         disabled={!dirty || saving}
                         aria-busy={saving}
                         onClick={() => void saveAll()}
-                        className={buttonClass.primary}
+                        className={cn(buttonClass.primary, 'relative')}
                       >
-                        <Loader2 className={cn('size-3.5 animate-spin', !saving && 'invisible')} />
-                        {t('common.save')}
+                        <span className={cn(saving && 'invisible')}>{t('common.save')}</span>
+                        {saving ? (
+                          <Loader2
+                            className="pointer-events-none absolute inset-0 m-auto size-3.5 animate-spin motion-reduce:animate-[spin_6s_linear_infinite]"
+                            aria-hidden="true"
+                          />
+                        ) : null}
                       </button>
                     </div>
                     {saveError ? (
