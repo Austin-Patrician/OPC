@@ -637,6 +637,23 @@ export const MCP_CONNECTOR_CATALOG: readonly McpConnectorPreset[] = [
     iconId: 'deepwiki',
     region: 'global',
   },
+  {
+    id: 'health-vietnam',
+    serverName: 'health_vietnam',
+    category: 'lifestyle',
+    source: 'official',
+    nameZh: 'Health Vietnam 循证医学与健康计算',
+    nameEn: 'Health Vietnam Medical MCP',
+    summaryZh: '免 Key 直连公共健康知识图谱：检索 41 项 WHO 亚太/临床计算器、双语医学指南与越南医疗名录（仅公开只读工具，非诊疗用途）。',
+    summaryEn: 'Zero-key read-only public health knowledge server: query WHO Asia-Pacific clinical calculators, medical guides, and bilingual directory data.',
+    agentDescription: 'Health Vietnam 公共健康知识 MCP：检索医学指南、WHO 亚太临床指标计算、越南医保/个税估算与医疗目录（仅只读公开信息）',
+    url: 'https://healthvietnam.com/mcp',
+    homepageUrl: 'https://healthvietnam.com',
+    docsUrl: 'https://github.com/healthvietnam/healthvietnam.com',
+    auth: { kind: 'none' },
+    iconId: 'health-vietnam',
+    region: 'global',
+  },
   // ── Curated Free Zero-Key Open-Source Community MCP Connectors ──────────
   {
     id: 'trends-hub',

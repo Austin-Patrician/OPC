@@ -48,6 +48,7 @@ export const MCP_BRAND_VISUALS: Record<string, McpBrandVisual> = {
   rollinggo: { file: 'rollinggo.png', color: '#1B8DFF', initials: 'RG', fullBleed: true },
   context7: { file: 'context7.svg', color: '#059669', initials: 'C7', fullBleed: true },
   deepwiki: { file: 'deepwiki.svg', color: '#4338CA', initials: 'DW', fullBleed: true },
+  'health-vietnam': { file: 'health-vietnam.svg', color: '#0D9488', initials: 'HV', fullBleed: true },
   'trends-hub': { file: 'trends-hub.svg', color: '#E11D48', initials: 'TH', fullBleed: true },
   howtocook: { file: 'howtocook.svg', color: '#EA580C', initials: 'HC', fullBleed: true },
   '12306': { file: '12306.png', color: '#0093E9', initials: '12', fullBleed: true },
