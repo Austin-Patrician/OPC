@@ -20,7 +20,7 @@ import {
 } from './contract';
 import { approvalHook, type GatedMcpToolMeta } from './approval';
 import { McpAuthStore, authFile, getMcpReauthState } from './auth';
-import { sharedMcpConnection, type McpConnection } from './connection';
+import { peekSharedMcpConnection, sharedMcpConnection, type McpConnection } from './connection';
 import { readApprovalPolicy, toolApproval } from './policy';
 
 /**
@@ -168,6 +168,12 @@ export interface McpMount {
    * 服务器换了工具时，把重新造好的扩展交给这里去**就地替换**。
    */
   refreshTarget?: (extension: Extension) => void;
+  /**
+   * Awaits any matching background-connecting MCP servers (when mounted with `nonBlocking: true`)
+   * and hot-refreshes `refreshTarget` so `tool_search` immediately sees their tools.
+   * Returns `true` if one or more servers became newly live.
+   */
+  ensureReady?: (queryOrServer?: string) => Promise<boolean>;
   close: () => Promise<void>;
 }
 
@@ -192,9 +198,34 @@ function requiresPendingOAuthLogin(config: McpServerConfig, userDataDir?: string
   return getMcpReauthState(config.name).needsReauth;
 }
 
+function matchesServerQuery(config: McpServerConfig, query: string): boolean {
+  const normalized = query.trim().toLowerCase();
+  if (!normalized) return false;
+  const preset =
+    findMcpConnectorById(config.connectorId) ??
+    findMcpConnectorByServerName(config.name) ??
+    (isHttpServer(config) ? findMcpConnectorByUrl(config.url) : undefined);
+  const haystack = [
+    config.name,
+    config.description ?? '',
+    config.connectorId ?? '',
+    preset?.id ?? '',
+    preset?.nameZh ?? '',
+  ]
+    .join(' ')
+    .toLowerCase();
+  const tokens = normalized.split(/[\s_/,:.-]+/).filter((token) => token.length >= 2);
+  if (tokens.length === 0) return haystack.includes(normalized);
+  return tokens.some((token) => haystack.includes(token));
+}
+
+const GENERIC_ENSURE_READY_TIMEOUT_MS = 10_000;
+
 /**
  * 挂载。并行连接所有就绪服务器（每台各有超时）；
  * 尚未完成 OAuth 授权或连接失败的服务器不会阻塞其它服务器，并在提示词中友好说明。
+ * 当 `nonBlocking: true` 时，仅复用已热连或 `eagerServers` 命中的服务器，
+ * 其余冷服务器在后台异步连接并在就绪后通过 `refreshTarget` 热更新（或由 `ensureReady` 按需等待）。
  */
 export async function mountMcp(input: {
   servers: readonly McpServerConfig[];
@@ -206,50 +237,95 @@ export async function mountMcp(input: {
   userDataDir?: string;
   /** Isolates approval bridge lookups per worker/runtime SQLite file. */
   scopeKey?: string;
+  /** Do not block mountMcp on cold servers not listed in `eagerServers`. */
+  nonBlocking?: boolean;
+  /** Servers that should still be awaited upfront even when `nonBlocking` is true. */
+  eagerServers?: ReadonlySet<string>;
   onToolsChanged?: (extension: Extension) => void;
   /** Invoked when a tool emits a structured UI block (e.g. pending payment QR card). */
-  onResultBlock?: (block: ChatContentBlock) => void;
+  onResultBlock?: (block: ChatContentBlock, conversationId?: unknown) => void;
 }): Promise<McpMount> {
   const connect = input.connectServer ?? input.connect ?? sharedMcpConnection;
   const ownsConnections = input.connect !== undefined || input.connectServer !== undefined;
   const statuses: McpServerStatus[] = [];
   const pendingAuthNames: string[] = [];
   const opened: Array<{ config: McpServerConfig; connection: McpConnection }> = [];
+  const live: Array<{ config: McpServerConfig; connection: McpConnection }> = [];
+  const unsubscribes: Array<() => void> = [];
+  const connectingConfigs = new Map<string, McpServerConfig>();
+  const backgroundTasks = new Map<string, { config: McpServerConfig; promise: Promise<void> }>();
+  let closed = false;
+
+  const upsertStatus = (entry: McpServerStatus): void => {
+    const existing = statuses.find((row) => row.name === entry.name);
+    if (existing) {
+      existing.tools = entry.tools;
+      existing.resources = entry.resources;
+      if (entry.error !== undefined) existing.error = entry.error;
+      else delete existing.error;
+    } else {
+      statuses.push({ ...entry });
+    }
+  };
 
   const enabled = input.servers.filter(isEnabled);
   const approvalPolicy = input.userDataDir ? readApprovalPolicy(input.userDataDir) : { servers: {} };
-  const results = await Promise.all(
-    enabled.map(async (config) => {
-      if (requiresPendingOAuthLogin(config, input.userDataDir)) {
-        pendingAuthNames.push(config.name);
-        statuses.push({
-          name: config.name,
-          tools: 0,
-          resources: 0,
-          error: '尚未完成账号 OAuth 授权（请前往 设置 → 能力 → 外部服务 授权）',
-        });
-        return null;
+
+  const syncConfigs: McpServerConfig[] = [];
+  const bgConfigs: McpServerConfig[] = [];
+
+  for (const config of enabled) {
+    if (requiresPendingOAuthLogin(config, input.userDataDir)) {
+      pendingAuthNames.push(config.name);
+      upsertStatus({
+        name: config.name,
+        tools: 0,
+        resources: 0,
+        error: '尚未完成账号 OAuth 授权（请前往 设置 → 能力 → 外部服务 授权）',
+      });
+      continue;
+    }
+    if (!ownsConnections) {
+      const warm = peekSharedMcpConnection(config);
+      if (warm) {
+        opened.push({ config, connection: warm });
+        live.push({ config, connection: warm });
+        upsertStatus({ name: config.name, tools: warm.tools.length, resources: warm.resources.length });
+        continue;
       }
+    }
+    if (input.nonBlocking && !input.eagerServers?.has(config.name)) {
+      bgConfigs.push(config);
+      connectingConfigs.set(config.name, config);
+      upsertStatus({ name: config.name, tools: 0, resources: 0 });
+    } else {
+      syncConfigs.push(config);
+    }
+  }
+
+  await Promise.all(
+    syncConfigs.map(async (config) => {
       try {
         const connection = await connect(config);
         opened.push({ config, connection });
-        return { config, connection };
+        live.push({ config, connection });
+        upsertStatus({
+          name: config.name,
+          tools: connection.tools.length,
+          resources: connection.resources.length,
+        });
       } catch (error) {
-        statuses.push({
+        upsertStatus({
           name: config.name,
           tools: 0,
           resources: 0,
           error: error instanceof Error ? error.message : String(error),
         });
-        return null;
       }
     }),
   );
 
-  const live = results.filter(
-    (entry): entry is { config: McpServerConfig; connection: McpConnection } => entry !== null,
-  );
-  if (live.length === 0) {
+  if (live.length === 0 && bgConfigs.length === 0) {
     return { extension: null, servers: statuses, close: async () => undefined };
   }
 
@@ -301,7 +377,7 @@ export async function mountMcp(input: {
         description: `[${entry.server}] ${description}`,
         parameters: entry.tool.inputSchema,
         ...(exposure === 'direct' ? {} : { deferred: true as const }),
-        execute: async (args: unknown): Promise<ToolExecutionResult> => {
+        execute: async (args: unknown, api?: { conversationId?: unknown }): Promise<ToolExecutionResult> => {
           const result = await entry.connection.callTool(
             entry.tool.name,
             (args ?? {}) as Record<string, unknown>,
@@ -312,7 +388,10 @@ export async function mountMcp(input: {
               result.content,
               result.structuredContent,
             );
-            if (qrBlock) input.onResultBlock(qrBlock);
+            if (qrBlock) {
+              if (api?.conversationId !== undefined) input.onResultBlock(qrBlock, api.conversationId);
+              else input.onResultBlock(qrBlock);
+            }
           }
           return {
             ...(result.isError === true ? { isError: true } : {}),
@@ -327,24 +406,25 @@ export async function mountMcp(input: {
     }
 
     for (const entry of live) {
-      const row = statuses.find((status) => status.name === entry.config.name);
-      const toolCount = entry.connection.tools.length;
-      const resourceCount = entry.connection.resources.length;
-      if (row) {
-        row.tools = toolCount;
-        row.resources = resourceCount;
-      } else {
-        statuses.push({ name: entry.config.name, tools: toolCount, resources: resourceCount });
-      }
+      upsertStatus({
+        name: entry.config.name,
+        tools: entry.connection.tools.length,
+        resources: entry.connection.resources.length,
+      });
     }
 
-    const summary = live
-      .map((entry) => {
+    const summaryLines = [
+      ...live.map((entry) => {
         const description = entry.config.description?.trim();
         const counts = `${entry.connection.tools.length} 个工具`;
         return `- ${entry.config.name}（${counts}）${description ? `：${description}` : ''}`;
-      })
-      .join('\n');
+      }),
+      ...[...connectingConfigs.values()].map((config) => {
+        const description = config.description?.trim();
+        return `- ${config.name}（后台连接中，用 tool_search 时将按需就绪）${description ? `：${description}` : ''}`;
+      }),
+    ];
+    const summary = summaryLines.join('\n');
 
     const pendingNote =
       pendingAuthNames.length > 0
@@ -357,39 +437,71 @@ export async function mountMcp(input: {
       tools,
       ...(approval ? { hooks: [approval] } : {}),
       sections: [
-        section('mcp_servers', () =>
-          [
+        section('mcp_servers', () => {
+          if (!summary && !pendingNote) return undefined;
+          return [
             '## 接入的外部能力（MCP）',
             '下面这些服务器的工具**不在**你的工具列表里，要用 `tool_search` 搜出来再调。',
             summary + pendingNote,
-          ].join('\n'),
-        ),
+          ].join('\n');
+        }),
       ],
     });
   };
 
   let extension = build();
 
-  const unsubscribes = live.map((entry) =>
-    entry.connection.onToolsChanged(() => {
-      void (async () => {
-        try {
-          await entry.connection.refreshTools();
-          extension = build();
-          input.onToolsChanged?.(extension);
-          mount.refreshTarget?.(extension);
-        } catch (error) {
-          console.warn(`[mcp] ${entry.config.name} 的工具目录没刷新成功`, error);
-        }
-      })();
-    }),
-  );
+  const subscribeToolsChanged = (entry: { config: McpServerConfig; connection: McpConnection }): void => {
+    unsubscribes.push(
+      entry.connection.onToolsChanged(() => {
+        void (async () => {
+          if (closed) return;
+          try {
+            await entry.connection.refreshTools();
+            if (closed) return;
+            extension = build();
+            mount.extension = extension;
+            input.onToolsChanged?.(extension);
+            mount.refreshTarget?.(extension);
+          } catch (error) {
+            console.warn(`[mcp] ${entry.config.name} 的工具目录没刷新成功`, error);
+          }
+        })();
+      }),
+    );
+  };
 
   const mount: McpMount = {
     extension,
     servers: statuses,
+    ensureReady: async (queryOrServer?: string): Promise<boolean> => {
+      if (closed || backgroundTasks.size === 0) return false;
+      const beforeLive = live.length;
+      const pending = [...backgroundTasks.values()];
+      const matched =
+        queryOrServer && queryOrServer.trim()
+          ? pending.filter((task) => matchesServerQuery(task.config, queryOrServer))
+          : [];
+      if (matched.length > 0) {
+        await Promise.allSettled(matched.map((task) => task.promise));
+      } else {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          Promise.allSettled(pending.map((task) => task.promise)),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, GENERIC_ENSURE_READY_TIMEOUT_MS);
+            timer.unref?.();
+          }),
+        ]).finally(() => {
+          if (timer) clearTimeout(timer);
+        });
+      }
+      return live.length > beforeLive;
+    },
     close: async () => {
+      closed = true;
       for (const unsubscribe of unsubscribes) unsubscribe();
+      unsubscribes.length = 0;
       for (const { config, connection } of opened) {
         if (input.shouldCloseConnection?.(config) ?? ownsConnections) {
           await connection.close().catch(() => undefined);
@@ -397,6 +509,56 @@ export async function mountMcp(input: {
       }
     },
   };
+
+  for (const entry of live) {
+    subscribeToolsChanged(entry);
+  }
+
+  for (const config of bgConfigs) {
+    const taskPromise = connect(config)
+      .then((connection) => {
+        connectingConfigs.delete(config.name);
+        backgroundTasks.delete(config.name);
+        if (closed) {
+          if (input.shouldCloseConnection?.(config) ?? ownsConnections) {
+            void connection.close().catch(() => undefined);
+          }
+          return;
+        }
+        const entry = { config, connection };
+        opened.push(entry);
+        if (!live.some((existing) => existing.config.name === config.name)) {
+          live.push(entry);
+        }
+        upsertStatus({
+          name: config.name,
+          tools: connection.tools.length,
+          resources: connection.resources.length,
+        });
+        subscribeToolsChanged(entry);
+        extension = build();
+        mount.extension = extension;
+        input.onToolsChanged?.(extension);
+        mount.refreshTarget?.(extension);
+      })
+      .catch((error) => {
+        connectingConfigs.delete(config.name);
+        backgroundTasks.delete(config.name);
+        upsertStatus({
+          name: config.name,
+          tools: 0,
+          resources: 0,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        if (!closed) {
+          extension = build();
+          mount.extension = extension;
+          mount.refreshTarget?.(extension);
+        }
+      });
+    backgroundTasks.set(config.name, { config, promise: taskPromise });
+  }
+
   return mount;
 }
 

@@ -57,7 +57,7 @@ export function countEscalations(
 }
 
 export interface EscalateToolDeps {
-  taskId: () => string | undefined;
+  taskId: (conversationId?: unknown) => string | undefined;
   /**
    * 把请示投到线上。宿主决定等级（它知道这是第几次），并落一条步骤。
    * 返回等级是为了让工具能如实告诉模型"这句话有没有插队"。
@@ -95,7 +95,7 @@ export function createEscalateToolExtension(deps: EscalateToolDeps) {
           tried: Type.Optional(Type.String({ description: '你已经试过什么（一句话）。' })),
           suggestion: Type.Optional(Type.String({ description: '你倾向怎么办，以及为什么。' })),
         }),
-        execute: async (args): Promise<ToolExecutionResult> => {
+        execute: async (args, api): Promise<ToolExecutionResult> => {
           const question = args.question.trim();
           if (question.length < 4) {
             return {
@@ -103,7 +103,8 @@ export function createEscalateToolExtension(deps: EscalateToolDeps) {
               output: [{ type: 'text' as const, text: '要问什么？问题太短了。' }],
             };
           }
-          const taskId = deps.taskId();
+          const convId = api?.conversationId;
+          const taskId = convId !== undefined ? deps.taskId(convId) : deps.taskId();
           if (!taskId) {
             return {
               isError: true,
@@ -137,7 +138,7 @@ export function createEscalateToolExtension(deps: EscalateToolDeps) {
 }
 
 export interface HandBackToolDeps {
-  taskId: () => string | undefined;
+  taskId: (conversationId?: unknown) => string | undefined;
   handBack: (input: { taskId: string; reason: string }) => { ok: boolean; reason?: string };
 }
 
@@ -161,7 +162,7 @@ export function createHandBackToolExtension(deps: HandBackToolDeps) {
         parameters: Type.Object({
           reason: Type.String({ description: '为什么不该由你做，一句话说清。' }),
         }),
-        execute: async (args): Promise<ToolExecutionResult> => {
+        execute: async (args, api): Promise<ToolExecutionResult> => {
           const reason = args.reason.trim();
           if (reason.length < 4) {
             return {
@@ -169,7 +170,8 @@ export function createHandBackToolExtension(deps: HandBackToolDeps) {
               output: [{ type: 'text' as const, text: '要交回就得说清原因。' }],
             };
           }
-          const taskId = deps.taskId();
+          const convId = api?.conversationId;
+          const taskId = convId !== undefined ? deps.taskId(convId) : deps.taskId();
           if (!taskId) {
             return {
               isError: true,

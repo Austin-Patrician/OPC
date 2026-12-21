@@ -5,7 +5,7 @@ vi.mock('../models/keyCipher', () => ({
   decryptSecret: (value: Buffer) => value.toString(),
 }));
 
-import { AssistantToolsService, calculate } from './assistantTools';
+import { AssistantToolsService, calculate, createAssistantToolsExtension } from './assistantTools';
 import type { CompanyDatabase } from '../data/companyDatabase';
 import type { NetworkClient } from '../network/networkClient';
 
@@ -152,5 +152,78 @@ describe('assistant tools', () => {
       query: 'test',
       limit: 1,
     });
+  });
+
+  it('supports batch web_search(queries) and native single-request batch web_read(urls) across providers', async () => {
+    const { db } = database();
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      if (url.includes('exa.ai/search')) return response({ results: [{ title: `exa:${String(body.query)}` }] });
+      if (url.includes('exa.ai/contents')) return response({ results: (body.urls as string[]).map((u) => ({ url: u, text: `body:${u}` })) });
+      if (url.includes('tavily.com/extract')) return response({ results: (body.urls as string[]).map((u) => ({ url: u, raw_content: 'x'.repeat(20_000) })) });
+      return response({ ok: true });
+    });
+    const service = new AssistantToolsService(db, { fetch: fetchMock } as unknown as NetworkClient);
+    service.updateSettings({ defaultSearch: 'exa', enabled: { exa: true, tavily: true }, keys: { exa: 'k-exa', tavily: 'k-tav' } });
+
+    const ext = createAssistantToolsExtension(service);
+    const searchTool = ext.tools!.find((t) => t.name === 'web_search')!;
+    const readTool = ext.tools!.find((t) => t.name === 'web_read')!;
+
+    // Batch search deduplicates and runs in parallel.
+    const batchSearchRes = await searchTool.execute(
+      { queries: ['query-a', 'query-b', 'query-a'] } as never,
+      {} as never,
+      {} as never,
+    );
+    const parsedSearch = JSON.parse((batchSearchRes as unknown as { output: [{ text: string }] }).output[0].text);
+    expect(parsedSearch.batch).toBe(true);
+    expect(parsedSearch.queries.map((q: { query: string }) => q.query)).toEqual(['query-a', 'query-b']);
+
+    // Exa batch read sends ONE HTTP request with all URLs.
+    fetchMock.mockClear();
+    const batchReadRes = await readTool.execute(
+      { urls: ['https://a.example.com', 'https://b.example.com'] } as never,
+      {} as never,
+      {} as never,
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const readBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(readBody.urls).toEqual(['https://a.example.com', 'https://b.example.com']);
+    expect(JSON.parse((batchReadRes as unknown as { output: [{ text: string }] }).output[0].text).provider).toBe('exa');
+
+    // Tavily batch read clips oversized raw_content per URL.
+    service.updateSettings({ defaultSearch: 'tavily' });
+    fetchMock.mockClear();
+    const tavilyRead = JSON.parse(await service.readUrls(['https://a.example.com', 'https://b.example.com']));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(tavilyRead.provider).toBe('tavily');
+    expect(tavilyRead.results[0].raw_content.length).toBeLessThan(10_000);
+  });
+
+  it('omits unavailable search/crawl tools and defers crawl tools when Worker options are enabled', () => {
+    const { db } = database();
+    const service = new AssistantToolsService(db, { fetch: vi.fn() } as unknown as NetworkClient);
+
+    const noKeyExt = createAssistantToolsExtension(service, { filterUnavailableSearch: true, deferCrawl: true });
+    const noKeyNames = (noKeyExt.tools ?? []).map((t) => t.name);
+    expect(noKeyNames).toEqual(['current_time', 'weather', 'calculate']);
+
+    service.updateSettings({ enabled: { exa: true, firecrawl: true }, keys: { exa: 'k1', firecrawl: 'k2' } });
+    const configuredExt = createAssistantToolsExtension(service, { filterUnavailableSearch: true, deferCrawl: true });
+    const tools = configuredExt.tools ?? [];
+    expect(tools.map((t) => t.name)).toEqual([
+      'current_time',
+      'weather',
+      'web_search',
+      'web_read',
+      'web_crawl',
+      'web_crawl_status',
+      'calculate',
+    ]);
+    expect(tools.find((t) => t.name === 'web_crawl')?.deferred).toBe(true);
+    expect(tools.find((t) => t.name === 'web_crawl_status')?.deferred).toBe(true);
+    expect(tools.find((t) => t.name === 'web_search')?.deferred).toBeUndefined();
   });
 });

@@ -39,8 +39,8 @@ export interface DesktopApprovalMetadata {
 
 export interface DesktopToolDeps {
   broker: DesktopBroker;
-  taskId: () => string | undefined;
-  workerId: string;
+  taskId: (conversationId?: unknown) => string | undefined;
+  workerId: string | ((conversationId?: unknown) => string);
   imageProcessor?: ImageProcessor;
   requestTakeover?: (
     input: DesktopTakeoverRequest,
@@ -50,6 +50,7 @@ export interface DesktopToolDeps {
     title: string,
     metadata?: DesktopApprovalMetadata,
     signal?: AbortSignal,
+    conversationId?: unknown,
   ) => boolean | Promise<boolean>;
 }
 
@@ -87,10 +88,14 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
   const pasteKey = process.platform === 'darwin' ? 'cmd+v' : 'ctrl+v';
   const selectAllKey = process.platform === 'darwin' ? 'cmd+a' : 'ctrl+a';
 
-  const session = (): DesktopSessionInput => {
-    const taskId = deps.taskId();
+  const session = (conversationId?: unknown): DesktopSessionInput => {
+    const taskId = conversationId !== undefined ? deps.taskId(conversationId) : deps.taskId();
     if (!taskId) throw new Error('桌面工具只能在任务执行期间使用');
-    return { taskId, workerId: deps.workerId };
+    const workerId =
+      typeof deps.workerId === 'function'
+        ? (conversationId !== undefined ? deps.workerId(conversationId) : deps.workerId())
+        : deps.workerId;
+    return { taskId, workerId };
   };
 
   const pasteIntoTarget = async (
@@ -129,6 +134,7 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
     input: Parameters<typeof classifyDesktopActionRisk>[0],
     explicitWindowId?: string,
     signal?: AbortSignal,
+    conversationId?: unknown,
   ): Promise<ToolExecutionResult | null> => {
     const risk = classifyDesktopActionRisk(input, deps.broker.settings().requireApprovalFor);
     if (!risk.risky || !risk.title) return null;
@@ -141,9 +147,11 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
       ...(risk.preview ? { preview: risk.preview } : {}),
     };
     const allowed =
-      (await (signal
-        ? deps.authorize?.(tool, risk.title, meta, signal)
-        : deps.authorize?.(tool, risk.title, meta))) ?? true;
+      (await (conversationId !== undefined
+        ? deps.authorize?.(tool, risk.title, meta, signal, conversationId)
+        : signal
+          ? deps.authorize?.(tool, risk.title, meta, signal)
+          : deps.authorize?.(tool, risk.title, meta))) ?? true;
     if (!allowed) {
       return fail(`桌面高风险操作需要用户确认：${risk.title}${risk.preview ? `（${risk.preview}）` : ''}`);
     }
@@ -187,7 +195,7 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
           app: Type.Optional(Type.String({ description: '可选：按应用名筛选 windows，或指定 surfaces 目标应用' })),
           windowId: Type.Optional(Type.String({ description: '可选：kind 为 surfaces 时的窗口 ID' })),
         }),
-        execute: async (args): Promise<ToolExecutionResult> => {
+        execute: async (args, api): Promise<ToolExecutionResult> => {
           const kind = args.kind ?? 'windows';
           const blocked = deps.broker.settings().blockedApps;
           try {
@@ -211,7 +219,7 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
               return { output: [{ type: 'text', text: JSON.stringify({ displays }, null, 2) }] };
             }
 
-            const res = await deps.broker.execute(session(), 'list-surfaces', [], {
+            const res = await deps.broker.execute(session(api?.conversationId), 'list-surfaces', [], {
               ...(args.app ? { appId: args.app } : {}),
               ...(args.windowId ? { windowId: args.windowId } : {}),
             });
@@ -260,8 +268,8 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
           maxDepth: Type.Optional(Type.Integer({ description: '最大遍历深度（默认 10）' })),
           waitFor: Type.Optional(Type.String({ description: '可选：等待满足 role:text 的元素出现后再返回快照' })),
         }),
-        execute: async (args): Promise<ToolExecutionResult> => {
-          const current = session();
+        execute: async (args, api): Promise<ToolExecutionResult> => {
+          const current = session(api?.conversationId);
           const mode = args.mode ?? 'skeleton';
           try {
             if (args.app) deps.broker.assertAppAllowed(args.app);
@@ -324,8 +332,8 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
           screen: Type.Optional(Type.Integer({ description: '可选：显示器序号（0 为主屏）' })),
           grid: Type.Optional(Type.Boolean({ description: '是否叠加 0-1000 坐标网格标注（默认 true）' })),
         }),
-        execute: async (args): Promise<ToolExecutionResult> => {
-          const current = session();
+        execute: async (args, api): Promise<ToolExecutionResult> => {
+          const current = session(api?.conversationId);
           try {
             const shot = await deps.broker.captureScreenshot(current, {
               ...(args.app ? { app: args.app } : {}),
@@ -394,8 +402,9 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
           physical: Type.Optional(Type.Boolean({ description: '仅 hybrid 模式：强制使用物理鼠标点击（用于语义点击无效的控件）' })),
           consequential: Type.Optional(Type.Boolean({ description: '是否属于会产生外部影响的高风险交互' })),
         }),
-        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
-          const current = session();
+        execute: async (args, api, context?: Context): Promise<ToolExecutionResult> => {
+          const convId = api?.conversationId;
+          const current = session(convId);
           const ref = args.ref.trim();
           try {
             const refMeta = deps.broker.lookupRefMeta(current.taskId, ref);
@@ -420,6 +429,7 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
               },
               refMeta?.windowId,
               context?.abortSignal,
+              convId,
             );
             if (blockedResult) return blockedResult;
 
@@ -466,11 +476,12 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
           pressEnter: Type.Optional(Type.Boolean({ description: '输入完成后是否自动按下回车' })),
           sensitive: Type.Optional(Type.Boolean({ description: '若为密码/密钥/验证码等敏感字段须传 true（将被拦截并指引人工接管）' })),
         }),
-        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
+        execute: async (args, api, context?: Context): Promise<ToolExecutionResult> => {
           if (args.sensitive) {
             return fail('密码、密钥、验证码及支付等敏感字段严禁由模型代填，请立即调用 desktop_request_takeover 由用户亲自输入。');
           }
-          const current = session();
+          const convId = api?.conversationId;
+          const current = session(convId);
           const ref = args.ref?.trim() || undefined;
           try {
             if (args.app) deps.broker.assertAppAllowed(args.app);
@@ -487,6 +498,7 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
               },
               args.windowId ?? refMeta?.windowId,
               context?.abortSignal,
+              convId,
             );
             if (blockedResult) return blockedResult;
 
@@ -543,8 +555,9 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
           windowId: Type.Optional(Type.String({ description: '可选：目标窗口 ID' })),
           consequential: Type.Optional(Type.Boolean()),
         }),
-        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
-          const current = session();
+        execute: async (args, api, context?: Context): Promise<ToolExecutionResult> => {
+          const convId = api?.conversationId;
+          const current = session(convId);
           const combo = args.combo.trim();
           if (!combo) return fail('combo 不能为空');
           try {
@@ -567,9 +580,11 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
                 ...(risk.preview ? { preview: risk.preview } : {}),
               };
               const allowed =
-                (await (context?.abortSignal
-                  ? deps.authorize?.('desktop_hotkey', risk.title, hotkeyMeta, context.abortSignal)
-                  : deps.authorize?.('desktop_hotkey', risk.title, hotkeyMeta))) ?? true;
+                (await (convId !== undefined
+                  ? deps.authorize?.('desktop_hotkey', risk.title, hotkeyMeta, context?.abortSignal, convId)
+                  : context?.abortSignal
+                    ? deps.authorize?.('desktop_hotkey', risk.title, hotkeyMeta, context.abortSignal)
+                    : deps.authorize?.('desktop_hotkey', risk.title, hotkeyMeta))) ?? true;
               if (!allowed) {
                 return fail(`快捷键「${combo}」需要用户确认后才能发送。`);
               }
@@ -614,8 +629,9 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
           app: Type.Optional(Type.String({ description: '可选：提示当前操作目标应用（用于黑名单与审计记录）' })),
           consequential: Type.Optional(Type.Boolean({ description: '是否会触发发送/删除/付款等不可逆后果' })),
         }),
-        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
-          const current = session();
+        execute: async (args, api, context?: Context): Promise<ToolExecutionResult> => {
+          const convId = api?.conversationId;
+          const current = session(convId);
           const settings = deps.broker.settings();
           if (settings.controlMode !== 'hybrid') {
             return fail('当前处于「纯后台无打扰模式」，无法执行基于视觉坐标的物理操作。请让用户在「设置 → 电脑操作 → 桌面应用」开启「混合全能模式」。');
@@ -643,6 +659,7 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
               },
               frame?.windowId,
               context?.abortSignal,
+              convId,
             );
             if (blockedResult) return blockedResult;
 
@@ -743,8 +760,9 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
           windowId: Type.Optional(Type.String({ description: '可选：默认作用的窗口 ID' })),
           snapshotAfter: Type.Optional(Type.Boolean({ description: '是否在结束时自动返回最新交互快照（默认 true）' })),
         }),
-        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
-          const current = session();
+        execute: async (args, api, context?: Context): Promise<ToolExecutionResult> => {
+          const convId = api?.conversationId;
+          const current = session(convId);
           try {
             if (args.app) deps.broker.assertAppAllowed(args.app);
 
@@ -770,6 +788,7 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
                 },
                 step.windowId ?? args.windowId ?? refMeta?.windowId,
                 context?.abortSignal,
+                convId,
               );
               if (blockedResult) return blockedResult;
             }
@@ -897,8 +916,9 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
           y: Type.Optional(Type.Integer({ description: 'action 为 move 时的 Y 坐标' })),
           force: Type.Optional(Type.Boolean({ description: 'action 为 close 时是否强制结束进程' })),
         }),
-        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
-          const current = session();
+        execute: async (args, api, context?: Context): Promise<ToolExecutionResult> => {
+          const convId = api?.conversationId;
+          const current = session(convId);
           try {
             if (args.app) deps.broker.assertAppAllowed(args.app);
 
@@ -912,6 +932,7 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
                 },
                 undefined,
                 context?.abortSignal,
+                convId,
               );
               if (blockedResult) return blockedResult;
               const closeArgs = [args.app.trim(), ...(args.force ? ['--force'] : [])];
@@ -977,8 +998,8 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
           action: Type.Union([Type.Literal('get'), Type.Literal('set')]),
           text: Type.Optional(Type.String({ description: 'action 为 set 时写入剪贴板的文本' })),
         }),
-        execute: async (args): Promise<ToolExecutionResult> => {
-          const current = session();
+        execute: async (args, api): Promise<ToolExecutionResult> => {
+          const current = session(api?.conversationId);
           try {
             if (args.action === 'get') {
               const res = await deps.broker.execute(current, 'clipboard-get', []);
@@ -1016,8 +1037,8 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
           windowId: Type.Optional(Type.String({ description: '可选：目标窗口 ID' })),
           captureScreenshot: Type.Optional(Type.Boolean({ description: '是否附带当前画面截图，默认 true' })),
         }),
-        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
-          const current = session();
+        execute: async (args, api, context?: Context): Promise<ToolExecutionResult> => {
+          const current = session(api?.conversationId);
           const kind: DesktopTakeoverKind = args.kind ?? 'other';
           try {
             if (args.app) deps.broker.assertAppAllowed(args.app);

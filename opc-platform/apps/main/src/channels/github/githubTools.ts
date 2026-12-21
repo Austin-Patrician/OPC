@@ -69,11 +69,17 @@ async function resolveRepo(
 
 const ok = (text: string) => ({ output: [{ type: 'text' as const, text }] });
 
+export interface GitHubToolsOptions {
+  /** Mark all GitHub tools as deferred (for Worker registries with tool_search). */
+  deferred?: boolean;
+}
+
 /**
  * Built-in GitHub research & collaboration tools shared by Router and Workers,
  * reusing the OS-keychain-encrypted PAT from ChannelStore.
  */
-export function createGitHubToolsExtension(store: ChannelStore) {
+export function createGitHubToolsExtension(store: ChannelStore, options?: GitHubToolsOptions) {
+  const deferredFlag = options?.deferred ? { deferred: true as const } : {};
   return defineExtension({
     name: 'opc.github',
     sections: [
@@ -84,9 +90,12 @@ export function createGitHubToolsExtension(store: ChannelStore) {
           cfg.watchRepos.length > 0
             ? `已配置的重点关注仓库：${cfg.watchRepos.join('、')}`
             : '当前暂未勾选重点关注仓库。';
+        const deferredHint = options?.deferred
+          ? '（如未自动激活，先用 `tool_search("github")` 加载全部 GitHub 工具）'
+          : '';
         return [
           '## GitHub 渠道上下文',
-          `用户已配置 GitHub 访问凭证。${watchedLine}`,
+          `用户已配置 GitHub 访问凭证。${watchedLine}${deferredHint}`,
           '- 当用户询问「我的 GitHub 项目情况 / 仓库动态 / 项目状态」时：直接对上述重点关注仓库调用 github_list_items、github_list_workflow_runs（若未配置关注仓库或用户想看全部仓库，则先调用 github_list_repos），禁止让用户手动输入 owner/repo。',
           '- 当用户只提到仓库简称（如 wordless）而未带 owner 时：优先匹配上述重点关注仓库，或先调用 github_list_repos(query) 定位用户真实仓库；严禁跳过本人仓库去 web_search 陌生公开同名项目。',
         ].join('\n');
@@ -95,6 +104,7 @@ export function createGitHubToolsExtension(store: ChannelStore) {
     tools: [
       defineTool({
         name: 'github_list_repos',
+        ...deferredFlag,
         description:
           '列出用户已配置的 GitHub「重点关注仓库」以及当前 PAT 可访问的本人/协作仓库（按最近活跃排序）。当用户问「我的 GitHub 项目情况」或只提仓库简称（如 wordless）时优先调用此工具定位真实 owner/repo。',
         parameters: Type.Object({
@@ -213,6 +223,7 @@ export function createGitHubToolsExtension(store: ChannelStore) {
       }),
       defineTool({
         name: 'github_get_item',
+        ...deferredFlag,
         description:
           '读取 GitHub Issue 或 Pull Request 的标题、状态、作者、正文及最近评论列表。适合排查问题详情或了解 PR 上下文。',
         parameters: Type.Object({
@@ -251,6 +262,7 @@ export function createGitHubToolsExtension(store: ChannelStore) {
       }),
       defineTool({
         name: 'github_get_pr_diff',
+        ...deferredFlag,
         description: '读取指定 GitHub Pull Request 的变更文件列表与代码 diff patch，用于代码审查或分析修改影响。',
         parameters: Type.Object({
           repo: Type.String({
@@ -283,6 +295,7 @@ export function createGitHubToolsExtension(store: ChannelStore) {
       }),
       defineTool({
         name: 'github_list_items',
+        ...deferredFlag,
         description: '列出指定 GitHub 仓库近期的 Issue 或 Pull Request 列表。',
         parameters: Type.Object({
           repo: Type.String({
@@ -343,6 +356,7 @@ export function createGitHubToolsExtension(store: ChannelStore) {
       }),
       defineTool({
         name: 'github_list_workflow_runs',
+        ...deferredFlag,
         description: '查询指定 GitHub 仓库最近的 Actions CI 工作流运行状态与结论。',
         parameters: Type.Object({
           repo: Type.String({
@@ -366,6 +380,7 @@ export function createGitHubToolsExtension(store: ChannelStore) {
       }),
       defineTool({
         name: 'github_create_issue',
+        ...deferredFlag,
         description: '在指定 GitHub 仓库创建一条新 Issue，并返回编号与链接。',
         parameters: Type.Object({
           repo: Type.String({
@@ -388,6 +403,7 @@ export function createGitHubToolsExtension(store: ChannelStore) {
       }),
       defineTool({
         name: 'github_submit_review',
+        ...deferredFlag,
         description: '向指定 GitHub Pull Request 提交一次 Review 评审意见（COMMENT / APPROVE / REQUEST_CHANGES）。',
         parameters: Type.Object({
           repo: Type.String({

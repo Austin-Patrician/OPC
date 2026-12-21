@@ -114,6 +114,7 @@ export interface RouterToolDeps {
     mode: 'append' | 'pivot';
     updatedOutputs?: TaskContract['outputs'];
     acceptance?: TaskContract['acceptance'];
+    toolHints?: string[];
   }): Promise<
     | { ok: true; threadId: string; taskId: string | null; workerId?: string; mode: 'append' | 'pivot' | 'steered' }
     | { ok: false; reason: string }
@@ -237,7 +238,7 @@ export function createRouterTools(deps: RouterToolDeps) {
           '输入或系统段里如果带着“工作台的规矩”与“长期铁律”，那是长期有效的约定，优先于你的临时判断。',
           '',
           '## 你不做什么',
-          '较大的任务由后台执行体完成，你不直接读写文件、跑命令或改代码；时间、天气、网页检索与计算可使用本机提供的常用工具直接处理。',
+          '只需 1-2 步即可用本机内置工具（`current_time` / `weather` / `web_search` / `web_read` / `calculate` / `github_*`）直接答复的纯信息查询，直接处理作答，不要冷启动后台执行体；涉及代码、文件读写、多步任务、办公文档、浏览器/桌面自动化、生图视频或外部 MCP 时再派给后台执行体（你不直接读写文件、跑命令或改代码）。',
           '所以：**绝不声称自己做过尚未完成的事，也绝不编造执行结果**。',
           '这是内部边界，不是给用户的解释。手上没有证据时，去开一条线查，或简短说明确实缺什么。',
           '',
@@ -368,6 +369,13 @@ export function createRouterTools(deps: RouterToolDeps) {
                 ),
               }),
             ),
+            tool_hints: Type.Optional(
+              Type.Array(Type.String(), {
+                maxItems: 8,
+                description:
+                  '可选：预激活给执行体的延迟工具家族或 MCP 服务提示，如 "browser"、"desktop"、"douyin"、"github"、"video"、"speech"、"ocr"、"crawl"、"skills" 或 "mcp:<服务名>"，减少首次 tool_search 回合。',
+              }),
+            ),
           }),
           title: Type.Optional(Type.String({ description: '一句话的线名，给人看的。' })),
           thread_key: Type.Optional(
@@ -397,11 +405,16 @@ export function createRouterTools(deps: RouterToolDeps) {
           ),
         }),
         execute: async (args) => {
-          const outputs = args.contract.outputs?.length
-            ? args.contract.outputs
-            : [{ kind: 'text' as const, description: args.contract.deliverable || '完成后的结论与交付结果' }];
+          const { tool_hints, ...rawContract } = args.contract;
+          const outputs = rawContract.outputs?.length
+            ? rawContract.outputs
+            : [{ kind: 'text' as const, description: rawContract.deliverable || '完成后的结论与交付结果' }];
           const result = deps.openLine({
-            contract: { ...args.contract, outputs },
+            contract: {
+              ...rawContract,
+              outputs,
+              ...(tool_hints && tool_hints.length > 0 ? { toolHints: tool_hints } : {}),
+            },
             ...(args.title ? { title: args.title } : {}),
             ...(args.thread_key ? { threadKey: args.thread_key } : {}),
             ...(args.template ? { template: args.template } : {}),
@@ -603,6 +616,13 @@ export function createRouterTools(deps: RouterToolDeps) {
                     ),
                   }),
                 ),
+                tool_hints: Type.Optional(
+                  Type.Array(Type.String(), {
+                    maxItems: 8,
+                    description:
+                      '可选：预激活给执行体的延迟工具家族或 MCP 服务提示（如 "browser"、"desktop"、"github"、"mcp:<服务名>"）。',
+                  }),
+                ),
               }),
               execute: async (args) => {
                 const mode = args.mode ?? 'append';
@@ -612,6 +632,7 @@ export function createRouterTools(deps: RouterToolDeps) {
                   mode,
                   ...(args.updated_outputs ? { updatedOutputs: args.updated_outputs } : {}),
                   ...(args.acceptance ? { acceptance: args.acceptance } : {}),
+                  ...(args.tool_hints && args.tool_hints.length > 0 ? { toolHints: args.tool_hints } : {}),
                 });
                 if (!result.ok) return fail(`没续上：${result.reason}`);
                 return ok(

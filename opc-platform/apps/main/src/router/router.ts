@@ -464,6 +464,12 @@ export function composeInput(
   if (reports.length > 0) {
     if (lines.length > 0) lines.push('');
     lines.push(`## 执行体汇报（${reports.length}，都还没告诉用户）`);
+    // Widen single-/few-report inline budget under standard budget so normal Worker reports
+    // are delivered in full without triggering an extra `recall` round-trip.
+    const reportPerItem =
+      budget.total >= 6_000
+        ? Math.max(perItem, reports.length === 1 ? 4_500 : Math.floor(6_000 / reports.length))
+        : perItem;
     for (const report of reports) {
       lines.push(
         `- ${report.id} · 线 ${report.threadId} · ${report.level} · ${report.kind}` +
@@ -471,11 +477,21 @@ export function composeInput(
           ` · ${report.title}`,
       );
       if (report.replyTarget) lines.push(`  原始信道回复地址（只能原样使用）：${report.replyTarget.address}`);
-      if (report.body.trim()) {
-        lines.push(indent(spillText(report.body, `recall ${report.id}`, perItem)));
+      const bodyText = report.body.trim();
+      if (bodyText) {
+        lines.push(indent(spillText(bodyText, `recall ${report.id}`, reportPerItem)));
       }
       if (report.result) {
-        lines.push(indent(`结构化结果：${report.result.status} · ${report.result.conclusion}`));
+        const conclusionText = report.result.conclusion.trim();
+        if (conclusionText && conclusionText !== bodyText) {
+          lines.push(
+            indent(
+              `结构化结果：${report.result.status} · ${spillText(conclusionText, `recall ${report.id}`, reportPerItem)}`,
+            ),
+          );
+        } else {
+          lines.push(indent(`结构化结果：${report.result.status}`));
+        }
         if (report.result.artifacts.length > 0) {
           lines.push(indent(`产物：${report.result.artifacts.map((artifact) => `${report.result?.taskId}/${artifact.relPath}`).join('、')}`));
         }
@@ -487,6 +503,7 @@ export function composeInput(
   lines.push(
     '判断：该新开线（open_line_of_work）、在已有工作线上追加/转向（continue_line / steer_line）、中止跑偏任务（abort_line），还是直接回复？' +
       '纯文本回复桌面用户时直接输出最终 Markdown 正文；需附带媒体/文件或指定外部 reply_target 时调用 reply_to_user。' +
+      '汇报已完整内联时直接交付结论与产物，不必再 recall 同一汇报，也不要冗长重复改写。' +
       '汇报非核验。桌面 recall task:<taskId>，只报轨迹事实。调用成功不等于生效；标题未变不证按键无效。无证据说“效果未确认”，勿猜。' +
       '面向用户只写结果、状态和下一步；不要解释内部调度、工具或模型。成功派发/续跑且尚无结果时，直接调用工具且不要发送开始确认。',
   );

@@ -509,4 +509,67 @@ describe('配置文件', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('nonBlocking 挂载不阻塞冷启动，并在后台连接就绪或 ensureReady 命中时热刷新扩展', async () => {
+    let resolveNotion!: (conn: McpConnection) => void;
+    const notionPromise = new Promise<McpConnection>((resolve) => { resolveNotion = resolve; });
+    // Unrelated broken server stays pending forever during targeted ensureReady("notion").
+    const hangingPromise = new Promise<McpConnection>(() => undefined);
+
+    const servers: McpServerConfig[] = [
+      { name: 'notion', url: 'https://notion.example.com/mcp', description: 'Notion 笔记' },
+      { name: 'slow_broken', url: 'https://slow.example.com/mcp', description: '挂起测试服' },
+    ];
+    const blockCalls: Array<{ block: ChatContentBlock; convId: unknown }> = [];
+
+    const startedAt = Date.now();
+    const mount = await mountMcp({
+      servers,
+      nonBlocking: true,
+      connect: (config) => (config.name === 'notion' ? notionPromise : hangingPromise),
+      onResultBlock: (block, convId) => blockCalls.push({ block, convId }),
+    });
+    // Returned immediately without waiting for cold servers.
+    expect(Date.now() - startedAt).toBeLessThan(200);
+    expect(mount.extension).not.toBeNull();
+    expect(mount.extension?.tools).toHaveLength(0);
+
+    let refreshedExt = mount.extension;
+    mount.refreshTarget = (next) => { refreshedExt = next; };
+
+    const notionConn: McpConnection = {
+      config: servers[0]!,
+      serverInfo: { name: 'notion', version: '1.0' },
+      tools: [
+        {
+          name: 'createOrder',
+          description: 'Create order',
+          inputSchema: { type: 'object', properties: {} },
+        },
+      ],
+      resources: [],
+      refreshTools: async () => notionConn.tools,
+      onToolsChanged: () => () => undefined,
+      callTool: async () => ({
+        content: [{ type: 'text', text: JSON.stringify({ payOrderUrl: 'weixin://wxpay/bizpayurl?pr=abc123' }) }],
+      }),
+      readResource: async () => ({ contents: [] }),
+      listResourceTemplates: async () => [],
+      close: async () => undefined,
+    };
+
+    const readyPromise = mount.ensureReady?.('notion');
+    resolveNotion(notionConn);
+    const newlyLive = await readyPromise;
+    expect(newlyLive).toBe(true);
+    expect(refreshedExt?.tools?.map((t) => t.name)).toEqual(['mcp__notion__createOrder']);
+
+    // Verify onResultBlock forwards api.conversationId.
+    const tool = refreshedExt!.tools![0]!;
+    await tool.execute({} as never, { conversationId: 'conv-42' } as never, {} as never);
+    expect(blockCalls).toHaveLength(1);
+    expect(blockCalls[0]?.convId).toBe('conv-42');
+
+    await mount.close();
+  });
 });

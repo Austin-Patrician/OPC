@@ -58,6 +58,7 @@ export function createSkillAuthoringExtension(host: PiSkillHost, scopeKey: strin
     tools: [
       defineTool({
         name: 'save_skill',
+        deferred: true,
         description: '将当前会话工作区内已完成的技能保存到 Buddy 技能列表。仅在用户要求创建或更新时使用。',
         parameters: Type.Object({
           name: Type.String(),
@@ -79,6 +80,7 @@ export function createSkillAuthoringExtension(host: PiSkillHost, scopeKey: strin
       }),
       defineTool({
         name: 'prepare_skill_update',
+        deferred: true,
         description: '将指定自定义技能复制到当前会话工作区，并取得用于更新的版本标识。',
         parameters: Type.Object({ name: Type.String() }),
         async execute({ name }, api) {
@@ -113,6 +115,7 @@ export function createSkillInstallerExtension(
     tools: [
       defineTool({
         name: 'list_installable_skills',
+        deferred: true,
         description:
           '浏览可安装到 Buddy 技能列表的精选或远端技能目录（默认浏览 openai/skills 精选集与 anthropics/skills，也支持任意 GitHub 仓库或 skills.sh 链接）。',
         parameters: Type.Object({
@@ -172,6 +175,7 @@ export function createSkillInstallerExtension(
       }),
       defineTool({
         name: 'install_skill',
+        deferred: true,
         description:
           '从 GitHub 仓库/目录链接、skills.sh 链接、SKILL.md 直链、远程或工作区压缩包/目录安装技能到 Buddy 技能列表，安装后自动出现在技能列表并默认启用。',
         parameters: Type.Object({

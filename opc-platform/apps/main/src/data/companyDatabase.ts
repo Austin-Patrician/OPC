@@ -23,7 +23,8 @@ export interface SqliteProbe {
 }
 
 const REPAIRED_SCHEMA_SETTING_KEY = 'db.repaired_schema_version';
-const REPAIRED_SCHEMA_REVISION = 4;
+const REPAIRED_SCHEMA_REVISION = 5;
+const POOLED_WORKER_MIGRATION_KEY = 'worker.harness_pool_migrated_v1';
 
 function schemaRepairStamp(db: CompanyDatabase): string {
   const schemaVersion = Number(db.pragma('schema_version', { simple: true }));
@@ -81,6 +82,7 @@ export function openCompanyDatabase(file: string): CompanyDatabase {
   repairTriggerSourceConstraint(db);
   ensureRealtimeFlowTables(db);
   ensurePerformanceIndexes(db);
+  ensurePooledWorkerMigration(db);
   markSchemaRepaired(db);
   return db;
 }
@@ -231,6 +233,48 @@ export function ensurePerformanceIndexes(db: CompanyDatabase): void {
       CREATE INDEX IF NOT EXISTS idx_worker_status ON worker(status);
     `);
   }
+}
+
+/**
+ * One-time upgrade migration to the unified shared pooled Worker Harness (`agents/pool-<ownerId>.sqlite`).
+ *
+ * Pre-pool installs persisted per-worker autoincrement `worker.conversation_id` and in-flight
+ * `task.durable_task_id` referencing legacy `agents/<workerId>.sqlite` files. Clearing those
+ * transient runtime pointers once prevents cross-thread conversation ID collisions in the shared
+ * pool while preserving 100% of user chats, workspaces, reports, artifacts, and memory.
+ */
+export function ensurePooledWorkerMigration(db: CompanyDatabase): boolean {
+  const hasTable = (name: string) =>
+    Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+  if (!hasTable('app_setting')) return false;
+
+  const done = db
+    .prepare('SELECT 1 FROM app_setting WHERE key = ?')
+    .get(POOLED_WORKER_MIGRATION_KEY);
+  if (done) return false;
+
+  const now = Date.now();
+  db.transaction(() => {
+    if (hasTable('worker') && hasColumn(db, 'worker', 'conversation_id')) {
+      if (hasColumn(db, 'worker', 'last_clean_entry_id')) {
+        db.exec(
+          'UPDATE worker SET conversation_id = NULL, last_clean_entry_id = NULL WHERE conversation_id IS NOT NULL OR last_clean_entry_id IS NOT NULL',
+        );
+      } else {
+        db.exec('UPDATE worker SET conversation_id = NULL WHERE conversation_id IS NOT NULL');
+      }
+    }
+    if (hasTable('task') && hasColumn(db, 'task', 'durable_task_id')) {
+      db.exec(
+        "UPDATE task SET durable_task_id = NULL WHERE durable_task_id IS NOT NULL AND status IN ('open', 'running')",
+      );
+    }
+    db.prepare(
+      `INSERT INTO app_setting (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    ).run(POOLED_WORKER_MIGRATION_KEY, String(now), now);
+  })();
+  return true;
 }
 
 export function probeSqlite(db: CompanyDatabase): SqliteProbe {

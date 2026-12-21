@@ -68,6 +68,7 @@ type SynthesizeFn = NonNullable<SpeechToolDeps['synthesize']>;
 function createTranscribeTool(transcribe: TranscribeFn, defaultRoot: string) {
   return defineTool({
     name: 'transcribe_audio',
+    deferred: true,
     description:
       'Transcribe a speech audio file from the workspace into text (speech-to-text). Use it for meeting recordings, voice memos, interviews and podcast clips. Supports mp3, wav, m4a, webm, ogg and flac up to 25MB (roughly 20 minutes); split longer audio first. Returns the transcript, and writes the full text to a .md file when it is very long.',
     parameters: Type.Object({
@@ -148,6 +149,7 @@ function createTranscribeTool(transcribe: TranscribeFn, defaultRoot: string) {
 function createSynthesizeTool(synthesize: SynthesizeFn) {
   return defineTool({
     name: 'text_to_speech',
+    deferred: true,
     description:
       'Read text aloud with the configured speech-synthesis model and save the audio into the workspace. Use it when the deliverable is spoken: a voice-over, an audio summary, a narration for a video. Returns the file name. Split anything longer than about 4000 characters into several calls.',
     parameters: Type.Object({

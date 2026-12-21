@@ -559,22 +559,24 @@ describe('联动修复 #2：浏览器截图多模态图像块与线程级会话�
     let estInputTokens = 100_000;
     const compactCalls: string[] = [];
     const buildConversation = () => {
-      const assistantMsg = {
-        role: 'assistant',
-        content: [{ type: 'text', text: '中间过程' }],
-        usage: { input: estInputTokens, cacheRead: 0, output: 200, cacheWrite: 0, totalTokens: estInputTokens + 200 },
-        stopReason: 'stop',
-        timestamp: 1,
-      };
       return {
         id: 77,
         configure: async () => undefined,
-        context: async () => ({
-          head: undefined,
-          entries: [{ id: 10 as EntryId, kind: 'pi.assistant' }],
-          contributions: [[assistantMsg]],
-          messages: [assistantMsg],
-        }),
+        context: async () => {
+          const assistantMsg = {
+            role: 'assistant',
+            content: [{ type: 'text', text: '中间过程' }],
+            usage: { input: estInputTokens, cacheRead: 0, output: 200, cacheWrite: 0, totalTokens: estInputTokens + 200 },
+            stopReason: 'stop',
+            timestamp: 1,
+          };
+          return {
+            head: undefined,
+            entries: [{ id: 10 as EntryId, kind: 'pi.assistant' }],
+            contributions: [[assistantMsg]],
+            messages: [assistantMsg],
+          };
+        },
         submit: async () => ({
           wait: async () => ({ type: 'input', status: 'done', answer: 11 as EntryId }),
         }),

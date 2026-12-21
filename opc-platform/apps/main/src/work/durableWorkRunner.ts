@@ -46,7 +46,9 @@ export class DurableWorkRunner {
     this.deps.repository.setStatus(taskId, 'running', { startedAt: Date.now(), error: null });
     this.deps.onTaskChanged(taskId);
 
+    const startedAt = Date.now();
     const { harness, root } = await this.deps.harnessFor(runtimeIdentityFor(task));
+    const harnessMs = Date.now() - startedAt;
     const context = await this.deps.context();
 
     const input: WorkTaskInput = {
@@ -72,7 +74,13 @@ export class DurableWorkRunner {
     this.deps.repository.setDurableTaskId(task.id, String(durableId));
     harness.resume();
 
-    return this.awaitOutcome(task.id, harness, durableId);
+    const settled = await this.awaitOutcome(task.id, harness, durableId);
+    if (process.env.OPC_DEBUG_PERF === '1' || process.env.OPC_DEBUG_CACHE === '1') {
+      console.info(
+        `[perf:durable] task=${task.id} status=${settled.status} harnessMs=${harnessMs} totalMs=${Date.now() - startedAt}`,
+      );
+    }
+    return settled;
   }
 
   /** Aborts an in-flight durable task so its abort handler commits `aborted` -> `cancelled`. */

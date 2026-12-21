@@ -21,7 +21,7 @@ export type RecallOutcome =
 
 export interface RecallToolDeps {
   /** 正在跑的任务。作用域由它的 `threadId` 决定，不由模型决定。 */
-  taskId: () => string | undefined;
+  taskId: (conversationId?: unknown) => string | undefined;
   recall: (input: { taskId: string; id: string; page: number }) => RecallOutcome;
 }
 
@@ -44,8 +44,9 @@ export function createRecallToolExtension(deps: RecallToolDeps) {
           id: Type.String({ description: '记录 id，例如 ev-1a2b、rp-3c4d、task-5e6f' }),
           page: Type.Optional(Type.Number({ description: '第几页，默认 1' })),
         }),
-        execute: async (args): Promise<ToolExecutionResult> => {
-          const taskId = deps.taskId();
+        execute: async (args, api): Promise<ToolExecutionResult> => {
+          const convId = api?.conversationId;
+          const taskId = convId !== undefined ? deps.taskId(convId) : deps.taskId();
           if (!taskId) {
             return { isError: true, output: [{ type: 'text' as const, text: REASONS['no-task'] }] };
           }

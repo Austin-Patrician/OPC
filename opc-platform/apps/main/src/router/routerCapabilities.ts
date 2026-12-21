@@ -208,8 +208,8 @@ export function renderRouterWorkerCapabilities(capabilities: readonly RouterWork
     );
   }
   lines.push(
-    '职责边界：文档/表格读写优先用办公技能或 bash；抖音操作只用 douyin_*（默认不开浏览器抓网页）；其他网页自动化用 browser_*；仅本机桌面软件操作用 desktop_*。',
-    '用户请求匹配这些能力时，应调用 open_line_of_work 交给 Worker；能力目录不授予 Router 本身执行权限。',
+    '职责边界：简单的时间、天气、单次联网检索、计算或 GitHub 快速查询若 Router 自身已配好对应工具可直接答复；文档/表格读写优先用办公技能或 bash；抖音操作只用 douyin_*（默认不开浏览器抓网页）；其他网页自动化用 browser_*；仅本机桌面软件操作用 desktop_*。',
+    '涉及文件读写、脚本执行、办公技能、浏览器/桌面自动化、生图视频或外部 MCP 时，应调用 open_line_of_work 交给 Worker（可按需传 contract.tool_hints 预激活工具家族）；能力目录不授予 Router 本身执行权限。',
   );
   return lines.join('\n');
 }

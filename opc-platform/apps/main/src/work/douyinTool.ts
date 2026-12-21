@@ -26,16 +26,17 @@ export interface DouyinTakeoverRequest {
 
 export interface DouyinToolDeps {
   broker: DouyinBroker;
-  taskId: () => string | undefined;
-  threadId?: () => string | undefined;
-  workerId: string;
+  taskId: (conversationId?: unknown) => string | undefined;
+  threadId?: (conversationId?: unknown) => string | undefined;
+  workerId: string | ((conversationId?: unknown) => string);
   userId?: string;
-  workspace?: () => string | undefined;
+  workspace?: (conversationId?: unknown) => string | undefined;
   authorize?: (
     tool: string,
     title: string,
     metadata?: DouyinApprovalMetadata,
     signal?: AbortSignal,
+    conversationId?: unknown,
   ) => boolean | Promise<boolean>;
   requestTakeover?: (req: DouyinTakeoverRequest) => Promise<{ completed: boolean; note?: string }>;
 }
@@ -130,6 +131,11 @@ function formatDryRunPreview(input: {
  * single-use human approval, and authentication opens an inline QR takeover card in chat.
  */
 export function createDouyinToolExtension(deps: DouyinToolDeps) {
+  const resolveTaskId = (conversationId?: unknown): string | undefined =>
+    conversationId !== undefined ? deps.taskId(conversationId) : deps.taskId();
+  const resolveWorkspace = (conversationId?: unknown): string | undefined =>
+    conversationId !== undefined ? deps.workspace?.(conversationId) : deps.workspace?.();
+
   return defineExtension({
     name: 'opc.douyin',
     sections: [
@@ -155,7 +161,8 @@ export function createDouyinToolExtension(deps: DouyinToolDeps) {
             Type.Boolean({ description: '是否强制重新生成新的二维码以覆盖现有会话（默认 false）' }),
           ),
         }),
-        execute: async (args, _api, context): Promise<ToolExecutionResult> => {
+        execute: async (args, api, context): Promise<ToolExecutionResult> => {
+          const convId = api?.conversationId;
           try {
             if (!args.force) {
               const current = await deps.broker.refreshAuthStatus().catch(() => deps.broker.status());
@@ -194,7 +201,7 @@ export function createDouyinToolExtension(deps: DouyinToolDeps) {
               return fail(begun.message ?? '发起抖音扫码登录失败');
             }
 
-            const tid = deps.taskId();
+            const tid = resolveTaskId(convId);
             if (!tid || !deps.requestTakeover) {
               return fail('当前会话不支持对话内扫码接管，请引导用户在「设置 → 技能与工具 → 技能」完成抖音扫码登录。');
             }
@@ -347,12 +354,13 @@ export function createDouyinToolExtension(deps: DouyinToolDeps) {
             }),
           ),
         }),
-        execute: async (args): Promise<ToolExecutionResult> => {
+        execute: async (args, api): Promise<ToolExecutionResult> => {
           try {
+            const workspaceDir = resolveWorkspace(api?.conversationId);
             const res = await deps.broker.query({
               argv: args.argv,
               ...(args.payload ? { payload: args.payload } : {}),
-              ...(deps.workspace?.() ? { workspaceDir: deps.workspace() } : {}),
+              ...(workspaceDir ? { workspaceDir } : {}),
             });
             return res.ok
               ? { output: [{ type: 'text', text: res.text }] }
@@ -386,9 +394,10 @@ export function createDouyinToolExtension(deps: DouyinToolDeps) {
             }),
           ),
         }),
-        execute: async (args, _api, context): Promise<ToolExecutionResult> => {
+        execute: async (args, api, context): Promise<ToolExecutionResult> => {
+          const convId = api?.conversationId;
           try {
-            const workspaceDir = deps.workspace?.();
+            const workspaceDir = resolveWorkspace(convId);
             const dry = await deps.broker.dryRunWrite({
               argv: args.argv,
               ...(args.payload ? { payload: args.payload } : {}),
@@ -419,21 +428,19 @@ export function createDouyinToolExtension(deps: DouyinToolDeps) {
               if (!deps.authorize) {
                 return fail('抖音写入审批闸门未就绪，已拒绝绕过人工确认直接写入。');
               }
-              const mediaPreview = inferMediaPreview(deps.taskId(), args.mediaFiles);
+              const mediaPreview = inferMediaPreview(resolveTaskId(convId), args.mediaFiles);
               const currentStatus = deps.broker.status();
-              const allowed = await deps.authorize(
-                'douyin_write',
-                summary,
-                {
-                  action: 'write',
-                  kind: detectWriteKind(args.argv),
-                  ...(currentStatus.accountLabel ? { accountLabel: currentStatus.accountLabel } : {}),
-                  commandPreview: dry.commandPreview,
-                  dryRunOutput: previewText,
-                  ...(mediaPreview ? { mediaPreview } : {}),
-                },
-                context?.abortSignal,
-              );
+              const meta: DouyinApprovalMetadata = {
+                action: 'write',
+                kind: detectWriteKind(args.argv),
+                ...(currentStatus.accountLabel ? { accountLabel: currentStatus.accountLabel } : {}),
+                commandPreview: dry.commandPreview,
+                dryRunOutput: previewText,
+                ...(mediaPreview ? { mediaPreview } : {}),
+              };
+              const allowed = await (convId !== undefined
+                ? deps.authorize('douyin_write', summary, meta, context?.abortSignal, convId)
+                : deps.authorize('douyin_write', summary, meta, context?.abortSignal));
               if (!allowed) {
                 return fail('用户取消或拒绝了此次抖音写入操作，未产生任何外部变更。');
               }

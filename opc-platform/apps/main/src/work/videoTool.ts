@@ -33,6 +33,7 @@ export function createVideoToolExtension(deps: VideoToolDeps) {
     tools: [
       defineTool({
         name: 'generate_video',
+        deferred: true,
         description:
           'Generate a video clip (MP4/WebM) from a prompt and optional start/end reference images in the workspace. Supports text-to-video and image-to-video across configured video providers. Returns the saved workspace file path. IMPORTANT: Video generation is expensive; if a call fails after creating a remote task or while downloading the generated file, DO NOT automatically retry generate_video.',
         parameters: Type.Object({

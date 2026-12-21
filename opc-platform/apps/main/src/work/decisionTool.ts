@@ -81,6 +81,7 @@ export function createDecisionToolExtension(deps: DecisionToolDeps) {
     tools: [
       defineTool({
         name: 'decide',
+        deferred: true,
         description:
           'Answer bounded questions about a piece of text with the configured System One decision model (TypeSafe Jev or another classifier). Use it when the output is a label, a score or a yes/no judgement: triage, routing, risk or quality gates, deduplication, "does this meet the brief". Not for open-ended reasoning or writing — use the chat model for that. Send the smallest state that carries the evidence and 1–8 typed questions; all of them are answered in one request. Booleans return a probability, and true is reported only when p ≥ threshold (default 0.5).',
         parameters: Type.Object({

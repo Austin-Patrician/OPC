@@ -982,6 +982,10 @@ dialog.opc-native-dialog::backdrop {
   color: var(--text-primary);
   overflow-wrap: anywhere;
 }
+/* Trim ghost leading on inline entity chip text so flex centering aligns visible glyphs with icons. */
+.opc-chip-label {
+  text-box: trim-both cap alphabetic;
+}
 .opc-assistant-content table {
   font-variant-numeric: tabular-nums;
 }

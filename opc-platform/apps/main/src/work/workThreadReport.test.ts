@@ -80,7 +80,8 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await work.dispose();
   memoryReflector.dispose();
   db.close();
   rmSync(dir, { recursive: true, force: true });

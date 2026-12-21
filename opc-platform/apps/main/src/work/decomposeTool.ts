@@ -3,9 +3,9 @@ import { Type } from 'typebox';
 import type { SubtaskDraft, TaskError, WorkTask } from '@opc/shared/domain';
 
 export interface DecomposeToolDeps {
-  requesterId: string;
+  requesterId: string | ((conversationId?: unknown) => string);
   /** Resolved per call: the harness is cached per executor, tasks are not. */
-  parentTaskId: () => string | undefined;
+  parentTaskId: (conversationId?: unknown) => string | undefined;
   decompose: (
     parentTaskId: string,
     requesterId: string,
@@ -65,15 +65,20 @@ export function createDecomposeToolExtension(deps: DecomposeToolDeps) {
             { minItems: 1, maxItems: 8 },
           ),
         }),
-        execute: async (args) => {
-          const parentTaskId = deps.parentTaskId();
+        execute: async (args, api) => {
+          const convId = api?.conversationId;
+          const parentTaskId = convId !== undefined ? deps.parentTaskId(convId) : deps.parentTaskId();
           if (!parentTaskId) {
             return {
               isError: true,
               output: [{ type: 'text' as const, text: '当前没有可拆解的任务' }],
             };
           }
-          const result = deps.decompose(parentTaskId, deps.requesterId, args.subtasks);
+          const requesterId =
+            typeof deps.requesterId === 'function'
+              ? (convId !== undefined ? deps.requesterId(convId) : deps.requesterId())
+              : deps.requesterId;
+          const result = deps.decompose(parentTaskId, requesterId, args.subtasks);
           if (!result.ok) {
             return {
               isError: true,

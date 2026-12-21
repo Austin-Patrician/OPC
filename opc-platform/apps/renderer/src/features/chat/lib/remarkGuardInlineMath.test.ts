@@ -63,4 +63,24 @@ describe('remarkGuardInlineMath', () => {
       warnSpy.mockRestore();
     }
   });
+
+  it('re-parses trapped inline code and emphasis inside reverted single-dollar currency prose', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const mixed =
+        '起步 $0：管理面板 + **Server Functions** + `/api/v1`、`/api/mcp`（专业版 $20/月）';
+
+      const html = renderMarkdown(mixed);
+
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(html).not.toContain('class="katex');
+      expect(html).toContain('<strong>Server Functions</strong>');
+      expect(html).toContain('<code>/api/v1</code>、<code>/api/mcp</code>');
+      expect(html).not.toContain('`');
+      expect(html).toContain('$0：管理面板');
+      expect(html).toContain('$20/月');
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });

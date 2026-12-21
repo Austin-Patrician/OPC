@@ -19,6 +19,8 @@ describe('remarkChatEntities', () => {
     expect(decodeFileHref(transformMarkdownUrl('E:\\workspace\\out\\', 'href'))).toBe('E:\\workspace\\out\\');
     expect(transformMarkdownUrl('output/', 'src')).toBe('');
     expect(transformMarkdownUrl('/settings', 'href')).toBe('/settings');
+    expect(transformMarkdownUrl('/api/v1', 'href')).toBe('/api/v1');
+    expect(transformMarkdownUrl('/api/mcp', 'href')).toBe('/api/mcp');
   });
 
   it('rewrites plain MDAST text links/emails/paths and marks [!WARNING] blockquotes as callouts', () => {

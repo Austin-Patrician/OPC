@@ -611,9 +611,11 @@ export function registerIpc({
   );
 
   ipcMain.handle(IPC.assistantTools.getSettings, () => assistantTools.getSettings());
-  ipcMain.handle(IPC.assistantTools.updateSettings, (_event, patch: unknown) => {
+  ipcMain.handle(IPC.assistantTools.updateSettings, async (_event, patch: unknown) => {
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('助手工具设置参数非法');
-    return assistantTools.updateSettings(patch as Parameters<AssistantToolsService['updateSettings']>[0]);
+    const updated = assistantTools.updateSettings(patch as Parameters<AssistantToolsService['updateSettings']>[0]);
+    await work.invalidateAllHarnesses();
+    return updated;
   });
   ipcMain.handle(IPC.assistantTools.testSearch, (_event, provider: unknown, apiKey?: unknown) => {
     if (!isAssistantSearchProvider(provider)) throw new Error('assistantTools:testSearch provider 非法');

@@ -262,7 +262,7 @@ describe('skillSummary / promptTokens', () => {
 
   it('trims a long description to the prompt budget', () => {
     const summary = skillSummary({ ...base, description: 'a'.repeat(900) });
-    expect(summary).toHaveLength(300);
+    expect(summary).toHaveLength(140);
     expect(summary.endsWith('…')).toBe(true);
   });
 

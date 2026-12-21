@@ -1,7 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { tmpdir } from 'node:os';
 import type { WorkTask } from '@opc/shared/domain';
-import { buildPrompt, buildRetryFeedbackPrompt, HarnessBrain } from './harnessBrain';
+import {
+  buildPrompt,
+  buildRetryFeedbackPrompt,
+  extractMcpHints,
+  HarnessBrain,
+  resolvePreloadedToolNames,
+  WORKER_ROLE_SECTION,
+} from './harnessBrain';
 
 /**
  * 提示词是契约：执行体只看得到这一段字。
@@ -456,14 +463,108 @@ describe('把话插进正在跑的活', () => {
     expect(String(submitted[1]?.content)).not.toContain('你要完成下面的交付契约');
   });
 
-  it('包含最短路径直出交付与工具边界止损纪律', () => {
+  it('静态执行规范（最短路径直出、工具边界止损、批量合并）稳定放在 WORKER_ROLE_SECTION 而非每轮重复塞进 buildPrompt', () => {
+    expect(WORKER_ROLE_SECTION).toContain('最短路径直出');
+    expect(WORKER_ROLE_SECTION).toContain('不要再 `read` 大图自检');
+    expect(WORKER_ROLE_SECTION).toContain('工具边界与止损');
+    expect(WORKER_ROLE_SECTION).toContain('严禁用 `bash` 翻查 OPC 程序目录');
+    expect(WORKER_ROLE_SECTION).toContain('合并批量调用');
+    expect(WORKER_ROLE_SECTION).toContain('1600px 宽的 JPEG 拼图');
+
     const prompt = buildPrompt(task());
-    expect(prompt).toContain('最短路径直出');
-    expect(prompt).toContain('不要再 read 大图自检');
-    expect(prompt).toContain('工具边界与止损');
-    expect(prompt).toContain('严禁用 bash 翻查 OPC 程序目录');
-    expect(prompt).toContain('合并批量调用');
-    expect(prompt).toContain('1600px 宽的 JPEG 拼图');
+    expect(prompt).toContain('要求：');
+    expect(prompt).not.toContain('严禁用 bash 翻查 OPC 程序目录');
+  });
+
+  it('Turn-0 预激活根据 contract.toolHints 与确定性信号匹配延迟工具家族，普通编码任务零额外预加载', () => {
+    const deferred = [
+      'browser_open',
+      'browser_snapshot',
+      'github_list_repos',
+      'github_get_pr_diff',
+      'generate_video',
+      'mcp__notion__search',
+      'mcp__notion__create_page',
+      'mcp__linear__list_issues',
+    ];
+
+    expect(
+      resolvePreloadedToolNames({ objective: '写一个单元测试', deliverable: 'test.ts' }, deferred),
+    ).toEqual([]);
+
+    expect(
+      resolvePreloadedToolNames(
+        { objective: '查看文档', deliverable: '摘要', toolHints: ['github', 'mcp:notion'] },
+        deferred,
+      ),
+    ).toEqual([
+      'github_list_repos',
+      'github_get_pr_diff',
+      'mcp__notion__search',
+      'mcp__notion__create_page',
+    ]);
+
+    expect(
+      resolvePreloadedToolNames(
+        { objective: '检查 github.com/acme/repo PR #42 的改动', deliverable: '评审报告' },
+        deferred,
+      ),
+    ).toEqual(['github_list_repos', 'github_get_pr_diff']);
+
+    expect(extractMcpHints({ toolHints: ['browser', 'mcp:notion', 'mcp__feishu__read'] })).toEqual([
+      'notion',
+      'feishu',
+    ]);
+  });
+
+  it('Turn-0 仅在命中 mcp hint 时等待 ensureMcpReady，并在创建会话时写入 AgentDoc.modelTools.add', async () => {
+    const ensureMcpReady = vi.fn(async () => true);
+    let capturedInit: ((tx: unknown, convId: unknown) => Promise<void>) | undefined;
+    const conversation = {
+      id: 'conv-preload',
+      submit: async () => ({ wait: async () => ({ type: 'input', status: 'done', answer: 'a1' }) }),
+      commit: async (fn: (tx: { entry: () => Promise<{ model: unknown[] }> }) => unknown) =>
+        fn({ entry: async () => ({ model: [{ role: 'assistant', content: [{ type: 'text', text: 'ok' }] }] }) }),
+    };
+    const harness = {
+      createConversation: async (opts: { init?: (tx: unknown, convId: unknown) => Promise<void> }) => {
+        capturedInit = opts.init;
+        return conversation;
+      },
+      usage: async () => ({}),
+    };
+    const brain = new HarnessBrain({
+      harnessFor: async () => ({
+        harness: harness as never,
+        scopeKey: 'pool-w1',
+        deferredToolNames: () => ['mcp__notion__search', 'mcp__notion__read', 'browser_open'],
+        ensureMcpReady,
+      }),
+      context: async () => ({}) as never,
+      model: () => ({ providerId: 'p', modelId: 'm' }),
+      thinking: () => 'low',
+      price: () => ({ inputUsdPerM: 0, outputUsdPerM: 0 }),
+      onTokens: () => undefined,
+    });
+
+    await brain.execute({
+      task: task({
+        contract: {
+          objective: '查 Notion 周报',
+          deliverable: '摘要',
+          outputs: [],
+          toolHints: ['mcp:notion'],
+        },
+      }),
+      workspaceDir: tmpdir(),
+      log: () => undefined,
+    });
+
+    expect(ensureMcpReady).toHaveBeenCalledWith('notion');
+    expect(capturedInit).toBeTypeOf('function');
+    const agentState: { modelTools?: { add?: string[] } } = {};
+    await capturedInit!({ doc: async () => agentState }, 'conv-preload');
+    expect(agentState.modelTools?.add).toEqual(['mcp__notion__search', 'mcp__notion__read']);
   });
 
   it('正常回合将全局 high 思考强度封顶为 medium，且保留截断重试时降级为 low 的能力', async () => {

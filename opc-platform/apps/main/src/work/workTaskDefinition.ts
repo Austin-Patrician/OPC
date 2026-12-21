@@ -220,6 +220,8 @@ const definition: TaskDefinition<WorkTaskInput, WorkTaskState, WorkTaskResult, o
       const workTask = toWorkTask(repository, task.input.workTaskId);
       const workspaceDir = ensureDir(task.input.workspaceDir);
 
+      const contextNotes: string[] = [];
+
       if (services?.recallMemoryPack) {
         try {
           const pack = await services.recallMemoryPack({
@@ -234,10 +236,8 @@ const definition: TaskDefinition<WorkTaskInput, WorkTaskState, WorkTaskResult, o
           const totalItems =
             (pack.core ? 1 : 0) + pack.playbook.length + pack.topics.length;
           if (totalItems > 0) {
-            logStep(
-              task.input.workTaskId,
+            contextNotes.push(
               `注入记忆上下文（核心画像/铁律${pack.core ? '√' : '×'} · 避坑 ${pack.playbook.length} 条 · 专题 ${pack.topics.length} 条）`,
-              { repository, recordDurableStep, onTaskChanged },
             );
           }
         } catch (error) {
@@ -257,11 +257,7 @@ const definition: TaskDefinition<WorkTaskInput, WorkTaskState, WorkTaskResult, o
           });
           if (facts.length > 0) {
             workTask.facts = facts;
-            logStep(task.input.workTaskId, `注入 ${facts.length} 条工作台规定`, {
-              repository,
-              recordDurableStep,
-              onTaskChanged,
-            });
+            contextNotes.push(`注入 ${facts.length} 条工作台规定`);
           }
         } catch (error) {
           logStep(task.input.workTaskId, `事实读取失败（${error instanceof Error ? error.message : String(error)}）`, {
@@ -281,11 +277,7 @@ const definition: TaskDefinition<WorkTaskInput, WorkTaskState, WorkTaskResult, o
           });
           if (records.length > 0) {
             workTask.records = records;
-            logStep(task.input.workTaskId, `注入 ${records.length} 条原始记录`, {
-              repository,
-              recordDurableStep,
-              onTaskChanged,
-            });
+            contextNotes.push(`注入 ${records.length} 条原始记录`);
           }
         } catch (error) {
           logStep(
@@ -301,7 +293,11 @@ const definition: TaskDefinition<WorkTaskInput, WorkTaskState, WorkTaskResult, o
       const children = repository.listChildren(workTask.id);
       if (children.length > 0) {
         workTask.children = buildChildren(children);
-        logStep(task.input.workTaskId, `注入 ${children.length} 条子任务产出`, {
+        contextNotes.push(`注入 ${children.length} 条子任务产出`);
+      }
+
+      if (contextNotes.length > 0) {
+        logStep(task.input.workTaskId, contextNotes.join('；'), {
           repository,
           recordDurableStep,
           onTaskChanged,
@@ -535,8 +531,12 @@ const definition: TaskDefinition<WorkTaskInput, WorkTaskState, WorkTaskResult, o
       for (const file of files) artifactMap.set(file.relPath, file);
       for (const file of check.discoveredFiles) artifactMap.set(file.relPath, file);
       repository.clearArtifacts(workTask.id);
-      for (const file of artifactMap.values()) {
-        await repository.addArtifactAsync(workTask.id, file.relPath, file.absolutePath);
+      if (artifactMap.size > 0) {
+        await Promise.all(
+          [...artifactMap.values()].map((file) =>
+            repository.addArtifactAsync(workTask.id, file.relPath, file.absolutePath),
+          ),
+        );
       }
 
       for (const item of check.mapped) {

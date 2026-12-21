@@ -28,11 +28,11 @@ export interface BrowserTakeoverRequest {
 
 export interface BrowserToolDeps {
   broker: BrowserBroker;
-  taskId: () => string | undefined;
-  threadId?: () => string | undefined;
-  workerId: string;
+  taskId: (conversationId?: unknown) => string | undefined;
+  threadId?: (conversationId?: unknown) => string | undefined;
+  workerId: string | ((conversationId?: unknown) => string);
   userId: string;
-  workspace: () => string | undefined;
+  workspace: (conversationId?: unknown) => string | undefined;
   imageProcessor?: ImageProcessor;
   requestTakeover?: (input: BrowserTakeoverRequest) => Promise<{ completed: boolean; note?: string }>;
   authorize?: (
@@ -40,6 +40,7 @@ export interface BrowserToolDeps {
     title: string,
     metadata?: { action: string; url?: string; preview?: string; sessionId?: string },
     signal?: AbortSignal,
+    conversationId?: unknown,
   ) => boolean | Promise<boolean>;
 }
 
@@ -83,18 +84,28 @@ const STALL_VISUAL_NOTICE =
   '\n\n[防空转提示] 检测到当前页面缺少可交互元素或连续多次停留在同一页面未推进，已附带当前最新画面截图。如果画面显示登录弹窗、扫码二维码、手机/短信验证码或安全验证拦截，请立即调用 browser_request_takeover 将二维码或操作交由用户审批，切勿继续点击、重复快照或等待。';
 
 export function createBrowserToolExtension(deps: BrowserToolDeps) {
-  const session = (): BrowserSessionInput => {
-    const taskId = deps.taskId();
+  const resolveWorkspace = (conversationId?: unknown): string | undefined =>
+    conversationId !== undefined ? deps.workspace(conversationId) : deps.workspace();
+  const session = (conversationId?: unknown): BrowserSessionInput => {
+    const taskId = conversationId !== undefined ? deps.taskId(conversationId) : deps.taskId();
     if (!taskId) throw new Error('浏览器工具只能在任务执行期间使用');
-    const threadId = deps.threadId?.();
-    return { taskId, ...(threadId ? { threadId } : {}), workerId: deps.workerId, userId: deps.userId };
+    const threadId = conversationId !== undefined ? deps.threadId?.(conversationId) : deps.threadId?.();
+    const workerId =
+      typeof deps.workerId === 'function'
+        ? (conversationId !== undefined ? deps.workerId(conversationId) : deps.workerId())
+        : deps.workerId;
+    return { taskId, ...(threadId ? { threadId } : {}), workerId, userId: deps.userId };
   };
   const gated = async (
     tool: string,
     title: string,
     metadata?: { action: string; url?: string; preview?: string; sessionId?: string },
     signal?: AbortSignal,
-  ): Promise<boolean> => (await deps.authorize?.(tool, title, metadata, signal)) ?? true;
+    conversationId?: unknown,
+  ): Promise<boolean> =>
+    (await (conversationId !== undefined
+      ? deps.authorize?.(tool, title, metadata, signal, conversationId)
+      : deps.authorize?.(tool, title, metadata, signal))) ?? true;
 
   const MAX_AUTO_TAKEOVER_TASKS = 16;
   const autoTakeoverState = new Map<
@@ -234,6 +245,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
     qrConfirmed?: boolean;
     signal?: AbortSignal;
     currentUrlHint?: string;
+    conversationId?: unknown;
   }): Promise<{ result: ToolExecutionResult; completed: boolean; urlBefore?: string }> => {
     const { current, kind } = input;
     try {
@@ -276,7 +288,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
         }
         let relPath = shot.ok ? shot.relPath : undefined;
         if (!relPath && shot.ok && shot.path) {
-          const workspaceRoot = deps.workspace();
+          const workspaceRoot = resolveWorkspace(input.conversationId);
           if (workspaceRoot) {
             const resolvedRoot = path.resolve(workspaceRoot);
             const resolvedShot = path.resolve(shot.path);
@@ -379,6 +391,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
     forceKind?: 'login' | 'captcha';
     forceReason?: string;
     signal?: AbortSignal;
+    conversationId?: unknown;
   }): Promise<ToolExecutionResult | null> => {
     if (!authEnforcementEnabled()) return null;
 
@@ -442,6 +455,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
       qrConfirmed: gate.hasQrHint,
       ...(resolvedUrl ? { currentUrlHint: resolvedUrl } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
+      ...(input.conversationId !== undefined ? { conversationId: input.conversationId } : {}),
     });
 
     if (!takeover.completed) {
@@ -470,9 +484,10 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
         description: '在真实浏览器（或当前连接会话的专属标签页）中打开网页。未在允许域名列表时需先经用户审批。',
         deferred: true,
         parameters: Type.Object({ url: Type.String({ description: '要打开的完整 URL' }) }),
-        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
+        execute: async (args, api, context?: Context): Promise<ToolExecutionResult> => {
+          const convId = api?.conversationId;
           const settings = deps.broker.settings();
-          const current = session();
+          const current = session(convId);
           const allowedNow =
             typeof deps.broker.isUrlAllowedForSession === 'function'
               ? deps.broker.isUrlAllowedForSession(current, args.url)
@@ -489,6 +504,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
                   sessionId: deps.broker.sessionId(current),
                 },
                 context?.abortSignal,
+                convId,
               )
             : false;
           if (needsApproval && !approved) {
@@ -507,6 +523,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
               url: landedUrl ?? args.url,
               sourceTool: 'browser_open',
               signal: context?.abortSignal,
+              conversationId: convId,
             });
             if (gateResult) return gateResult;
             resetTaskStall(current.taskId, landedUrl ?? args.url);
@@ -522,8 +539,9 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
         description: '读取当前网页的 Accessibility Snapshot（默认仅交互元素，可用 interactiveOnly: false 查看全树）及 @ref。',
         deferred: true,
         parameters: Type.Object({ interactiveOnly: Type.Optional(Type.Boolean()) }),
-        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
-          const current = session();
+        execute: async (args, api, context?: Context): Promise<ToolExecutionResult> => {
+          const convId = api?.conversationId;
+          const current = session(convId);
           try {
             const result = await deps.broker.command(
               current,
@@ -545,6 +563,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
               snapshotText: result.text,
               sourceTool: 'browser_snapshot',
               signal: context?.abortSignal,
+              conversationId: convId,
             });
             if (gateResult) return gateResult;
             return await withStallVisualFallback({
@@ -565,8 +584,8 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
         description: '读取当前页面的正文文本或 URL。',
         deferred: true,
         parameters: Type.Object({ target: Type.Optional(Type.Union([Type.Literal('text'), Type.Literal('url')])) }),
-        execute: async (args): Promise<ToolExecutionResult> => {
-          const current = session();
+        execute: async (args, api): Promise<ToolExecutionResult> => {
+          const current = session(api?.conversationId);
           try {
             const result =
               args.target === 'url'
@@ -595,8 +614,9 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
           ref: Type.String({ description: '例如 @e1' }),
           consequential: Type.Optional(Type.Boolean()),
         }),
-        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
-          const current = session();
+        execute: async (args, api, context?: Context): Promise<ToolExecutionResult> => {
+          const convId = api?.conversationId;
+          const current = session(convId);
           const risk = await deps.broker.clickRisk(current, args.ref);
           const consequential = args.consequential === true || risk.consequential;
           if (
@@ -610,6 +630,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
                 sessionId: deps.broker.sessionId(current),
               },
               context?.abortSignal,
+              convId,
             ))
           ) {
             return fail('此点击需要用户审批。');
@@ -625,6 +646,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
                 url: authRedirectUrl,
                 sourceTool: 'browser_click',
                 signal: context?.abortSignal,
+                conversationId: convId,
               });
               if (gateResult) return gateResult;
             } else if (authEnforcementEnabled() && risk.preview && /(?:登录|扫码|sign\s*in|log\s*in)/i.test(risk.preview)) {
@@ -641,6 +663,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
                 ...(postSnap?.ok ? { snapshotText: postSnap.text } : {}),
                 sourceTool: 'browser_click',
                 signal: context?.abortSignal,
+                conversationId: convId,
               });
               if (gateResult) return gateResult;
               if (postSnap?.ok) {
@@ -669,9 +692,9 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
         description: '将鼠标悬停到指定元素 ref，用于展开下拉菜单或查看悬浮提示。',
         deferred: true,
         parameters: Type.Object({ ref: Type.String({ description: '例如 @e2' }) }),
-        execute: async (args): Promise<ToolExecutionResult> => {
+        execute: async (args, api): Promise<ToolExecutionResult> => {
           try {
-            const result = await deps.broker.command(session(), 'hover', [args.ref]);
+            const result = await deps.broker.command(session(api?.conversationId), 'hover', [args.ref]);
             return result.ok ? { output: [{ type: 'text', text: result.text }] } : fail(result.text);
           } catch (error) {
             return fail(error instanceof Error ? error.message : String(error));
@@ -684,9 +707,9 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
         description: '选择当前页面下拉框的选项。',
         deferred: true,
         parameters: Type.Object({ ref: Type.String(), value: Type.String() }),
-        execute: async (args): Promise<ToolExecutionResult> => {
+        execute: async (args, api): Promise<ToolExecutionResult> => {
           try {
-            const current = session();
+            const current = session(api?.conversationId);
             const result = await deps.broker.command(current, 'select', [args.ref, args.value]);
             if (result.ok) {
               resetTaskStall(current.taskId, getAutoState(current.taskId).stall?.url ?? '');
@@ -708,11 +731,12 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
           value: Type.String(),
           sensitive: Type.Optional(Type.Boolean()),
         }),
-        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
+        execute: async (args, api, context?: Context): Promise<ToolExecutionResult> => {
           if (args.sensitive) {
             return fail('密码、支付信息、验证码和密钥字段必须由用户在浏览器窗口中手动填写，请调用 browser_request_takeover。');
           }
-          const current = session();
+          const convId = api?.conversationId;
+          const current = session(convId);
           if (typeof deps.broker.inputFieldRisk === 'function') {
             const risk = await deps.broker.inputFieldRisk(current, args.ref);
             if (risk.sensitive) {
@@ -722,6 +746,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
                 forceKind: 'login',
                 forceReason: '检测到敏感凭据或验证码输入框',
                 signal: context?.abortSignal,
+                conversationId: convId,
               });
               if (gateResult) return gateResult;
               return fail('检测到敏感凭据/验证码输入框，必须由用户在浏览器窗口中手动填写，请调用 browser_request_takeover。');
@@ -749,11 +774,12 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
           value: Type.String({ description: '要输入的文本' }),
           sensitive: Type.Optional(Type.Boolean()),
         }),
-        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
+        execute: async (args, api, context?: Context): Promise<ToolExecutionResult> => {
           if (args.sensitive) {
             return fail('密码、支付信息、验证码和密钥字段必须由用户在浏览器窗口中手动填写，请调用 browser_request_takeover。');
           }
-          const current = session();
+          const convId = api?.conversationId;
+          const current = session(convId);
           if (typeof deps.broker.inputFieldRisk === 'function') {
             const risk = await deps.broker.inputFieldRisk(current, args.ref);
             if (risk.sensitive) {
@@ -763,6 +789,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
                 forceKind: 'login',
                 forceReason: '检测到敏感凭据或验证码输入框',
                 signal: context?.abortSignal,
+                conversationId: convId,
               });
               if (gateResult) return gateResult;
               return fail('检测到敏感凭据/验证码输入框，必须由用户在浏览器窗口中手动填写，请调用 browser_request_takeover。');
@@ -786,9 +813,9 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
         description: '在当前页面发送键盘按键（例如 Enter、Tab、Escape、Control+a）。',
         deferred: true,
         parameters: Type.Object({ key: Type.String() }),
-        execute: async (args): Promise<ToolExecutionResult> => {
+        execute: async (args, api): Promise<ToolExecutionResult> => {
           try {
-            const result = await deps.broker.command(session(), 'press', [args.key]);
+            const result = await deps.broker.command(session(api?.conversationId), 'press', [args.key]);
             return result.ok ? { output: [{ type: 'text', text: result.text }] } : fail(result.text);
           } catch (error) {
             return fail(error instanceof Error ? error.message : String(error));
@@ -804,9 +831,9 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
           direction: Type.Optional(Type.Union([Type.Literal('up'), Type.Literal('down')])),
           amount: Type.Optional(Type.Integer()),
         }),
-        execute: async (args): Promise<ToolExecutionResult> => {
+        execute: async (args, api): Promise<ToolExecutionResult> => {
           try {
-            const result = await deps.broker.command(session(), 'scroll', [
+            const result = await deps.broker.command(session(api?.conversationId), 'scroll', [
               args.direction ?? 'down',
               ...(args.amount === undefined ? [] : [String(args.amount)]),
             ]);
@@ -828,7 +855,8 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
           target: Type.Optional(Type.String()),
           url: Type.Optional(Type.String()),
         }),
-        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
+        execute: async (args, api, context?: Context): Promise<ToolExecutionResult> => {
+          const convId = api?.conversationId;
           const action = args.action ?? 'list';
           const command =
             action === 'list'
@@ -838,7 +866,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
                 : action === 'switch'
                   ? ['tab', ...(args.target ? [args.target] : [])]
                   : ['tab', 'close', ...(args.target ? [args.target] : [])];
-          const current = session();
+          const current = session(convId);
           let allowUnlisted = false;
           const urlAllowed =
             !args.url ||
@@ -856,6 +884,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
                 sessionId: deps.broker.sessionId(current),
               },
               context?.abortSignal,
+              convId,
             );
             if (!allowUnlisted) return fail('打开新标签页需要用户审批。');
           }
@@ -873,8 +902,8 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
         description: '等待页面元素出现或等待指定毫秒数。',
         deferred: true,
         parameters: Type.Object({ value: Type.String() }),
-        execute: async (args): Promise<ToolExecutionResult> => {
-          const current = session();
+        execute: async (args, api): Promise<ToolExecutionResult> => {
+          const current = session(api?.conversationId);
           try {
             const result = await deps.broker.command(current, 'wait', [args.value]);
             if (!result.ok) return fail(result.text);
@@ -919,8 +948,9 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
           ),
           snapshotAfter: Type.Optional(Type.Boolean({ description: '是否在批量操作结束后自动附带一次 snapshot -i，默认 true' })),
         }),
-        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
-          const current = session();
+        execute: async (args, api, context?: Context): Promise<ToolExecutionResult> => {
+          const convId = api?.conversationId;
+          const current = session(convId);
           const settings = deps.broker.settings();
           let allowUnlisted = false;
           const commands: string[][] = [];
@@ -948,6 +978,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
                     sessionId: deps.broker.sessionId(current),
                   },
                   context?.abortSignal,
+                  convId,
                 );
                 if (!approved) return fail(`打开未允许域名 ${targetUrl} 需要用户审批。`);
                 allowUnlisted = true;
@@ -968,6 +999,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
                     sessionId: deps.broker.sessionId(current),
                   },
                   context?.abortSignal,
+                  convId,
                 ))
               ) {
                 return fail(`批量操作中的高风险点击 ${ref} 需要用户审批。`);
@@ -985,6 +1017,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
                     forceKind: 'login',
                     forceReason: '检测到敏感凭据或验证码输入框',
                     signal: context?.abortSignal,
+                    conversationId: convId,
                   });
                   if (gateResult) return gateResult;
                   return fail('检测到敏感凭据/验证码输入框，禁止传入 browser_batch，请改用 browser_request_takeover。');
@@ -1003,6 +1036,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
                     forceKind: 'login',
                     forceReason: '检测到敏感凭据或验证码输入框',
                     signal: context?.abortSignal,
+                    conversationId: convId,
                   });
                   if (gateResult) return gateResult;
                   return fail('检测到敏感凭据/验证码输入框，禁止传入 browser_batch，请改用 browser_request_takeover。');
@@ -1045,6 +1079,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
                   url: authRedirectUrl,
                   sourceTool: 'browser_batch',
                   signal: context?.abortSignal,
+                  conversationId: convId,
                 });
                 if (gateResult) return gateResult;
               }
@@ -1057,6 +1092,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
               ...(snap.ok ? { snapshotText: snap.text } : {}),
               sourceTool: 'browser_batch',
               signal: context?.abortSignal,
+              conversationId: convId,
             });
             if (gateResult) return gateResult;
             const parts = [batchRes.text || '批量操作执行完成。'];
@@ -1107,8 +1143,9 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
             }),
           ),
         }),
-        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
-          const current = session();
+        execute: async (args, api, context?: Context): Promise<ToolExecutionResult> => {
+          const convId = api?.conversationId;
+          const current = session(convId);
           const takeover = await runBrowserTakeover({
             current,
             reason: args.reason,
@@ -1118,6 +1155,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
             ...(args.captureScreenshot !== undefined ? { captureScreenshot: args.captureScreenshot } : {}),
             ...(args.screenshotSelector ? { screenshotSelector: args.screenshotSelector } : {}),
             ...(context?.abortSignal ? { signal: context.abortSignal } : {}),
+            ...(convId !== undefined ? { conversationId: convId } : {}),
           });
           if (!takeover.completed) {
             const originKey = resolveOriginKey(takeover.urlBefore);
@@ -1135,8 +1173,9 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
           annotate: Type.Optional(Type.Boolean({ description: '是否在图上标注交互元素编号及图例，便于视觉定位' })),
           fullPage: Type.Optional(Type.Boolean({ description: '是否截取完整页面高度' })),
         }),
-        execute: async (args): Promise<ToolExecutionResult> => {
+        execute: async (args, api): Promise<ToolExecutionResult> => {
           try {
+            const current = session(api?.conversationId);
             const shotOptions =
               args.annotate !== undefined || args.fullPage !== undefined
                 ? {
@@ -1145,8 +1184,8 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
                   }
                 : undefined;
             const result = shotOptions
-              ? await deps.broker.screenshot(session(), shotOptions)
-              : await deps.broker.screenshot(session());
+              ? await deps.broker.screenshot(current, shotOptions)
+              : await deps.broker.screenshot(current);
             if (!result.ok) return fail(result.text);
             const output: NonNullable<ToolExecutionResult['output']> = [
               { type: 'text', text: `${result.text}\n产物：${result.path ?? ''}` },
@@ -1165,8 +1204,9 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
         description: '下载当前页面文件到任务产物目录，需要用户审批。',
         deferred: true,
         parameters: Type.Object({ selector: Type.String({ description: '触发下载的链接或按钮选择器/ref' }), filename: Type.Optional(Type.String()) }),
-        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
-          const current = session();
+        execute: async (args, api, context?: Context): Promise<ToolExecutionResult> => {
+          const convId = api?.conversationId;
+          const current = session(convId);
           if (
             deps.broker.settings().requireApprovalFor.includes('download') &&
             !(await gated(
@@ -1178,6 +1218,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
                 sessionId: deps.broker.sessionId(current),
               },
               context?.abortSignal,
+              convId,
             ))
           ) {
             return fail('下载需要用户审批。');
@@ -1198,8 +1239,9 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
         description: '将当前任务工作区内的文件上传到网页，需要用户审批。不能访问工作区之外的路径。',
         deferred: true,
         parameters: Type.Object({ selector: Type.String(), path: Type.String() }),
-        execute: async (args, _api, context?: Context): Promise<ToolExecutionResult> => {
-          const root = deps.workspace();
+        execute: async (args, api, context?: Context): Promise<ToolExecutionResult> => {
+          const convId = api?.conversationId;
+          const root = resolveWorkspace(convId);
           if (!root) return fail('当前任务没有可用工作区');
           const target = path.resolve(root, args.path);
           const prefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
@@ -1211,7 +1253,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
             }
             const stat = await fs.promises.stat(target);
             if (!stat.isFile()) return fail('上传路径不是文件');
-            const current = session();
+            const current = session(convId);
             if (
               deps.broker.settings().requireApprovalFor.includes('upload') &&
               !(await gated(
@@ -1223,6 +1265,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
                   sessionId: deps.broker.sessionId(current),
                 },
                 context?.abortSignal,
+                convId,
               ))
             ) {
               return fail('上传需要用户审批。');

@@ -146,6 +146,7 @@ export interface RouterHostDeps {
     updatedOutputs?: TaskContract["outputs"];
     acceptance?: TaskContract["acceptance"];
     attachments?: ChatAttachmentRef[];
+    toolHints?: string[];
   }) => Promise<
     | { ok: true; threadId: string; taskId: string | null; workerId?: string; mode: "append" | "pivot" | "steered" }
     | { ok: false; reason: string }

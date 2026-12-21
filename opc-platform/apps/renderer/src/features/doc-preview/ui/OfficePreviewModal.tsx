@@ -1,4 +1,13 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ButtonHTMLAttributes,
+} from 'react';
 import {
   ArrowLeftRight,
   ChevronLeft,
@@ -35,7 +44,7 @@ const PptxPreviewViewer = lazy(() => import('./PptxPreviewViewer'));
 const HtmlPreviewViewer = lazy(() => import('./HtmlPreviewViewer'));
 const TextPreviewViewer = lazy(() => import('./TextPreviewViewer'));
 
-const ZOOMABLE_KINDS: ReadonlySet<DocPreviewKind> = new Set(['pdf', 'docx', 'pptx', 'image']);
+const ZOOMABLE_KINDS: ReadonlySet<DocPreviewKind> = new Set(['pdf', 'docx', 'pptx', 'image', 'text']);
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 2.5;
 const INITIAL_IMAGE_ZOOM_SNAPSHOT: ImageZoomSnapshot = {
@@ -276,23 +285,22 @@ export function OfficePreviewModal() {
       }}
     >
       <section className="flex h-[min(90dvh,880px)] w-[min(94vw,1160px)] flex-col overflow-hidden rounded-2xl border border-line bg-panel text-ink shadow-[0_28px_90px_rgba(0,0,0,.32)]">
-        <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-line bg-surface px-4">
+        <header className="relative z-20 flex h-12 shrink-0 items-center justify-between gap-3 border-b border-line bg-surface px-4">
           <div className="flex min-w-0 flex-1 items-center gap-2">
             {supportsPagedSidebar ? (
-              <button
-                type="button"
+              <HeaderTipButton
+                label={t('docPreview.toggleThumbnails')}
+                align="start"
                 onClick={() => setShowThumbnails((prev) => !prev)}
                 aria-pressed={showThumbnails}
-                aria-label={t('docPreview.toggleThumbnails')}
-                title={t('docPreview.toggleThumbnails')}
                 className={`inline-flex size-7 shrink-0 items-center justify-center rounded-lg border transition ${
                   showThumbnails
                     ? 'border-line bg-surface-muted text-ink'
                     : 'border-transparent text-ink-tertiary hover:bg-surface-hover hover:text-ink'
                 }`}
               >
-                <PanelLeft size={15} />
-              </button>
+                <PanelLeft size={15} aria-hidden="true" />
+              </HeaderTipButton>
             ) : null}
 
             <span
@@ -300,16 +308,21 @@ export function OfficePreviewModal() {
               dangerouslySetInnerHTML={{ __html: getFileIcon(extension, fileName) }}
               aria-hidden="true"
             />
-            <h2 className="truncate text-[13px] font-semibold text-ink" title={fileName}>
+            <h2
+              className="truncate text-[13px] leading-[1.35] font-semibold text-ink"
+              title={fileName}
+            >
               {fileName}
             </h2>
             {typeof bytes === 'number' ? (
-              <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-tertiary">
+              <span className="shrink-0 text-[11px] leading-[1.35] tabular-nums text-ink-tertiary">
                 {formatBytes(bytes)}
               </span>
             ) : null}
             {actionStatus ? (
-              <span className="truncate text-[11px] text-accent-ink">{actionStatus}</span>
+              <span className="truncate text-[11px] leading-[1.35] text-accent-ink">
+                {actionStatus}
+              </span>
             ) : null}
           </div>
 
@@ -318,16 +331,14 @@ export function OfficePreviewModal() {
               <>
                 <div className="inline-flex items-center gap-1 text-ink-secondary">
                   {pageState.total > 1 ? (
-                    <button
-                      type="button"
+                    <HeaderTipButton
+                      label={t('docPreview.prevPage')}
                       disabled={pageState.current <= 1}
                       onClick={() => triggerJumpToPage(pageState.current - 1)}
-                      aria-label={t('docPreview.prevPage')}
-                      title={t('docPreview.prevPage')}
                       className="inline-flex size-6 items-center justify-center rounded text-ink-secondary transition hover:bg-surface-hover hover:text-ink disabled:opacity-35"
                     >
-                      <ChevronLeft size={14} />
-                    </button>
+                      <ChevronLeft size={14} aria-hidden="true" />
+                    </HeaderTipButton>
                   ) : null}
                   <form
                     className="inline-flex items-center gap-1"
@@ -361,16 +372,14 @@ export function OfficePreviewModal() {
                     </span>
                   </form>
                   {pageState.total > 1 ? (
-                    <button
-                      type="button"
+                    <HeaderTipButton
+                      label={t('docPreview.nextPage')}
                       disabled={pageState.current >= pageState.total}
                       onClick={() => triggerJumpToPage(pageState.current + 1)}
-                      aria-label={t('docPreview.nextPage')}
-                      title={t('docPreview.nextPage')}
                       className="inline-flex size-6 items-center justify-center rounded text-ink-secondary transition hover:bg-surface-hover hover:text-ink disabled:opacity-35"
                     >
-                      <ChevronRight size={14} />
-                    </button>
+                      <ChevronRight size={14} aria-hidden="true" />
+                    </HeaderTipButton>
                   ) : null}
                 </div>
                 <span className="mx-0.5 h-4 w-px bg-line" aria-hidden="true" />
@@ -380,8 +389,8 @@ export function OfficePreviewModal() {
             {zoomable ? (
               <>
                 <div className="inline-flex items-center gap-0.5 rounded-lg border border-line bg-surface-muted/60 px-1 py-0.5">
-                  <button
-                    type="button"
+                  <HeaderTipButton
+                    label={t('docPreview.zoomOut')}
                     aria-disabled={zoom <= (isImagePreview ? imageZoomState.minScale : MIN_ZOOM) + 0.001}
                     onClick={() => {
                       if (zoom <= (isImagePreview ? imageZoomState.minScale : MIN_ZOOM) + 0.001) return;
@@ -391,8 +400,6 @@ export function OfficePreviewModal() {
                         setZoom((z) => Math.max(MIN_ZOOM, Number((z - 0.15).toFixed(2))));
                       }
                     }}
-                    title={t('docPreview.zoomOut')}
-                    aria-label={t('docPreview.zoomOut')}
                     className={`inline-flex size-6 items-center justify-center rounded text-ink-secondary transition hover:bg-surface-hover hover:text-ink ${
                       zoom <= (isImagePreview ? imageZoomState.minScale : MIN_ZOOM) + 0.001
                         ? 'cursor-not-allowed opacity-40 hover:bg-transparent hover:text-ink-secondary'
@@ -400,9 +407,9 @@ export function OfficePreviewModal() {
                     }`}
                   >
                     <ZoomOut size={13.5} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
+                  </HeaderTipButton>
+                  <HeaderTipButton
+                    label={t('docPreview.zoomReset')}
                     onClick={() => {
                       if (isImagePreview) {
                         imageZoomControllerRef.current?.reset();
@@ -410,13 +417,12 @@ export function OfficePreviewModal() {
                         setZoom(1);
                       }
                     }}
-                    title={t('docPreview.zoomReset')}
-                    className="min-w-10 px-1 text-center font-mono text-[11px] tabular-nums text-ink-secondary hover:text-ink"
+                    className="min-w-10 rounded px-1 py-0.5 text-center font-mono text-[11px] tabular-nums text-ink-secondary transition hover:text-ink"
                   >
                     {Math.round(zoom * 100)}%
-                  </button>
-                  <button
-                    type="button"
+                  </HeaderTipButton>
+                  <HeaderTipButton
+                    label={t('docPreview.zoomIn')}
                     aria-disabled={zoom >= (isImagePreview ? imageZoomState.maxScale : MAX_ZOOM) - 0.001}
                     onClick={() => {
                       if (zoom >= (isImagePreview ? imageZoomState.maxScale : MAX_ZOOM) - 0.001) return;
@@ -426,8 +432,6 @@ export function OfficePreviewModal() {
                         setZoom((z) => Math.min(MAX_ZOOM, Number((z + 0.15).toFixed(2))));
                       }
                     }}
-                    title={t('docPreview.zoomIn')}
-                    aria-label={t('docPreview.zoomIn')}
                     className={`inline-flex size-6 items-center justify-center rounded text-ink-secondary transition hover:bg-surface-hover hover:text-ink ${
                       zoom >= (isImagePreview ? imageZoomState.maxScale : MAX_ZOOM) - 0.001
                         ? 'cursor-not-allowed opacity-40 hover:bg-transparent hover:text-ink-secondary'
@@ -435,16 +439,14 @@ export function OfficePreviewModal() {
                     }`}
                   >
                     <ZoomIn size={13.5} aria-hidden="true" />
-                  </button>
+                  </HeaderTipButton>
                   {isImagePreview && imageZoomState.actualSizeScale > 1.05 ? (
                     <>
                       <span className="mx-0.5 h-3.5 w-px bg-line" aria-hidden="true" />
-                      <button
-                        type="button"
+                      <HeaderTipButton
+                        label={t('chat.imagePreview.actualSize')}
                         aria-pressed={imageZoomState.isActualSize}
                         onClick={() => imageZoomControllerRef.current?.toggleActualSize()}
-                        title={t('chat.imagePreview.actualSize')}
-                        aria-label={t('chat.imagePreview.actualSize')}
                         className={`inline-flex h-6 items-center justify-center rounded px-1.5 font-mono text-[11px] font-medium transition ${
                           imageZoomState.isActualSize
                             ? 'bg-accent-soft text-accent-ink'
@@ -452,21 +454,19 @@ export function OfficePreviewModal() {
                         }`}
                       >
                         1:1
-                      </button>
+                      </HeaderTipButton>
                     </>
                   ) : null}
                   {supportsPagedSidebar ? (
                     <>
                       <span className="mx-0.5 h-3.5 w-px bg-line" aria-hidden="true" />
-                      <button
-                        type="button"
+                      <HeaderTipButton
+                        label={t('docPreview.fitWidth')}
                         onClick={() => setFitTrigger((n) => n + 1)}
-                        title={t('docPreview.fitWidth')}
-                        aria-label={t('docPreview.fitWidth')}
                         className="inline-flex size-6 items-center justify-center rounded text-ink-secondary transition hover:bg-surface-hover hover:text-ink"
                       >
                         <ArrowLeftRight size={13} aria-hidden="true" />
-                      </button>
+                      </HeaderTipButton>
                     </>
                   ) : null}
                 </div>
@@ -474,35 +474,34 @@ export function OfficePreviewModal() {
               </>
             ) : null}
 
-            <button
-              type="button"
+            <HeaderTipButton
+              label={t('docPreview.openExternal')}
+              align="end"
               onClick={() => void openExternal()}
-              className="inline-flex h-7 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 text-[11.5px] font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink"
+              className="inline-flex size-7 items-center justify-center rounded-lg border border-line bg-surface text-ink-secondary transition hover:bg-surface-hover hover:text-ink"
             >
-              <ExternalLink size={12.5} />
-              <span>{t('docPreview.openExternal')}</span>
-            </button>
+              <ExternalLink size={14} aria-hidden="true" />
+            </HeaderTipButton>
 
             {session?.canSaveAs ? (
-              <button
-                type="button"
+              <HeaderTipButton
+                label={t('chat.artifact.save')}
+                align="end"
                 onClick={() => void saveAs()}
-                className="inline-flex h-7 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 text-[11.5px] font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink"
+                className="inline-flex size-7 items-center justify-center rounded-lg border border-line bg-surface text-ink-secondary transition hover:bg-surface-hover hover:text-ink"
               >
-                <Download size={12.5} />
-                <span>{t('chat.artifact.save')}</span>
-              </button>
+                <Download size={14} aria-hidden="true" />
+              </HeaderTipButton>
             ) : null}
 
-            <button
-              type="button"
+            <HeaderTipButton
+              label={t('common.close')}
+              align="end"
               onClick={closePreview}
-              aria-label={t('common.close')}
-              title={t('common.close')}
               className="inline-flex size-7 items-center justify-center rounded-lg text-ink-tertiary transition hover:bg-surface-hover hover:text-ink"
             >
-              <X size={16} />
-            </button>
+              <X size={16} aria-hidden="true" />
+            </HeaderTipButton>
           </div>
         </header>
 
@@ -597,13 +596,51 @@ export function OfficePreviewModal() {
               ) : session.kind === 'html' ? (
                 <HtmlPreviewViewer docUrl={session.docUrl} fileName={fileName} />
               ) : (
-                <TextPreviewViewer docUrl={session.docUrl} ext={session.ext ?? ''} />
+                <TextPreviewViewer
+                  docUrl={session.docUrl}
+                  ext={session.ext ?? ''}
+                  zoom={zoom}
+                  minZoom={MIN_ZOOM}
+                  maxZoom={MAX_ZOOM}
+                  onZoomChange={setZoom}
+                />
               )}
             </Suspense>
           )}
         </div>
       </section>
     </div>
+  );
+}
+
+function HeaderTipButton({
+  label,
+  align = 'center',
+  className = '',
+  children,
+  ...props
+}: Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'aria-label' | 'title'> & {
+  label: string;
+  align?: 'start' | 'center' | 'end';
+}) {
+  const alignClass =
+    align === 'start' ? 'left-0' : align === 'end' ? 'right-0' : 'left-1/2 -translate-x-1/2';
+
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      className={`group relative focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent ${className}`}
+      {...props}
+    >
+      {children}
+      <span
+        role="tooltip"
+        className={`pointer-events-none absolute top-full ${alignClass} z-30 mt-1.5 whitespace-nowrap rounded-md border border-line bg-surface px-2 py-1 text-[11px] font-medium leading-none text-ink opacity-0 shadow-popover transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100`}
+      >
+        {label}
+      </span>
+    </button>
   );
 }
 

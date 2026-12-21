@@ -31,6 +31,7 @@ export function createOcrToolExtension(deps: OcrToolDeps) {
     tools: [
       defineTool({
         name: 'ocr_image',
+        deferred: true,
         description:
           'Extract the text from an image file in the workspace or a user-provided attachment (OCR). Use it when you cannot see images or when the exact wording of a screenshot, scan or photo matters. The answer follows the company setting (plain reading order, or one line at a time); set detail only to override it for this call. Supports png, jpg, webp, bmp, tiff and gif up to 15MB.',
         parameters: Type.Object({

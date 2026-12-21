@@ -16,10 +16,15 @@ interface RemarkFileLike {
   value?: string | Uint8Array;
 }
 
+interface RemarkProcessorLike {
+  parse?: (value: string) => MdastNode;
+}
+
 const SKIP_PARENTS = new Set(['code', 'inlineCode', 'html', 'math', 'inlineMath']);
 
 const CJK_OR_FULLWIDTH_RE = /[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]/;
 const BARE_CURRENCY_RANGE_RE = /^\d+(?:[.,]\d+)?\s*[-–—~→/]$/;
+const INLINE_MARKDOWN_HINT_RE = /[`*_~[\]\\]/;
 const TEXT_MACRO_RE =
   /\\(?:text|mathrm|mathbf|mathit|mathsf|mathtt|operatorname)\s*\{[^{}]*\}/g;
 
@@ -61,7 +66,40 @@ function sliceRawSource(node: MdastNode, rawDoc: string | null): string | null {
   return rawDoc.slice(start, end);
 }
 
-function walkTree(node: MdastNode, rawDoc: string | null): void {
+function reparseRevertedInlineSpan(
+  rawInner: string,
+  parse?: (value: string) => MdastNode,
+): MdastNode[] | null {
+  if (!parse || !INLINE_MARKDOWN_HINT_RE.test(rawInner)) return null;
+  try {
+    // Prefix with a harmless sentinel letter so block-level starters cannot turn this
+    // inline span into a list/heading, and escape the outer `$` so remark-math skips it.
+    const parsed = parse(`x\\$${rawInner}\\$`);
+    if (parsed.children?.length !== 1) return null;
+    const para = parsed.children[0];
+    if (!para || para.type !== 'paragraph' || !para.children?.length) return null;
+    const first = para.children[0];
+    if (!first || first.type !== 'text' || typeof first.value !== 'string' || !first.value.startsWith('x')) {
+      return null;
+    }
+    const trimmedFirst = first.value.slice(1);
+    const children = para.children.slice();
+    if (trimmedFirst) {
+      children[0] = { ...first, value: trimmedFirst };
+    } else {
+      children.shift();
+    }
+    return children.length > 0 ? children : null;
+  } catch {
+    return null;
+  }
+}
+
+function walkTree(
+  node: MdastNode,
+  rawDoc: string | null,
+  parse?: (value: string) => MdastNode,
+): void {
   if (!node.children || SKIP_PARENTS.has(node.type)) return;
 
   for (let i = 0; i < node.children.length; i += 1) {
@@ -73,26 +111,38 @@ function walkTree(node: MdastNode, rawDoc: string | null): void {
       const rawSlice = sliceRawSource(child, rawDoc);
       const isDoubleDollar = Boolean(rawSlice && rawSlice.startsWith('$$') && rawSlice.endsWith('$$'));
       if (!isDoubleDollar && shouldRevertSingleDollarMath(inner)) {
-        node.children[i] = {
-          type: 'text',
-          value: rawSlice ?? `$${inner}$`,
-          ...(child.position ? { position: child.position } : {}),
-        };
+        const rawInner =
+          rawSlice && rawSlice.startsWith('$') && rawSlice.endsWith('$') && rawSlice.length >= 2
+            ? rawSlice.slice(1, -1)
+            : inner;
+        const reparsed = reparseRevertedInlineSpan(rawInner, parse);
+        if (reparsed) {
+          node.children.splice(i, 1, ...reparsed);
+          i += reparsed.length - 1;
+        } else {
+          node.children[i] = {
+            type: 'text',
+            value: rawSlice ?? `$${inner}$`,
+            ...(child.position ? { position: child.position } : {}),
+          };
+        }
       }
       continue;
     }
 
-    walkTree(child, rawDoc);
+    walkTree(child, rawDoc, parse);
   }
 }
 
 /**
  * Reverts false-positive single-dollar `$...$` inline math spans created from
- * ordinary currency prose back into plain text before `rehype-katex` runs.
+ * ordinary currency prose back into plain text (re-parsing any trapped inline
+ * Markdown such as backtick code spans or bold emphasis) before `rehype-katex` runs.
  */
-export function remarkGuardInlineMath() {
+export function remarkGuardInlineMath(this: RemarkProcessorLike | void) {
+  const parse = this && typeof this.parse === 'function' ? this.parse.bind(this) : undefined;
   return (tree: MdastNode, file?: RemarkFileLike) => {
     const rawDoc = typeof file?.value === 'string' ? file.value : null;
-    walkTree(tree, rawDoc);
+    walkTree(tree, rawDoc, parse);
   };
 }

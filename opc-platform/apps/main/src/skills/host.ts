@@ -42,7 +42,7 @@ export interface PiSkillHostOptions {
 const SCAN_TTL_MS = 30_000;
 
 /** Prompt budget per skill: enough to recognize the skill, not enough to bloat. */
-const DESCRIPTION_LIMIT = 300;
+const DESCRIPTION_LIMIT = 140;
 
 export class PiSkillHost {
   private readonly storeFile: string;

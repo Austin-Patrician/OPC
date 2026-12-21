@@ -39,10 +39,13 @@ const EMAIL_EXACT_RE =
   /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/;
 
 const POSIX_ROOT_PREFIX_RE =
-  /^\/(?:Users|home|tmp|var|opt|etc|Applications|Volumes|mnt|srv|root|private|System|Library|workspace)\/[^\s]+/;
+  /^\/(?:Users|home|tmp|var|opt|etc|usr|bin|sbin|Applications|Volumes|mnt|srv|root|private|System|Library|workspace)\/[^\s]+/;
+
+const WEB_ROUTE_PREFIX_RE =
+  /^\/(?:api|v\d+|graphql|oauth|auth|webhooks?|ws|wss|rpc|trpc|mcp|health|metrics)(?:\/|$)/i;
 
 const POSIX_DEEP_PATH_RE =
-  /^\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._@-]+)+(?::\d+(?::\d+)?)?$/;
+  /^\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._@-]+)+\.[A-Za-z][A-Za-z0-9]{0,7}(?::\d+(?::\d+)?)?$/;
 
 const LEADING_SLASH_WORKSPACE_RE =
   /^\/(?:outputs?|inputs?|artifacts?)\/[^\s<>"'|?*]*$/i;
@@ -216,7 +219,8 @@ export function parseFilePathEntity(rawInput: string): FilePathEntityMeta | null
   const isHomePath = HOME_TILDE_RE.test(basePath);
   const isLeadingWorkspacePath = LEADING_SLASH_WORKSPACE_RE.test(basePath);
   const isPosixAbs =
-    POSIX_ROOT_PREFIX_RE.test(basePath) || POSIX_DEEP_PATH_RE.test(basePath);
+    POSIX_ROOT_PREFIX_RE.test(basePath) ||
+    (!WEB_ROUTE_PREFIX_RE.test(basePath) && POSIX_DEEP_PATH_RE.test(basePath));
   const isExplicitRel = EXPLICIT_REL_RE.test(basePath);
 
   const hasSeparator = basePath.includes('/') || basePath.includes('\\');
@@ -323,11 +327,11 @@ const PROSE_TOKEN_RE = new RegExp(
     // 2. Standalone emails (boundary ensures `foo@bar.com` is NOT mistaken for `@bar.com`)
     String.raw`(?<![A-Za-z0-9._%+-])([A-Za-z0-9.!#$%&'*+/=?^_` + '`' + String.raw`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})`,
     // 3. Windows drive paths (`C:\foo\bar.ts`) or safe Windows env-var paths (`%LOCALAPPDATA%\dir\`)
-    String.raw`((?:[A-Za-z]:|%(?:USERPROFILE|LOCALAPPDATA|APPDATA|TEMP|TMP|PUBLIC|ProgramData)%)[\\/][^\s<>"'|?*，。；：！？、（）()【】「」『』]+)`,
+    String.raw`((?:[A-Za-z]:|%(?:USERPROFILE|LOCALAPPDATA|APPDATA|TEMP|TMP|PUBLIC|ProgramData)%)[\\/][^\s<>"'` + '`' + String.raw`|?*，。；：！？、（）()【】「」『』《》“”‘’]+)`,
     // 4. Home-relative `~/...` or well-known POSIX root paths
-    String.raw`((?:~|\/(?:Users|home|tmp|var|opt|etc|Applications|Volumes|mnt|srv|root|private|System|Library|workspace))\/[^\s<>"'|?*，。；：！？、（）()【】「」『』]+)`,
+    String.raw`((?:~|\/(?:Users|home|tmp|var|opt|etc|usr|Applications|Volumes|mnt|srv|root|private|System|Library|workspace))\/[^\s<>"'` + '`' + String.raw`|?*，。；：！？、（）()【】「」『』《》“”‘’]+)`,
     // 5. Explicit `./...` or `../...` relative paths with file extension or trailing slash/backslash
-    String.raw`(\.{1,2}[\\/][^\s<>"'|?*，。；：！？、（）()【】「」『』]+(?:\.[A-Za-z0-9]{1,8}(?::\d+(?::\d+)?)?|[\\/]))`,
+    String.raw`(\.{1,2}[\\/][^\s<>"'` + '`' + String.raw`|?*，。；：！？、（）()【】「」『』《》“”‘’]+(?:\.[A-Za-z0-9]{1,8}(?::\d+(?::\d+)?)?|[\\/]))`,
     // 6. Chat @mentions (cannot follow word/email identifier chars)
     String.raw`(?<![A-Za-z0-9._%+-])(@[^\s@]+)`,
   ].join('|'),

@@ -5,6 +5,8 @@
  * 迟早有一处忘了把缓存价算进去——而那种错误在账本上看不出来，只会显得"今天便宜"。
  */
 
+import type { Context } from '@earendil-works/chord/context';
+import { UsageDoc, type ConversationId, type Harness, type UsageState } from '@earendil-works/pi-durable';
 import type { PriceTier, PricingMode } from '@opc/shared/domain';
 
 interface UsageModelEntryLike {
@@ -229,4 +231,62 @@ export function priceUsage(
   const costUsd =
     reported > 0 ? reported : calculateTokenCost(delta, price);
   return { tokens, costUsd };
+}
+
+/**
+ * Reads one conversation's own `pi.usage` document in O(1) via `harness.snapshot(UsageDoc, id, ctx)`.
+ * Falls back to `harness.usage(ctx)` only for unit-test mocks that do not implement `snapshot`.
+ */
+export async function readConversationUsage(
+  harness: Harness,
+  conversationId: ConversationId,
+  ctx: Context,
+): Promise<{ state: UsageState; scoped: boolean }> {
+  const maybeSnapshot = (harness as {
+    snapshot?: (doc: typeof UsageDoc, id: ConversationId, context: Context) => Promise<UsageState | undefined>;
+  }).snapshot;
+  if (typeof maybeSnapshot === 'function') {
+    const snap = await maybeSnapshot.call(harness, UsageDoc, conversationId, ctx);
+    return { state: snap ?? { models: {}, tools: {} }, scoped: true };
+  }
+  const fallback = typeof harness.usage === 'function' ? await harness.usage(ctx) : undefined;
+  return { state: fallback ?? { models: {}, tools: {} }, scoped: false };
+}
+
+/** Computes a positive per-model usage delta between two `UsageState` snapshots. */
+export function subtractUsageState(before: UsageLike, after: UsageLike): UsageState {
+  const models: UsageState['models'] = {};
+  for (const [key, afterEntry] of Object.entries(after.models ?? {})) {
+    const beforeEntry = before.models?.[key];
+    const input = Math.max(0, (afterEntry.input ?? 0) - (beforeEntry?.input ?? 0));
+    const output = Math.max(0, (afterEntry.output ?? 0) - (beforeEntry?.output ?? 0));
+    const cacheRead = Math.max(0, (afterEntry.cacheRead ?? 0) - (beforeEntry?.cacheRead ?? 0));
+    const cacheWrite = Math.max(0, (afterEntry.cacheWrite ?? 0) - (beforeEntry?.cacheWrite ?? 0));
+    const reasoning = Math.max(0, (afterEntry.reasoning ?? 0) - (beforeEntry?.reasoning ?? 0));
+    const costInput = Math.max(0, (afterEntry.cost?.input ?? 0) - (beforeEntry?.cost?.input ?? 0));
+    const costOutput = Math.max(0, (afterEntry.cost?.output ?? 0) - (beforeEntry?.cost?.output ?? 0));
+    const costCacheRead = Math.max(0, (afterEntry.cost?.cacheRead ?? 0) - (beforeEntry?.cost?.cacheRead ?? 0));
+    const costCacheWrite = Math.max(0, (afterEntry.cost?.cacheWrite ?? 0) - (beforeEntry?.cost?.cacheWrite ?? 0));
+    const costTotal = Math.max(0, (afterEntry.cost?.total ?? 0) - (beforeEntry?.cost?.total ?? 0));
+    if (input === 0 && output === 0 && cacheRead === 0 && cacheWrite === 0 && reasoning === 0 && costTotal === 0) {
+      continue;
+    }
+    models[key] = {
+      input,
+      output,
+      cacheRead,
+      cacheWrite,
+      ...(reasoning > 0 ? { reasoning } : {}),
+      totalTokens: input + output + cacheRead + cacheWrite,
+      cost: {
+        input: costInput,
+        output: costOutput,
+        cacheRead: costCacheRead,
+        cacheWrite: costCacheWrite,
+        total: costTotal,
+        ...(afterEntry.cost?.totalFromProvider === true ? { totalFromProvider: true } : {}),
+      },
+    } as UsageState['models'][string];
+  }
+  return { models, tools: {} };
 }

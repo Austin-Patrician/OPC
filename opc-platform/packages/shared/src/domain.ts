@@ -1513,6 +1513,8 @@ export interface TaskContract {
   objective: string;
   deliverable: string;
   outputs: TaskOutputSpec[];
+  /** Optional deferred capability families or MCP servers (`mcp:<name>`) to pre-activate before Turn 1. */
+  toolHints?: string[];
   attachments?: ChatAttachmentRef[];
   acceptance?: {
     command: string[];

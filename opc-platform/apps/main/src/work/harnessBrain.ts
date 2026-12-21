@@ -5,16 +5,28 @@ import {
   type ChatAttachmentRef,
   type CompactionSettings,
   type ModelRef,
+  type TaskContract,
   type WorkTask,
 } from '@opc/shared/domain';
 import type { Context } from '@earendil-works/chord/context';
-import type { ContextEdit, Conversation, ConversationId, Harness } from '@earendil-works/pi-durable';
+import {
+  AgentDoc,
+  type ContextEdit,
+  type Conversation,
+  type ConversationId,
+  type Harness,
+} from '@earendil-works/pi-durable';
 import {
   registerSandboxAttachments,
   registerSandboxWorkspace,
   unregisterSandboxWorkspace,
 } from '../sandbox/workspaces';
 import type { AcceptanceFeedback, TaskBrain } from './brain';
+import {
+  clearSubagentUsage,
+  consumeSubagentUsage,
+  registerConversationContext,
+} from './conversationContext';
 import { runtimeIdentityFor, type RuntimeIdentity } from './runtimeIdentity';
 import { registerTraceRecorder, type TraceRecorder } from './trace';
 import { childStatusLabel } from './children';
@@ -24,12 +36,171 @@ import {
   estimateActiveContextTokens,
   PIVOT_COMPACT_TOKENS,
 } from './contextHygiene';
-import { calculateTokenCost, diffCostBreakdown, diffTokenDetails } from './usage';
+import {
+  calculateTokenCost,
+  diffCostBreakdown,
+  diffTokenDetails,
+  readConversationUsage,
+} from './usage';
 import { normalizeWorkspaceRelPath, stageAttachmentsToWorkspaceAsync } from './workspace';
+
+/**
+ * Stable static Worker execution discipline mounted once in `opc.work`'s system
+ * prompt section (`worker-role`) so prefix caching stays warm across turns and
+ * threads without repeating boilerplate in every user message.
+ */
+export const WORKER_ROLE_SECTION = [
+  '## 执行体工作规范',
+  '1. **按契约交付**：严格按交付契约目标与输出要求完成工作，不要为了满足系统要求创建无关文件；在同一工作区内可增量迭代并保留先前有用产物。',
+  '2. **离线自检**：用 `bash` 做离线检查（例如 `node --check server.js`）；**不要**启动长驻服务、不要访问网络——沙箱会阻断出网，系统会在沙箱外运行真实验收。',
+  '3. **最短路径直出**：确认无误后立即结束（若要求文本回答，把结论直接写在最终回答里）。声明文件输出时直接写入目标工作区相对路径，大文件/脚本请分步落盘避免单次输出超长截断。已有专用生成工具（`generate_image` / `generate_video` / `text_to_speech`）时，直接一步传入目标工作区相对路径生成；落盘成功后立即结束汇报，不要再 `read` 大图自检，也不要写额外脚本重复核验或格式转换。',
+  '4. **工具边界与止损**：可用工具仅限当前已挂载工具与 `tool_search`；严禁用 `bash` 翻查 OPC 程序目录、数据库或扫描本机端口去寻找工具。若缺少所需能力或同一方向连续失败 2 次，立即如实汇报或改换思路，禁止无意义空转。',
+  '5. **合并批量调用、禁止串行空转**：彼此独立的多个文件写入（`write`）、生图（`generate_image`）、检索（`web_search({ queries })` / `web_read({ urls })`）或检查命令务必在同一回合并发调用或合并进单个脚本/批量调用，禁止拆成多轮逐个串行；确需视觉自检多页成品（如 PPT/PDF 预览）时，先用脚本把多页拼成 1 张 1600px 宽的 JPEG 拼图再 `read` 1 次，禁止逐页反复 `read` 多张高分辨率 PNG。',
+].join('\n');
+
+const SKILL_MANAGEMENT_TOOLS = [
+  'save_skill',
+  'prepare_skill_update',
+  'list_installable_skills',
+  'install_skill',
+] as const;
+
+const MAX_PRELOAD_MCP_SERVER_TOOLS = 16;
+
+function sanitizeMcpToken(raw: string): string {
+  return raw.trim().toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
+}
+
+/**
+ * Extracts explicit MCP server hints from `contract.toolHints` (e.g. `mcp:notion`)
+ * so background-connecting MCP servers can be awaited on demand before Turn 0.
+ */
+export function extractMcpHints(contract: Pick<TaskContract, 'toolHints'> | undefined): string[] {
+  if (!contract?.toolHints?.length) return [];
+  const servers: string[] = [];
+  for (const raw of contract.toolHints) {
+    const trimmed = raw.trim().toLowerCase();
+    if (!trimmed) continue;
+    if (trimmed.startsWith('mcp:')) {
+      const name = trimmed.slice(4).trim();
+      if (name) servers.push(name);
+    } else if (trimmed.startsWith('mcp__')) {
+      const rest = trimmed.slice(5);
+      const sep = rest.indexOf('__');
+      const name = sep > 0 ? rest.slice(0, sep) : rest;
+      if (name) servers.push(name);
+    }
+  }
+  return [...new Set(servers)];
+}
+
+/**
+ * Deterministically selects deferred tools to pre-activate at Turn 0 (before the
+ * first LLM call) based on Router `contract.toolHints` and unambiguous domain
+ * signals, eliminating the cold `tool_search` turn and mid-conversation tool list
+ * mutation (which would otherwise bust OpenAI-compatible prefix caches).
+ */
+export function resolvePreloadedToolNames(
+  contract: Pick<TaskContract, 'objective' | 'deliverable' | 'toolHints'> | undefined,
+  deferredTools: readonly string[],
+): string[] {
+  if (!contract || deferredTools.length === 0) return [];
+  const deferredSet = new Set(deferredTools);
+  const selected = new Set<string>();
+
+  const addPrefix = (prefix: string) => {
+    for (const name of deferredTools) {
+      if (name.startsWith(prefix)) selected.add(name);
+    }
+  };
+  const addExact = (names: readonly string[]) => {
+    for (const name of names) {
+      if (deferredSet.has(name)) selected.add(name);
+    }
+  };
+
+  for (const rawHint of contract.toolHints ?? []) {
+    const hint = rawHint.trim().toLowerCase();
+    if (!hint) continue;
+    if (deferredSet.has(rawHint.trim())) {
+      selected.add(rawHint.trim());
+      continue;
+    }
+    if (hint === 'browser' || hint.startsWith('browser_')) {
+      addPrefix('browser_');
+    } else if (hint === 'desktop' || hint.startsWith('desktop_')) {
+      addPrefix('desktop_');
+    } else if (hint === 'douyin' || hint.startsWith('douyin_')) {
+      addPrefix('douyin_');
+    } else if (hint === 'github' || hint.startsWith('github_')) {
+      addPrefix('github_');
+    } else if (hint === 'video' || hint === 'generate_video') {
+      addExact(['generate_video']);
+    } else if (hint === 'speech' || hint === 'audio' || hint === 'tts' || hint === 'asr') {
+      addExact(['transcribe_audio', 'text_to_speech']);
+    } else if (hint === 'ocr' || hint === 'ocr_image') {
+      addExact(['ocr_image']);
+    } else if (hint === 'decide' || hint === 'decision') {
+      addExact(['decide']);
+    } else if (hint === 'crawl' || hint === 'web_crawl') {
+      addExact(['web_crawl', 'web_crawl_status']);
+    } else if (hint === 'skills' || hint === 'skill-author' || hint === 'skill-install') {
+      addExact(SKILL_MANAGEMENT_TOOLS);
+    } else if (hint.startsWith('mcp:') || hint.startsWith('mcp__')) {
+      const serverName = hint.startsWith('mcp:')
+        ? sanitizeMcpToken(hint.slice(4))
+        : sanitizeMcpToken(hint.slice(5).split('__')[0] ?? '');
+      if (serverName) {
+        const prefix = `mcp__${serverName}__`;
+        const matches = deferredTools.filter((name) => name.toLowerCase().startsWith(prefix));
+        if (matches.length > 0 && matches.length <= MAX_PRELOAD_MCP_SERVER_TOOLS) {
+          for (const name of matches) selected.add(name);
+        }
+      }
+    }
+  }
+
+  // High-precision deterministic fallback when Router omitted toolHints.
+  const text = `${contract.objective ?? ''}\n${contract.deliverable ?? ''}`;
+  if (/github\.com\/|\bgithub\b|\bPR\s*#\d+|\bPull Request\b|\bActions\s*CI\b/i.test(text)) {
+    addPrefix('github_');
+  }
+  if (/抖音|\bdouyin\b/i.test(text)) {
+    addPrefix('douyin_');
+  }
+  if (/生成视频|制作视频|做个视频|video\s+clip|text-to-video|image-to-video/i.test(text)) {
+    addExact(['generate_video']);
+  }
+  if (/配音|旁白|语音合成|朗读|转写音频|音频转文字|语音转文字/i.test(text)) {
+    addExact(['transcribe_audio', 'text_to_speech']);
+  }
+  if (/安装技能|创建技能|保存技能|更新技能|skill-creator|skill-installer/i.test(text)) {
+    addExact(SKILL_MANAGEMENT_TOOLS);
+  }
+  if (/打开浏览器|真实浏览器|网页里操作|在浏览器中|扫码登录/i.test(text)) {
+    addPrefix('browser_');
+  }
+  if (/桌面应用|操作桌面|电脑应用|微信桌面|飞书客户端/i.test(text)) {
+    addPrefix('desktop_');
+  }
+
+  return [...selected];
+}
+
+function isPerfDebugEnabled(): boolean {
+  return process.env.OPC_DEBUG_PERF === '1' || process.env.OPC_DEBUG_CACHE === '1';
+}
 
 export interface HarnessBrainDeps {
   /** The runtime this task runs in (keyed by worker, not by person). */
-  harnessFor: (identity: RuntimeIdentity) => Promise<{ harness: Harness }>;
+  harnessFor: (identity: RuntimeIdentity) => Promise<{
+    harness: Harness;
+    scopeKey?: string;
+    deferredToolNames?: () => string[];
+    ensureMcpReady?: (queryOrServer?: string) => Promise<boolean>;
+    bootMs?: number;
+    mcpMountMs?: number;
+  }>;
   context: () => Promise<Context>;
   /**
    * The model this runtime runs with: the execution body's own, otherwise the
@@ -263,10 +434,14 @@ export class HarnessBrain implements TaskBrain {
   }): Promise<{ answer?: string; truncatedNoTools?: boolean; stopReason?: string }> {
     const { task, workspaceDir, durableTaskId, log, feedback, reportUsage } = context;
 
-    const model = this.deps.model(runtimeIdentityFor(task));
+    const identity = runtimeIdentityFor(task);
+    const model = this.deps.model(identity);
     if (!model) throw new Error('未配置默认 LLM');
 
-    const { harness } = await this.deps.harnessFor(runtimeIdentityFor(task));
+    const executeStartedAt = Date.now();
+    const harnessResult = await this.deps.harnessFor(identity);
+    const { harness } = harnessResult;
+    const harnessReadyMs = Date.now() - executeStartedAt;
     const ctx = await this.deps.context();
     const configuredThinking = this.deps.thinking() || 'medium';
     const cappedThinking = capWorkerThinkingLevel(configuredThinking, {
@@ -274,8 +449,21 @@ export class HarnessBrain implements TaskBrain {
     });
     const effectiveThinkingLevel = feedback?.truncatedNoTools ? 'low' : cappedThinking;
 
+    const effectiveContract = task.contract ?? {
+      objective: task.brief,
+      deliverable: task.deliverableSpec,
+      outputs: [],
+    };
+    const mcpHints = extractMcpHints(effectiveContract);
+    if (mcpHints.length > 0 && harnessResult.ensureMcpReady) {
+      await harnessResult.ensureMcpReady(mcpHints.join(' ')).catch(() => false);
+    }
+    const preloadedTools = resolvePreloadedToolNames(
+      effectiveContract,
+      harnessResult.deferredToolNames?.() ?? [],
+    );
+
     const callStartedAt = Date.now();
-    const before = await harness.usage(ctx);
     let conversation = durableTaskId ? this.conversations.get(durableTaskId) : undefined;
     let reusedWarmConversation = Boolean(conversation);
 
@@ -315,6 +503,25 @@ export class HarnessBrain implements TaskBrain {
         )
         .catch(() => undefined);
     }
+    if (conversation && reusedWarmConversation && preloadedTools.length > 0 && typeof conversation.commit === 'function') {
+      await conversation
+        .commit(async (tx) => {
+          if (typeof (tx as { doc?: unknown }).doc !== 'function') return;
+          const state = await tx.doc(AgentDoc, conversation!.id);
+          if (Array.isArray(state.modelTools)) {
+            const next = [...state.modelTools];
+            for (const name of preloadedTools) {
+              if (!next.includes(name)) next.push(name);
+            }
+            state.modelTools = next;
+            return;
+          }
+          const remove = (state.modelTools?.remove ?? []).filter((name) => !preloadedTools.includes(name));
+          const add = [...new Set([...(state.modelTools?.add ?? []), ...preloadedTools])];
+          state.modelTools = { ...(remove.length > 0 ? { remove } : {}), add };
+        }, ctx)
+        .catch(() => undefined);
+    }
     if (!conversation) {
       const persistent = Boolean(task.workerId && this.deps.onWorkerConversation);
       conversation = await harness.createConversation(
@@ -332,6 +539,15 @@ export class HarnessBrain implements TaskBrain {
             thinkingLevel: effectiveThinkingLevel as never,
             cwd: workspaceDir,
           },
+          ...(preloadedTools.length > 0
+            ? {
+                init: async (tx, convId) => {
+                  if (typeof (tx as { doc?: unknown }).doc !== 'function') return;
+                  const state = await tx.doc(AgentDoc, convId);
+                  state.modelTools = { add: [...preloadedTools] };
+                },
+              }
+            : {}),
         },
         ctx,
       );
@@ -339,6 +555,8 @@ export class HarnessBrain implements TaskBrain {
         this.deps.onWorkerConversation?.(task.workerId, String(conversation.id));
       }
     }
+    const beforeSnap = await readConversationUsage(harness, conversation.id, ctx);
+    const before = beforeSnap.state;
     if (durableTaskId) {
       this.conversations.delete(durableTaskId);
       this.conversations.set(durableTaskId, conversation);
@@ -457,10 +675,17 @@ export class HarnessBrain implements TaskBrain {
         }
       : task;
 
-    // Scope sandbox, attachments, trace, and approval registrations by the worker's
-    // runtimeKey so concurrent Workers opening separate SQLite DBs with identical
-    // autoincrement conversation IDs (e.g. '14') never cross-contaminate.
-    const scopeKey = runtimeIdentityFor(task).runtimeKey;
+    // Scope sandbox, attachments, trace, approval, and conversation context by the
+    // Harness's scopeKey (`pool-<ownerId>` or legacy runtimeKey) so concurrent threads
+    // inside a shared pooled Harness or across separate SQLite DBs never cross-talk.
+    const scopeKey = harnessResult.scopeKey ?? identity.runtimeKey;
+    const stopConvContext = registerConversationContext(scopeKey, conversation.id, {
+      taskId: task.id,
+      ...(task.threadId ? { threadId: task.threadId } : {}),
+      workerId: task.workerId ?? identity.runtimeKey,
+      ownerId: identity.ownerId,
+      workspaceDir,
+    });
     registerSandboxWorkspace(conversation.id, workspaceDir, scopeKey);
     registerSandboxAttachments(conversation.id, staged, scopeKey);
 
@@ -511,15 +736,40 @@ export class HarnessBrain implements TaskBrain {
 
     this.live.set(task.id, conversation);
     try {
+      const submitStartedAt = Date.now();
       const submission = await conversation.submit(
         { type: 'input', content: promptContent },
         ctx,
       );
       const settled = await submission.wait(ctx);
 
-      const after = await harness.usage(ctx);
+      const afterSnap = await readConversationUsage(harness, conversation.id, ctx);
+      const after = afterSnap.state;
+      const subagentDeltas = consumeSubagentUsage(task.id);
       const delta = diffTokenDetails(before, after);
       const costDelta = diffCostBreakdown(before, after);
+      if (afterSnap.scoped && subagentDeltas.length > 0) {
+        for (const sub of subagentDeltas) {
+          const subTokens = diffTokenDetails({}, sub);
+          const subCost = diffCostBreakdown({}, sub);
+          delta.input += subTokens.input;
+          delta.output += subTokens.output;
+          delta.cacheRead += subTokens.cacheRead;
+          delta.cacheWrite += subTokens.cacheWrite;
+          delta.reasoning += subTokens.reasoning;
+          delta.total += subTokens.total;
+          costDelta.providerCostUsd += subCost.providerCostUsd;
+          costDelta.configuredCostUsd += subCost.configuredCostUsd;
+          costDelta.totalCostUsd += subCost.totalCostUsd;
+        }
+      }
+      if (isPerfDebugEnabled()) {
+        console.info(
+          `[perf:worker] task=${task.id} scope=${scopeKey} ` +
+            `harnessMs=${harnessReadyMs} prepMs=${submitStartedAt - executeStartedAt} ` +
+            `llmLoopMs=${Date.now() - submitStartedAt} preloaded=${preloadedTools.length} tools=${recordedTools}`,
+        );
+      }
       const fallbackCost = calculateTokenCost(delta, this.deps.price(model));
       const providerCostUsd =
         costDelta.providerCostUsd > 0 ? costDelta.providerCostUsd : undefined;
@@ -629,6 +879,8 @@ export class HarnessBrain implements TaskBrain {
     } finally {
       // 一定要在这里删：留着它，下一次"插话"会插进一条已经结束的会话。
       this.live.delete(task.id);
+      clearSubagentUsage(task.id);
+      stopConvContext();
       stopTrace?.();
       stopApproval?.();
       unregisterSandboxWorkspace(conversation.id, scopeKey);
@@ -720,15 +972,7 @@ export function buildPrompt(
 
   lines.push(
     '',
-    `要求：`,
-    '1. 按当前目标与输出要求完成交付；在同一工作区内可以增量迭代并保留先前有用产物。',
-    '2. 用 bash 做**离线**检查（例如 `node --check server.js`）；**不要**启动长驻服务、不要访问网络——',
-    '   沙箱会阻断出网，而系统会在沙箱外用真实验收脚本启动并判定。',
-    '3. 确认无误后立即结束；如果要求文本回答，把结论放在最终回答里。',
-    '4. 若声明了文件输出，请直接写入对应工作区相对路径；写较大文件或脚本时请分步落盘，避免在单次思考中输出过长导致截断。',
-    '5. 最短路径直出：若当前工具清单已有专用生成工具（如 generate_image / generate_video / text_to_speech），直接一步传入目标工作区相对路径（如 output/xxx.png）生成即可；落盘成功后立即结束汇报，不要再 read 大图自检，也不要写额外脚本重复核验或格式转换。',
-    '6. 工具边界与止损：可用工具仅限当前已挂载工具与 tool_search；严禁用 bash 翻查 OPC 程序目录、数据库或扫描本机端口去寻找工具。若缺少所需能力或同一方向连续失败 2 次，立即如实汇报或改换思路，禁止无意义空转。',
-    '7. 合并批量调用、禁止串行空转：彼此独立的多个文件写入（write）、生图（generate_image）或检查命令务必在同一回合并发调用或合并进单个 bash 脚本，禁止把多个文件拆成多轮逐个 write；若确需视觉自检多页成品（如 PPT/PDF 预览），先用脚本把多页拼成 1 张 1600px 宽的 JPEG 拼图再 read 1 次，禁止逐页反复 read 多张高分辨率 PNG。',
+    '要求：严格遵循系统执行规范与上述输出契约；确认无误后立即结束，若要求文本回答则把最终结论直接写在回答里。',
   );
 
   /*

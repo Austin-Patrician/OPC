@@ -7,7 +7,7 @@ import { ThreadRepository } from '../data/threadRepository';
 import { Router, composeInput, threadKeyOf, type RouterDeps } from './router';
 import { DEFAULT_INLINE_BUDGET, spillText } from './inline';
 import type { SemanticScreenResult, SemanticScreener } from './semanticGate';
-import type { ChatAttachmentRef } from '@opc/shared/domain';
+import type { ChatAttachmentRef, WorkReport } from '@opc/shared/domain';
 
 /**
  * 调度循环。
@@ -609,6 +609,39 @@ describe('上下文打包（Inline & Spill）', () => {
         triagedAt: null,
       }),
     ).toBeNull();
+  });
+
+  it('单条执行体汇报在默认预算下放宽至 4500 字内联，且当 result.conclusion 与 body 相同时不去重打印两遍', () => {
+    const longBody = '调研结论：'.concat('详细分析段落。'.repeat(420)); // ~3000 chars (>1200, <4500)
+    const report: WorkReport = {
+      id: 'rp-dedup-1',
+      threadId: 'th-1',
+      taskId: 'task-99',
+      subject: null,
+      level: 'notify',
+      kind: 'report',
+      title: '竞品调研',
+      body: longBody,
+      result: {
+        taskId: 'task-99',
+        status: 'accepted',
+        conclusion: longBody,
+        artifacts: [{ id: 'art-1', relPath: 'output/report.md', bytes: 1024, sha256: 'abc' }],
+        acceptance: null,
+        evidence: [],
+      },
+      createdAt: 0,
+      readAt: null,
+    };
+
+    const text = composeInput([], [report]);
+    // Full body inlined without triggering recall spill.
+    expect(text).toContain(longBody);
+    expect(text).not.toContain('recall rp-dedup-1');
+    // Body printed exactly once (not duplicated under 结构化结果).
+    expect(text.split('调研结论：')).toHaveLength(2);
+    expect(text).toContain('结构化结果：accepted');
+    expect(text).toContain('产物：task-99/output/report.md');
   });
 });
 

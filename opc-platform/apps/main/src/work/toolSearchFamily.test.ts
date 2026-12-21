@@ -59,13 +59,14 @@ describe('createFamilyAwareToolSearchExtension', () => {
     expect(res.output?.[0]?.text).not.toContain('mcp__notion__search');
   });
 
-  it('does not auto-expand unrelated MCP tools when tool_search matches an MCP tool', async () => {
+  it('auto-expands same-server MCP tools when remaining <= 12 without touching other servers or built-ins', async () => {
     const ext = createFamilyAwareToolSearchExtension();
     const tool = ext.tools![0]!;
 
     const deferred = [
       makeDeferred('mcp__notion__search', 'Search Notion pages'),
       makeDeferred('mcp__notion__create_page', 'Create a Notion page'),
+      makeDeferred('mcp__linear__list_issues', 'List Linear issues'),
       makeDeferred('browser_open', 'Open a URL in browser'),
     ];
 
@@ -77,6 +78,70 @@ describe('createFamilyAwareToolSearchExtension', () => {
       control?: { addTools?: string[] };
     };
 
-    expect(res.control?.addTools).toEqual(['mcp__notion__search']);
+    expect(res.control?.addTools).toEqual(['mcp__notion__search', 'mcp__notion__create_page']);
+  });
+
+  it('does not auto-expand oversized MCP servers with > 12 remaining deferred tools', async () => {
+    const ext = createFamilyAwareToolSearchExtension();
+    const tool = ext.tools![0]!;
+
+    const deferred = [
+      makeDeferred('mcp__huge__search', 'Search huge server'),
+      ...Array.from({ length: 13 }, (_, idx) =>
+        makeDeferred(`mcp__huge__op_${idx}`, `Operation ${idx}`),
+      ),
+    ];
+
+    const res = (await tool.execute(
+      { query: 'huge search', limit: 1 } as never,
+      mockApi(deferred),
+      {} as never,
+    )) as {
+      control?: { addTools?: string[] };
+    };
+
+    expect(res.control?.addTools).toEqual(['mcp__huge__search']);
+  });
+
+  it('loads github_* and skill-management families in one shot and awaits ensureDeferredReady', async () => {
+    const deferred: MockDeferredTool[] = [
+      makeDeferred('github_list_repos', 'List GitHub repos'),
+      makeDeferred('github_get_pr_diff', 'Get PR diff'),
+      makeDeferred('save_skill', 'Save custom skill'),
+      makeDeferred('install_skill', 'Install external skill'),
+    ];
+
+    const ext = createFamilyAwareToolSearchExtension({
+      ensureDeferredReady: async (query) => {
+        if (query.includes('notion')) {
+          deferred.push(
+            makeDeferred('mcp__notion__search', 'Search Notion workspace'),
+            makeDeferred('mcp__notion__read', 'Read Notion page'),
+          );
+        }
+      },
+    });
+    const tool = ext.tools![0]!;
+
+    const ghRes = (await tool.execute(
+      { query: 'github repos', limit: 1 } as never,
+      mockApi(deferred),
+      {} as never,
+    )) as { control?: { addTools?: string[] } };
+    expect(ghRes.control?.addTools).toEqual(['github_list_repos', 'github_get_pr_diff']);
+
+    const skillRes = (await tool.execute(
+      { query: 'install skill', limit: 1 } as never,
+      mockApi(deferred),
+      {} as never,
+    )) as { control?: { addTools?: string[] } };
+    expect(skillRes.control?.addTools).toEqual(['install_skill', 'save_skill']);
+
+    const mcpRes = (await tool.execute(
+      { query: 'notion search', limit: 1 } as never,
+      mockApi(deferred),
+      {} as never,
+    )) as { control?: { addTools?: string[] } };
+    expect(mcpRes.control?.addTools).toEqual(['mcp__notion__search', 'mcp__notion__read']);
   });
 });

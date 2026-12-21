@@ -91,7 +91,7 @@
     'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif;
   --font-mono-ui:
     'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas,
-    monospace;
+    'Noto Sans SC Variable', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', monospace;
 }
 
 [data-theme='dark'] {

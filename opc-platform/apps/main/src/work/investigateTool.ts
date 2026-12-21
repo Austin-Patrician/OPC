@@ -20,7 +20,7 @@ export const MAX_INVESTIGATIONS = 3;
 
 export interface InvestigateToolDeps {
   /** 正在跑的父任务。空 = 没有作用域，不派。 */
-  taskId: () => string | undefined;
+  taskId: (conversationId?: unknown) => string | undefined;
   /** Worker runtime scope key isolating conversation ids across per-worker SQLite files. */
   scopeKey?: string;
   /**
@@ -95,14 +95,14 @@ export function createInvestigateToolExtension(deps: InvestigateToolDeps) {
               output: [{ type: 'text' as const, text: '要查什么？问题太短了。' }],
             };
           }
-          const taskId = deps.taskId();
+          const callerConvId = (api as { conversationId?: unknown } | undefined)?.conversationId;
+          const taskId = callerConvId !== undefined ? deps.taskId(callerConvId) : deps.taskId();
           if (!taskId) {
             return {
               isError: true,
               output: [{ type: 'text' as const, text: '现在没有在跑的任务，不派子代理。' }],
             };
           }
-          const callerConvId = (api as { conversationId?: unknown } | undefined)?.conversationId;
           if (isSubagentConversation(callerConvId, deps.scopeKey)) {
             return {
               isError: true,

@@ -4,11 +4,12 @@ import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil
 export interface RememberToolDeps {
   ownerId: string;
   /** Current task, so the memory points back at where it came from. */
-  taskId: () => string | undefined;
+  taskId: (conversationId?: unknown) => string | undefined;
   remember: (input: {
     content: string;
     scope: 'playbook' | 'topic';
     section?: string;
+    conversationId?: unknown;
   }) => Promise<string>;
 }
 
@@ -39,16 +40,18 @@ export function createRememberToolExtension(deps: RememberToolDeps) {
             }),
           ),
         }),
-        execute: async (args): Promise<ToolExecutionResult> => {
+        execute: async (args, api): Promise<ToolExecutionResult> => {
           const content = args.content.trim();
           if (content.length < 4) {
             return { isError: true, output: [{ type: 'text' as const, text: '记忆内容太短，没有保存' }] };
           }
           const scope = args.scope === 'topic' ? 'topic' : 'playbook';
+          const convId = api?.conversationId;
           const savedRef = await deps.remember({
             content,
             scope,
             ...(args.section?.trim() ? { section: args.section.trim() } : {}),
+            ...(convId !== undefined ? { conversationId: convId } : {}),
           });
           return {
             output: [{ type: 'text' as const, text: `已写入 ${savedRef}：${content}` }],

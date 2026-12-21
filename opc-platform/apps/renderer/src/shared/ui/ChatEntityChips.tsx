@@ -128,18 +128,18 @@ export function ChatUrlChip({
       rel="noreferrer noopener"
       onClick={(event) => openExternalSafely(event, href)}
       title={href}
-      className="inline-flex max-w-full items-center gap-1 rounded-md border border-line/85 bg-surface-muted/55 px-1.5 py-px align-baseline text-[0.92em] leading-[1.45] break-all text-accent-ink transition-colors hover:border-accent/45 hover:bg-accent-soft/40 hover:text-accent hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+      className="inline-flex max-w-full items-center gap-1 rounded-md border border-line/85 bg-surface-muted/55 px-1.5 py-[0.125em] align-middle text-[0.92em] leading-[1.35] break-all text-accent-ink transition-colors hover:border-accent/45 hover:bg-accent-soft/40 hover:text-accent hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
     >
       <SiteFavicon href={href} domain={meta?.domain} />
       {isAutolink && meta ? (
-        <span className="min-w-0 truncate">
+        <span className="opc-chip-label min-w-0 truncate">
           <span className="font-medium">{meta.domain}</span>
           {meta.displayPath ? (
             <span className="text-ink-tertiary">{meta.displayPath}</span>
           ) : null}
         </span>
       ) : (
-        <span className="min-w-0">{children ?? href}</span>
+        <span className="opc-chip-label min-w-0">{children ?? href}</span>
       )}
     </a>
   );
@@ -163,7 +163,7 @@ export function ChatEmailChip({
       : null;
 
   return (
-    <span className="inline-flex max-w-full items-center gap-0.5 rounded-md border border-sky-500/25 bg-sky-500/[0.08] py-px pr-0.5 pl-1.5 align-baseline text-[0.92em] leading-[1.45] text-sky-700 transition-colors hover:border-sky-500/45 hover:bg-sky-500/14 [[data-theme='dark']_&]:text-sky-300">
+    <span className="inline-flex max-w-full items-center gap-0.5 rounded-md border border-sky-500/25 bg-sky-500/[0.08] py-[0.125em] pr-0.5 pl-1.5 align-middle text-[0.92em] leading-[1.35] text-sky-700 transition-colors hover:border-sky-500/45 hover:bg-sky-500/14 [[data-theme='dark']_&]:text-sky-300">
       <a
         href={targetHref}
         onClick={(event) => openExternalSafely(event, targetHref)}
@@ -171,7 +171,7 @@ export function ChatEmailChip({
         className="inline-flex min-w-0 items-center gap-1 break-all hover:underline focus-visible:outline-none focus-visible:underline"
       >
         <Mail className="size-3 shrink-0 opacity-85" aria-hidden="true" />
-        <span>{customChildren ?? email}</span>
+        <span className="opc-chip-label">{customChildren ?? email}</span>
       </a>
       <InlineCopyControl
         value={email}
@@ -197,7 +197,8 @@ export function ChatFilePathChip({
   const [feedback, setFeedback] = useState<{ text: string; tone: 'error' | 'success' } | null>(null);
   const timerRef = useRef<number | null>(null);
   const hasDesktopBridge = Boolean(
-    window.opc?.app?.openLocalPath || window.opc?.app?.revealLocalPath,
+    typeof window !== 'undefined' &&
+      (window.opc?.app?.openLocalPath || window.opc?.app?.revealLocalPath),
   );
 
   useEffect(
@@ -264,7 +265,7 @@ export function ChatFilePathChip({
       : (children ?? file.raw);
 
   return (
-    <span className="inline-flex max-w-full flex-wrap items-center gap-1 align-baseline">
+    <span className="inline-flex max-w-full flex-wrap items-center gap-1 align-middle">
       <button
         type="button"
         data-allow-selection-actions="true"
@@ -274,7 +275,7 @@ export function ChatFilePathChip({
             ? `${file.path} — ${t('chat.entity.clickToOpenPath')}`
             : `${file.path} — ${t('chat.entity.clickToCopyPath')}`
         }
-        className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-line bg-[var(--inline-code-bg)] px-1.5 py-px text-left font-mono text-[0.86em] leading-[1.45] text-ink select-text transition-colors hover:border-accent/45 hover:bg-accent-soft/35 hover:text-accent-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+        className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-line bg-[var(--inline-code-bg)] px-1.5 py-[0.125em] align-middle text-left font-mono text-[0.86em] leading-[1.35] text-ink select-text transition-colors hover:border-accent/45 hover:bg-accent-soft/35 hover:text-accent-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
       >
         <span className="inline-flex size-3.5 shrink-0 items-center justify-center">
           {file.isDirectory ? (
@@ -290,7 +291,7 @@ export function ChatFilePathChip({
             />
           )}
         </span>
-        <span className="min-w-0 break-all">{displayLabel}</span>
+        <span className="opc-chip-label min-w-0 break-all">{displayLabel}</span>
       </button>
 
       {feedback ? (

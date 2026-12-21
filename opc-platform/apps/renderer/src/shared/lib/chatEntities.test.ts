@@ -109,11 +109,41 @@ describe('chatEntities', () => {
     expect(parseFilePathEntity('/launches/')).toBeNull();
     expect(parseFilePathEntity('/api/')).toBeNull();
     expect(parseFilePathEntity('/v1/users/')).toBeNull();
+    expect(parseFilePathEntity('/api/v1')).toBeNull();
+    expect(parseFilePathEntity('/api/mcp')).toBeNull();
+    expect(parseFilePathEntity('/api/v1/tasks')).toBeNull();
+    expect(parseFilePathEntity('/api/v1/users.json')).toBeNull();
+    expect(parseFilePathEntity('/api/v1.0')).toBeNull();
+    expect(parseFilePathEntity('/v1/chat/completions')).toBeNull();
+    expect(parseFilePathEntity('/auth/callback')).toBeNull();
+    expect(parseFilePathEntity('/mcp/sse')).toBeNull();
+    expect(parseFilePathEntity('/dashboard/settings')).toBeNull();
+    expect(classifyInlineEntity('/api/v1')).toBeNull();
+    expect(classifyInlineEntity('/api/mcp')).toBeNull();
     expect(parseFilePathEntity('/səbˈmɪt/')).toBeNull();
     expect(parseFilePathEntity('/dev/null')).toBeNull();
     expect(parseFilePathEntity('…\\LocalState\\HxStore.hxd')).toBeNull();
     expect(parseFilePathEntity('.../out/report.md')).toBeNull();
     expect(parseFilePathEntity('e://')).toBeNull();
+
+    // Still accept genuine POSIX roots, deep POSIX file paths with extensions, and non-leading-slash project subpaths
+    expect(parseFilePathEntity('/usr/local/bin/node')).toMatchObject({
+      path: '/usr/local/bin/node',
+      fileName: 'node',
+      isAbsolute: true,
+    });
+    expect(parseFilePathEntity('/data/reports/q1.csv')).toMatchObject({
+      path: '/data/reports/q1.csv',
+      fileName: 'q1.csv',
+      ext: 'csv',
+      isAbsolute: true,
+    });
+    expect(parseFilePathEntity('api/v1/handler.ts')).toMatchObject({
+      path: 'api/v1/handler.ts',
+      fileName: 'handler.ts',
+      ext: 'ts',
+      isAbsolute: false,
+    });
 
     // Preserve workspace root folders written with or without leading slash, plus safe Windows env vars
     expect(parseFilePathEntity('/output/')).toMatchObject({
