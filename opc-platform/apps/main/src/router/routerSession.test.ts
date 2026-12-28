@@ -207,6 +207,73 @@ describe('RouterSession', () => {
     await vi.waitFor(() => expect(compact).toHaveBeenCalledTimes(1));
   });
 
+  it('Router 优先以 assistant 真实 usage 估算上下文，不因 JSON 字符偏长误触发早压', async () => {
+    let usageCacheRead = 45_568;
+    let usageInput = 109;
+    const compact = vi.fn(async () => 'compact-usage');
+    const conversation = {
+      context: vi.fn(async () => ({
+        entries: [
+          { id: 1 as never, kind: 'pi.user' },
+          { id: 2 as never, kind: 'pi.assistant' },
+        ],
+        messages: [
+          // 原始字符数高达 270K（按 /3 误算为 ~90K，高于 128K 模型的 78.8K 后台压缩线），
+          // 但最新 assistant usage 明确报告真实仅 45.7K token。
+          { role: 'user', content: '汉'.repeat(270_000) },
+          {
+            role: 'assistant',
+            content: [{ type: 'text', text: '已收到，正在处理' }],
+            api: 'openai-completions',
+            provider: 'wordless',
+            model: 'kimi-k3.2-flash',
+            usage: {
+              input: usageInput,
+              cacheRead: usageCacheRead,
+              cacheWrite: 0,
+              output: 50,
+              totalTokens: usageInput + usageCacheRead + 50,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            stopReason: 'stop',
+            timestamp: 1,
+          },
+        ],
+      })),
+      submit: vi.fn(async () => ({ wait: async () => ({ status: 'done' }) })),
+      compact,
+    } as unknown as Conversation;
+
+    const session = new RouterSession({
+      harness: async () =>
+        ({
+          root: async () => conversation,
+          waitForTask: async () => ({}),
+        }) as unknown as HarnessType,
+      context: async () => ({}),
+      model: () => null,
+      thinking: () => 'low',
+      cwd: () => '.',
+      contextWindow: () => 128_000,
+      compaction: () => ({
+        enabled: true,
+        reserveTokens: 16_384,
+        keepRecentTokens: 20_000,
+        backgroundTokens: 32_768,
+        safetyMarginPercent: 15,
+      }),
+    });
+
+    await session.deliver('真实仅 45.7K 不应误压缩');
+    expect(compact).not.toHaveBeenCalled();
+
+    // 当真实 usage 确实超过 128K 模型的后台线（128000 - 16384 - 32768 = 78848）时才触发压缩
+    usageCacheRead = 78_000;
+    usageInput = 2_000;
+    await session.deliver('真实超线后正常触发压缩');
+    await vi.waitFor(() => expect(compact).toHaveBeenCalledTimes(1));
+  });
+
   it('skips redundant conversation.configure calls when model/thinking/cwd/hiddenTools are unchanged', async () => {
     const configure = vi.fn(async () => undefined);
     const conversation = {

@@ -50,7 +50,6 @@ describe('服务器的增删改与启停', () => {
       name: 'fs',
       command: 'npx',
       args: ['-y', 'server-fs'],
-      exposure: 'direct',
       description: '本机文件',
     });
 
@@ -61,7 +60,6 @@ describe('服务器的增删改与启停', () => {
       transport: 'stdio',
       target: 'npx -y server-fs',
       enabled: true,
-      exposure: 'direct',
       description: '本机文件',
       authStatus: 'none',
     });

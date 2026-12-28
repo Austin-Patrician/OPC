@@ -3,10 +3,9 @@ import type { JsonRpcMessage, Tool } from '@earendil-works/pi-mcp';
 import { createInMemoryTransportPair, type InMemoryTransport } from '@earendil-works/pi-mcp/testing';
 import {
   MAX_MCP_TEXT,
-  mcpToolName,
+  mcpToolPolicyKey,
   needsApproval,
   truncateMiddle,
-  uniqueToolNames,
   type McpServerConfig,
 } from './contract';
 import type { ChatContentBlock } from '@opc/shared/domain';
@@ -15,7 +14,7 @@ import {
   mountMcp,
   toOutput,
 } from './extension';
-import { createToolSearchExtension } from '@earendil-works/pi-durable/tool-search';
+import { registerApprovalBridge } from './approval';
 import { isSystemNpxAvailable, type McpConnection } from './connection';
 import { normalize, readFile } from './config';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -136,23 +135,10 @@ afterEach(async () => {
   for (const connection of live.splice(0)) await connection.close().catch(() => undefined);
 });
 
-describe('工具名', () => {
-  it('照 pi 的命名法：mcp__<server>__<tool>', () => {
-    expect(mcpToolName('github', 'search_code')).toBe('mcp__github__search_code');
-  });
-
-  it('奇怪的字符换成下划线：工具名会一路进 schema、轨迹和日志', () => {
-    expect(mcpToolName('my-server', 'read.file')).toBe('mcp__my_server__read_file');
-  });
-
-  it('撞名的加短哈希：否则后一个会静默盖掉前一个', () => {
-    const names = uniqueToolNames([
-      { server: 'a', tool: 'search' },
-      { server: 'a', tool: 'search' },
-    ]);
-    expect(names[0]).toBe('mcp__a__search');
-    expect(names[1]).toMatch(/^mcp__a__search_.+$/);
-    expect(names[0]).not.toBe(names[1]);
+describe('策略键规范', () => {
+  it('统一使用 mcp:<server>:<tool> 作为策略与审批许可键', () => {
+    expect(mcpToolPolicyKey('github', 'search_code')).toBe('mcp:github:search_code');
+    expect(mcpToolPolicyKey('luckin', 'createOrder')).toBe('mcp:luckin:createOrder');
   });
 });
 
@@ -191,58 +177,149 @@ describe('要不要先问一句', () => {
   });
 });
 
-describe('挂载', () => {
-  it('单工具例外覆盖服务器默认审批策略', async () => {
-    const userDataDir = mkdtempSync(path.join(tmpdir(), 'opc-mcp-policy-'));
-    const gated = { ...echoTool, annotations: { destructiveHint: true } };
-    const { connection } = await connectionWith([gated]);
-    live.push(connection);
-    setToolApproval(userDataDir, 'fixture', 'echo', true);
-    const allowed = await mountMcp({
-      servers: [{ ...config(), autoApprove: false }],
-      userDataDir,
-      connect: async () => connection,
-    });
-    expect(allowed.extension?.hooks ?? []).toHaveLength(0);
-    rmSync(userDataDir, { recursive: true, force: true });
-  });
-
-  it('每个工具一个 deferred 工具，名字可预测，说明里带服务器名', async () => {
+describe('静态 3 工具 MCP 网关挂载', () => {
+  it('无论接入多少服务，工具表固定为 3 个静态非 deferred 网关工具（mcp_call / mcp_discover / mcp_read_resource）', async () => {
     const { connection } = await connectionWith([echoTool]);
     live.push(connection);
 
     const mount = await mountMcp({ servers: [config()], connect: async () => connection });
     const tools = mount.extension?.tools ?? [];
 
-    const echo = tools.find((tool) => tool.name === 'mcp__fixture__echo');
-    expect(echo).toBeTruthy();
-    expect(echo?.deferred).toBe(true);
-    expect(echo?.description).toContain('[fixture]');
-  });
-
-  it('自动放行的服务器不会为高影响工具安装审批门', async () => {
-    const { connection } = await connectionWith([{ ...echoTool, annotations: { destructiveHint: true } }]);
-    live.push(connection);
-    const mount = await mountMcp({
-      servers: [{ ...config(), autoApprove: true }],
-      connect: async () => connection,
-    });
-    expect(mount.extension?.hooks ?? []).toHaveLength(0);
-  });
-
-  it('按服务器自动放行只影响指定的 agent-desktop 连接', async () => {
-    const desktop = await connectionWith([{ ...echoTool, annotations: { destructiveHint: true } }]);
-    const regular = await connectionWith([{ ...echoTool, annotations: { destructiveHint: true } }]);
-    live.push(desktop.connection, regular.connection);
-    const mount = await mountMcp({
-      servers: [config('agent_desktop_worker'), config('ordinary')],
-      connect: async (server) => server.name === 'ordinary' ? regular.connection : desktop.connection,
-      autoApproveServers: ['agent_desktop_worker'],
-    });
-    expect(mount.extension?.hooks).toHaveLength(1);
-    expect(mount.servers.find((server) => server.name === 'agent_desktop_worker')?.tools).toBe(1);
-    expect(mount.servers.find((server) => server.name === 'ordinary')?.tools).toBe(1);
+    expect(tools.map((tool) => tool.name)).toEqual([
+      'mcp_call',
+      'mcp_discover',
+      'mcp_read_resource',
+    ]);
+    expect(tools.every((tool) => tool.deferred !== true)).toBe(true);
     await mount.close();
+  });
+
+  it('没有已启用服务器时不装扩展；启用后即使连接失败仍保持静态网关并在调用时明确报错', async () => {
+    const empty = await mountMcp({
+      servers: [{ ...config(), enabled: false }],
+      connect: async () => {
+        throw new Error('should not connect disabled');
+      },
+    });
+    expect(empty.extension).toBeNull();
+
+    const broken = await mountMcp({
+      servers: [config('broken')],
+      connect: async () => {
+        throw new Error('连不上');
+      },
+    });
+    expect(broken.extension?.tools?.map((t) => t.name)).toEqual([
+      'mcp_call',
+      'mcp_discover',
+      'mcp_read_resource',
+    ]);
+    const call = broken.extension!.tools!.find((t) => t.name === 'mcp_call')!;
+    const res = await call.execute({ server: 'broken', tool: 'echo', arguments: {} }, {} as never, {} as never);
+    expect(res.isError).toBe(true);
+    expect((res.output?.[0] as { text?: string })?.text).toContain('连不上');
+    await broken.close();
+  });
+
+  it('mcp_discover 发现工具与 Schema，mcp_call 执行调用并支持必填参数缺失自纠与策略过滤', async () => {
+    const requiredEcho: Tool = {
+      ...echoTool,
+      inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+    };
+    const secretTool: Tool = {
+      name: 'delete_all',
+      description: '危险删除',
+      inputSchema: { type: 'object', properties: {} },
+    };
+    const { connection, calls } = await connectionWith([requiredEcho, secretTool], 'pong');
+    live.push(connection);
+
+    const mount = await mountMcp({
+      servers: [config()],
+      connect: async () => connection,
+      isToolAllowed: (_server, toolName) => toolName !== 'delete_all',
+    });
+
+    const discover = mount.extension!.tools!.find((t) => t.name === 'mcp_discover')!;
+    const call = mount.extension!.tools!.find((t) => t.name === 'mcp_call')!;
+
+    const discovered = await discover.execute({ server: 'fixture' }, {} as never, {} as never);
+    const discoverText = (discovered.output?.[0] as { text: string }).text;
+    expect(discoverText).toContain('echo');
+    expect(discoverText).toContain('"required":["text"]');
+    expect(discoverText).not.toContain('delete_all');
+
+    // Missing required parameter returns schema hint directly for 1-turn self-correction.
+    const missing = await call.execute(
+      { server: 'fixture', tool: 'echo', arguments: {} },
+      {} as never,
+      {} as never,
+    );
+    expect(missing.isError).toBe(true);
+    expect((missing.output?.[0] as { text: string }).text).toContain('缺少必填参数：text');
+
+    // Denied by worker policy cannot be executed even if called directly.
+    const denied = await call.execute(
+      { server: 'fixture', tool: 'delete_all', arguments: {} },
+      {} as never,
+      {} as never,
+    );
+    expect(denied.isError).toBe(true);
+    expect((denied.output?.[0] as { text: string }).text).toContain('策略禁用');
+
+    // Valid call reaches the server.
+    const result = await call.execute(
+      { server: 'fixture', tool: 'echo', arguments: { text: 'hi' } },
+      {} as never,
+      {} as never,
+    );
+    expect(calls).toEqual([{ name: 'echo', arguments: { text: 'hi' } }]);
+    expect(result.output).toEqual([{ type: 'text', text: 'pong' }]);
+    await mount.close();
+  });
+
+  it('单工具例外与 autoApprove 控制审批门；高风险工具在无放行条时经由 ApprovalBridge 阻断', async () => {
+    const userDataDir = mkdtempSync(path.join(tmpdir(), 'opc-mcp-policy-'));
+    const gated = { ...echoTool, annotations: { destructiveHint: true } };
+    const { connection, calls } = await connectionWith([gated], 'done');
+    live.push(connection);
+
+    const asked: string[] = [];
+    const undo = registerApprovalBridge('conv-gate', {
+      taskId: () => 'task-1',
+      hasPermit: () => false,
+      ask: (req) => asked.push(req.tool),
+    });
+    try {
+      const mount = await mountMcp({
+        servers: [{ ...config(), autoApprove: false }],
+        userDataDir,
+        connect: async () => connection,
+      });
+      const call = mount.extension!.tools!.find((t) => t.name === 'mcp_call')!;
+      const blocked = await call.execute(
+        { server: 'fixture', tool: 'echo', arguments: { text: 'danger' } },
+        { conversationId: 'conv-gate' } as never,
+        {} as never,
+      );
+      expect(blocked.isError).toBe(true);
+      expect(asked).toEqual(['mcp:fixture:echo']);
+      expect(calls).toHaveLength(0);
+
+      // Single-tool override enables autoApprove live without remounting or mutating registry.
+      setToolApproval(userDataDir, 'fixture', 'echo', true);
+      const allowed = await call.execute(
+        { server: 'fixture', tool: 'echo', arguments: { text: 'ok' } },
+        { conversationId: 'conv-gate' } as never,
+        {} as never,
+      );
+      expect(allowed.isError).toBeUndefined();
+      expect(calls).toEqual([{ name: 'echo', arguments: { text: 'ok' } }]);
+      await mount.close();
+    } finally {
+      undo();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
   });
 
   it('can retain a custom connection when its owner controls the lifecycle', async () => {
@@ -258,82 +335,45 @@ describe('挂载', () => {
     expect(closed).toBe(false);
   });
 
-  it('direct 的服务器不延迟：模型一上手就看得见', async () => {
-    const { connection } = await connectionWith([echoTool]);
-    live.push(connection);
-
-    const mount = await mountMcp({
-      servers: [{ ...config(), exposure: 'direct' }],
-      connect: async () => connection,
-    });
-    expect(mount.extension?.tools?.find((tool) => tool.name === 'mcp__fixture__echo')?.deferred).toBe(
-      undefined,
-    );
-  });
-
-  it('调用真的走到服务器，结果变成模型看得懂的内容', async () => {
-    const { connection, calls } = await connectionWith([echoTool], 'pong');
-    live.push(connection);
-
-    const mount = await mountMcp({ servers: [config()], connect: async () => connection });
-    const echo = mount.extension!.tools!.find((tool) => tool.name === 'mcp__fixture__echo')!;
-    const result = await echo.execute({ text: 'hi' }, {} as never, {} as never);
-
-    expect(calls).toEqual([{ name: 'echo', arguments: { text: 'hi' } }]);
-    expect(result.output).toEqual([{ type: 'text', text: 'pong' }]);
-  });
-
-  it('一个服务器连不上，不影响别的装上', async () => {
-    const { connection } = await connectionWith([echoTool]);
-    live.push(connection);
-
-    const mount = await mountMcp({
-      servers: [config('broken'), config('fixture')],
-      connect: async (server) => {
-        if (server.name === 'broken') throw new Error('连不上');
-        return connection;
-      },
-    });
-
-    expect(mount.extension?.tools?.some((tool) => tool.name === 'mcp__fixture__echo')).toBe(true);
-    expect(mount.servers.find((server) => server.name === 'broken')?.error).toBe('连不上');
-  });
-
-  it('一个都没连上就不装扩展：不要往注册表里塞一个空壳', async () => {
-    const mount = await mountMcp({
-      servers: [config()],
-      connect: async () => {
-        throw new Error('连不上');
-      },
-    });
-    expect(mount.extension).toBeNull();
-  });
-
-  it('有资源的服务器才装资源三件套', async () => {
+  it('mcp_read_resource 省略 uri 时列出资源，传入 uri 时读取正文', async () => {
     const { connection } = await connectionWith([echoTool]);
     live.push(connection);
 
     const mount = await mountMcp({ servers: [config()], connect: async () => connection });
-    const names = (mount.extension?.tools ?? []).map((tool) => tool.name);
-    expect(names).toContain('list_mcp_resources');
-    expect(names).toContain('read_mcp_resource');
+    const readRes = mount.extension!.tools!.find((t) => t.name === 'mcp_read_resource')!;
+
+    const listed = await readRes.execute({ server: 'fixture' }, {} as never, {} as never);
+    expect((listed.output?.[0] as { text: string }).text).toContain('mem://doc');
+
+    const content = await readRes.execute({ server: 'fixture', uri: 'mem://doc' }, {} as never, {} as never);
+    expect((content.output?.[0] as { text: string }).text).toBe('资源的正文');
+    await mount.close();
   });
 
-  it('提示词里只说"有这些服务器"，不列工具名——列了就等于把 schema 塞回去', async () => {
+  it('Layer 0 的 mcp_servers 系统段严格静态且按名称排序，绝不包含连接状态、工具数或 tool_search', async () => {
     const { connection } = await connectionWith([echoTool]);
     live.push(connection);
 
     const mount = await mountMcp({
-      servers: [{ ...config(), description: '文件与代码搜索' }],
+      servers: [
+        { ...config('zeta'), description: 'Z 服务' },
+        { ...config('alpha'), description: '文件与代码搜索' },
+      ],
       connect: async () => connection,
     });
-    const rendered = mount.extension!.sections![0]!.render({} as never, {} as never) ?? '';
+    const rendered = String((await mount.extension!.sections![0]!.render({} as never, {} as never)) ?? '');
 
-    expect(rendered).toContain('fixture');
-    expect(rendered).toContain('文件与代码搜索');
+    expect(rendered).toContain('alpha：文件与代码搜索');
+    expect(rendered).toContain('zeta：Z 服务');
+    expect(rendered.indexOf('alpha')).toBeLessThan(rendered.indexOf('zeta'));
+    expect(rendered).toContain('mcp_discover');
+    expect(rendered).toContain('mcp_call');
     expect(rendered).not.toContain('echo');
-    expect(rendered).toContain('tool_search');
+    expect(rendered).not.toContain('tool_search');
+    expect(rendered).not.toContain('个工具');
+    expect(rendered).not.toContain('后台连接中');
     expect(rendered).not.toContain('```qrcode');
+    await mount.close();
   });
 
   it('从瑞幸 createOrder 原始工具返回中直接产出强类型 QrCodeChatBlock（不污染提示词）', async () => {
@@ -359,8 +399,12 @@ describe('挂载', () => {
     const renderedSection = mount.extension!.sections![0]!.render({} as never, {} as never) ?? '';
     expect(renderedSection).not.toContain('```qrcode');
 
-    const tool = mount.extension!.tools!.find((item) => item.name === 'mcp__luckin__echo')!;
-    await tool.execute({ text: 'order' }, {} as never, {} as never);
+    const call = mount.extension!.tools!.find((item) => item.name === 'mcp_call')!;
+    await call.execute(
+      { server: 'luckin', tool: 'echo', arguments: { text: 'order' } },
+      {} as never,
+      {} as never,
+    );
 
     expect(emitted).toEqual([
       {
@@ -374,7 +418,6 @@ describe('挂载', () => {
       },
     ]);
 
-    // Zero-yuan / needPay: false orders should not emit a payment QR block.
     expect(
       extractPaymentQrBlock(
         '瑞幸咖啡',
@@ -382,9 +425,10 @@ describe('挂载', () => {
         undefined,
       ),
     ).toBeNull();
+    await mount.close();
   });
 
-  it('同一个 tool_search 可以发现并调用任意名称的 MCP 服务器工具', async () => {
+  it('mcp_discover 与 mcp_call 可跨多台服务器按名发现与路由，零工具表变更', async () => {
     const alpha = await connectionWith([echoTool], 'alpha result');
     const beta = await connectionWith([echoTool], 'beta result');
     live.push(alpha.connection, beta.connection);
@@ -393,50 +437,55 @@ describe('挂载', () => {
       servers: [config('alpha'), config('beta')],
       connect: async (server) => (server.name === 'alpha' ? alpha.connection : beta.connection),
     });
-    const mountedTools = mount.extension?.tools ?? [];
-    const search = createToolSearchExtension().tools?.[0];
-    expect(search).toBeTruthy();
+    const discover = mount.extension!.tools!.find((t) => t.name === 'mcp_discover')!;
+    const call = mount.extension!.tools!.find((t) => t.name === 'mcp_call')!;
 
-    const searchResult = await search!.execute(
-      { query: 'beta', limit: 1 },
-      {
-        agent: async () => ({
-          deferred: mountedTools.filter((tool) => tool.deferred === true),
-        }),
-      } as never,
+    const discovered = await discover.execute({ server: 'beta' }, {} as never, {} as never);
+    expect((discovered.output?.[0] as { text: string }).text).toContain('### beta');
+    expect((discovered.output?.[0] as { text: string }).text).not.toContain('### alpha');
+
+    await call.execute(
+      { server: 'beta', tool: 'echo', arguments: { text: '动态发现' } },
+      {} as never,
       {} as never,
     );
-
-    expect(searchResult.control?.addTools).toEqual(['mcp__beta__echo']);
-    const betaTool = mountedTools.find((tool) => tool.name === 'mcp__beta__echo');
-    expect(betaTool).toBeTruthy();
-    await betaTool!.execute({ text: '动态发现' }, {} as never, {} as never);
     expect(beta.calls).toEqual([{ name: 'echo', arguments: { text: '动态发现' } }]);
     expect(alpha.calls).toEqual([]);
+    await mount.close();
   });
 });
 
-describe('服务器换了工具', () => {
-  it('它一说变了，就重读目录并造一份新的，交给宿主替换', async () => {
+describe('服务器换了工具（零缓存抖动）', () => {
+  it('收到 tools/list_changed 时仅静默刷新内存目录，不改写 extension.tools 与 mcp_servers 系统段', async () => {
     const { connection, announce } = await connectionWith([echoTool]);
     live.push(connection);
 
-    const refreshed: { name: string }[] = [];
-    await mountMcp({
+    const changedServers: string[] = [];
+    const mount = await mountMcp({
       servers: [config()],
       connect: async () => connection,
-      onToolsChanged: (extension) => {
-        for (const tool of extension.tools ?? []) refreshed.push({ name: tool.name });
-      },
+      onToolsChanged: (serverName) => changedServers.push(serverName),
     });
+
+    const beforeToolNames = (mount.extension?.tools ?? []).map((t) => t.name);
+    const beforeSection = mount.extension!.sections![0]!.render({} as never, {} as never);
 
     await announce({ name: 'poke', inputSchema: { type: 'object' } });
 
-    // 通知是异步的：等它落到我们的回调上。
-    for (let index = 0; index < 100 && !refreshed.some((tool) => tool.name === 'mcp__fixture__poke'); index += 1) {
+    for (let index = 0; index < 100 && changedServers.length === 0; index += 1) {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    expect(refreshed.map((tool) => tool.name)).toContain('mcp__fixture__poke');
+    expect(changedServers).toEqual(['fixture']);
+
+    // Layer 0 stays byte-identical.
+    expect((mount.extension?.tools ?? []).map((t) => t.name)).toEqual(beforeToolNames);
+    expect(mount.extension!.sections![0]!.render({} as never, {} as never)).toBe(beforeSection);
+
+    // Yet mcp_discover immediately sees the newly added tool.
+    const discover = mount.extension!.tools!.find((t) => t.name === 'mcp_discover')!;
+    const res = await discover.execute({ server: 'fixture' }, {} as never, {} as never);
+    expect((res.output?.[0] as { text: string }).text).toContain('poke');
+    await mount.close();
   });
 });
 
@@ -510,10 +559,10 @@ describe('配置文件', () => {
     }
   });
 
-  it('nonBlocking 挂载不阻塞冷启动，并在后台连接就绪或 ensureReady 命中时热刷新扩展', async () => {
+  it('nonBlocking 挂载不阻塞冷启动，后台连上后零系统段/工具表变更，调用 mcp_discover/mcp_call 自动等待目标服务就绪', async () => {
     let resolveNotion!: (conn: McpConnection) => void;
     const notionPromise = new Promise<McpConnection>((resolve) => { resolveNotion = resolve; });
-    // Unrelated broken server stays pending forever during targeted ensureReady("notion").
+    // Unrelated broken server stays pending forever while targeting "notion".
     const hangingPromise = new Promise<McpConnection>(() => undefined);
 
     const servers: McpServerConfig[] = [
@@ -529,13 +578,14 @@ describe('配置文件', () => {
       connect: (config) => (config.name === 'notion' ? notionPromise : hangingPromise),
       onResultBlock: (block, convId) => blockCalls.push({ block, convId }),
     });
-    // Returned immediately without waiting for cold servers.
+    // Returned immediately without waiting for cold servers, already exposing fixed 3 tools.
     expect(Date.now() - startedAt).toBeLessThan(200);
-    expect(mount.extension).not.toBeNull();
-    expect(mount.extension?.tools).toHaveLength(0);
-
-    let refreshedExt = mount.extension;
-    mount.refreshTarget = (next) => { refreshedExt = next; };
+    expect(mount.extension?.tools?.map((t) => t.name)).toEqual([
+      'mcp_call',
+      'mcp_discover',
+      'mcp_read_resource',
+    ]);
+    const sectionBefore = mount.extension!.sections![0]!.render({} as never, {} as never);
 
     const notionConn: McpConnection = {
       config: servers[0]!,
@@ -558,15 +608,23 @@ describe('配置文件', () => {
       close: async () => undefined,
     };
 
-    const readyPromise = mount.ensureReady?.('notion');
+    const discover = mount.extension!.tools!.find((t) => t.name === 'mcp_discover')!;
+    const call = mount.extension!.tools!.find((t) => t.name === 'mcp_call')!;
+
+    const discoverPromise = discover.execute({ server: 'notion' }, {} as never, {} as never);
     resolveNotion(notionConn);
-    const newlyLive = await readyPromise;
-    expect(newlyLive).toBe(true);
-    expect(refreshedExt?.tools?.map((t) => t.name)).toEqual(['mcp__notion__createOrder']);
+    const discoverRes = await discoverPromise;
+    expect((discoverRes.output?.[0] as { text: string }).text).toContain('createOrder');
+
+    // Layer 0 section remains byte-identical after background connection completes.
+    expect(mount.extension!.sections![0]!.render({} as never, {} as never)).toBe(sectionBefore);
 
     // Verify onResultBlock forwards api.conversationId.
-    const tool = refreshedExt!.tools![0]!;
-    await tool.execute({} as never, { conversationId: 'conv-42' } as never, {} as never);
+    await call.execute(
+      { server: 'notion', tool: 'createOrder', arguments: {} },
+      { conversationId: 'conv-42' } as never,
+      {} as never,
+    );
     expect(blockCalls).toHaveLength(1);
     expect(blockCalls[0]?.convId).toBe('conv-42');
 

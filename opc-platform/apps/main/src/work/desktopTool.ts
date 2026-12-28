@@ -182,7 +182,6 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
         name: 'desktop_list',
         description:
           '列出当前运行的桌面应用、可见窗口、显示器或指定应用的可访问性浮层（surfaces），自动剔除受保护黑名单应用。',
-        deferred: true,
         parameters: Type.Object({
           kind: Type.Optional(
             Type.Union([
@@ -234,7 +233,6 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
         name: 'desktop_observe',
         description:
           '读取桌面应用界面控件树或检索控件 @ref。建议先用 mode: "skeleton" 拿目录，再用 mode: "interactive" 配合 root 下钻。',
-        deferred: true,
         parameters: Type.Object({
           mode: Type.Optional(
             Type.Union([
@@ -325,7 +323,6 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
         name: 'desktop_screenshot',
         description:
           '截取指定桌面应用窗口或屏幕画面并自动压缩（默认叠加 0-1000 归一化坐标网格），便于视觉理解与 desktop_visual_act 精准定位。',
-        deferred: true,
         parameters: Type.Object({
           app: Type.Optional(Type.String({ description: '可选：仅截取指定应用窗口' })),
           windowId: Type.Optional(Type.String({ description: '可选：指定窗口 ID' })),
@@ -377,7 +374,6 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
         name: 'desktop_act',
         description:
           '对 Accessibility Snapshot 中的 @ref 执行语义交互（点击、双击、右键、选择下拉、切换勾选、展开收起、滚动、聚焦）。遇到发送/删除/支付等高风险控件会自动弹窗请求确认。',
-        deferred: true,
         parameters: Type.Object({
           action: Type.Union([
             Type.Literal('click'),
@@ -457,7 +453,6 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
         name: 'desktop_type',
         description:
           '向指定输入框 @ref（或在 hybrid 模式下向当前聚焦窗口）填入文本（支持 semantic / physical / paste 三种输入方式，可选先清空或输入后按回车）。遇到 Electron / 终端 / 富文本输入框建议传 method: "paste"。禁止用于密码、密钥、验证码或支付信息——必须改用 desktop_request_takeover。',
-        deferred: true,
         parameters: Type.Object({
           ref: Type.Optional(
             Type.String({ description: '目标输入框 @ref；省略时会在 hybrid 模式下向当前聚焦输入框粘贴' }),
@@ -548,7 +543,6 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
       defineTool({
         name: 'desktop_hotkey',
         description: '向目标桌面应用发送快捷键组合（例如 cmd+c、cmd+v、return、escape）。危险退出或发送快捷键会触发确认。',
-        deferred: true,
         parameters: Type.Object({
           combo: Type.String({ description: '按键或组合键，如 cmd+c、ctrl+v、return、escape' }),
           app: Type.Optional(Type.String({ description: '可选：目标应用名' })),
@@ -606,7 +600,6 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
         name: 'desktop_visual_act',
         description:
           '视觉坐标兜底操作（仅 hybrid 模式可用）：当自绘界面（微信/飞书/Canvas 等）缺少 @ref 时，依据 desktop_screenshot 网格直接按归一化坐标 (nx, ny: 0–1000) 或逻辑坐标 (x, y) 点击、双击、右键、悬停、拖拽或滚动。',
-        deferred: true,
         parameters: Type.Object({
           action: Type.Union([
             Type.Literal('click'),
@@ -721,7 +714,6 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
         name: 'desktop_batch',
         description:
           '单次调用顺序执行多步已知桌面操作（最多 15 步），并可选自动附带最新交互快照，大幅减少模型往返耗时。hybrid 模式下支持无 ref 的聚焦输入与 action: "paste"（适用于 Electron/终端/富文本输入框）。',
-        deferred: true,
         parameters: Type.Object({
           steps: Type.Array(
             Type.Object({
@@ -896,7 +888,6 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
       defineTool({
         name: 'desktop_app',
         description: '管理桌面应用与窗口生命周期：启动应用、聚焦前置窗口、调整尺寸位置、最小化/最大化或关闭应用。',
-        deferred: true,
         parameters: Type.Object({
           action: Type.Union([
             Type.Literal('launch'),
@@ -993,7 +984,6 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
       defineTool({
         name: 'desktop_clipboard',
         description: '读取或写入系统剪贴板文本（常用于稳定粘贴长段落、代码或中文消息到桌面软件输入框）。',
-        deferred: true,
         parameters: Type.Object({
           action: Type.Union([Type.Literal('get'), Type.Literal('set')]),
           text: Type.Optional(Type.String({ description: 'action 为 set 时写入剪贴板的文本' })),
@@ -1020,7 +1010,6 @@ export function createDesktopToolExtension(deps: DesktopToolDeps) {
         name: 'desktop_request_takeover',
         description:
           '当桌面软件遇到账号登录、扫码、短信验证码、人机校验、付款确认或需要人工把关的操作时调用。将在聊天里展示当前画面截图并暂停，等待用户在真实桌面完成并点「我已完成，继续执行」后恢复返回最新快照。',
-        deferred: true,
         parameters: Type.Object({
           reason: Type.String({ description: '简短标题，例如「需要扫码登录微信桌面端」或「请确认是否发送该邮件」' }),
           instructions: Type.String({ description: '给用户的 1-3 句清晰指引' }),

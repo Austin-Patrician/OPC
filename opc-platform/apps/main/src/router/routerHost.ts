@@ -41,6 +41,7 @@ import { RouterSession } from "./routerSession";
 import { createRouterTraceExtension, RouterTraceCollector } from "./routerTrace";
 import { openRouterStorage } from "./routerStorage";
 import { createRouterTools, type LineSummary } from "./routerTools";
+import { RouterContextDeltaTracker, type RouterDeltaPersistedState, type RouterDynamicContextBlocks } from "./routerContextDelta";
 import type { AssistantToolsService } from "../assistant/assistantTools";
 import type { ChannelStore } from "../channels/store";
 import {
@@ -59,7 +60,10 @@ import {
   formatReportStatusTag,
   summarizeThreadLatestActivity,
 } from "./routerRecallFormat";
-import type { RouterWorkerCapability } from "./routerCapabilities";
+import {
+  renderRouterMcpAlerts,
+  type RouterWorkerCapability,
+} from "./routerCapabilities";
 import type { RealtimeFlowService } from "../realtime/service";
 
 /**
@@ -152,7 +156,6 @@ export interface RouterHostDeps {
     updatedOutputs?: TaskContract["outputs"];
     acceptance?: TaskContract["acceptance"];
     attachments?: ChatAttachmentRef[];
-    toolHints?: string[];
   }) => Promise<
     | { ok: true; threadId: string; taskId: string | null; workerId?: string; mode: "append" | "pivot" | "steered" }
     | { ok: false; reason: string }
@@ -629,7 +632,6 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
       threads.retireWorker(worker.id);
       deps.onWorkerRetired?.(worker.id);
     }
-    void session.collapseThreadTurns(threadId, summary, { minUsageRatio: 0.35 });
     return { ok: true };
   };
 
@@ -683,7 +685,6 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
     });
     if (result.ok) {
       openedLineThisTurn = true;
-      session.noteThreadTouched(result.threadId);
     }
     return result;
   };
@@ -805,7 +806,6 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
         recall,
         lines,
         steerLine: async (threadId, note, options) => {
-          session.noteThreadTouched(threadId);
           const mergedOptions =
             activeInputAttachments.length > 0
               ? { ...options, attachments: [...activeInputAttachments] }
@@ -827,7 +827,6 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
         },
         continueLine: deps.continueLine
           ? async (input) => {
-              session.noteThreadTouched(input.threadId);
               deps.onActivity?.("delegating");
               const result = await deps.continueLine!(
                 activeInputAttachments.length > 0
@@ -845,26 +844,13 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
           : undefined,
         abortLine: deps.abortLine
           ? async (threadId, reason, options) => {
-              session.noteThreadTouched(threadId);
               const result = await deps.abortLine!(threadId, reason, options);
               if (result.ok) {
                 handledAsyncActionThisTurn = true;
-                void session.collapseThreadTurns(threadId, `已中止：${reason}`, { minUsageRatio: 0.35 });
               }
               return result;
             }
           : undefined,
-        rulesSection: () => {
-          const items = rules();
-          if (items.length === 0) return undefined;
-          return [
-            `## 工作台的规矩（${items.length}，长期有效）`,
-            ...items.map((item) => `- ${item}`),
-          ].join("\n");
-        },
-        standingSection: () => standingBlock(),
-        // Active-lines board is injected per-turn in `deliver()` rather than inside the
-        // system prompt so volatile thread status/trace updates never bust LLM prompt prefix caching.
         askUser,
         closeLine,
         remember,
@@ -920,7 +906,7 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
       ? gate(events)
       : keepAll(events);
 
-  /** 工作台的规矩：Router 也得知道这些，否则"规矩"只有干活的人知道。 */
+  /** 工作台的规矩：与记忆、偏好、日期、MCP 告警一起通过 Layer 2 指纹增量同步注入。 */
   const rules = (): string[] =>
     deps.facts
       ? deps.facts
@@ -928,38 +914,93 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
           .map((fact) => fact.statement)
       : [];
 
-  /**
-   * 常驻个人画像与长期铁律：直接由 Markdown 记忆目录与用户回复设置拼装，每轮在场。
-   */
-  const standingBlock = (): string | undefined => {
+  const ROUTER_DELTA_SETTING_KEY = "router.context.delta_state";
+  const contextDelta = new RouterContextDeltaTracker({
+    read: (): RouterDeltaPersistedState | null => {
+      try {
+        const row = deps.db
+          .prepare("SELECT value FROM app_setting WHERE key = ?")
+          .get(ROUTER_DELTA_SETTING_KEY) as { value?: string } | undefined;
+        if (!row?.value) return null;
+        const parsed = JSON.parse(row.value) as RouterDeltaPersistedState;
+        return parsed && typeof parsed.baselineKey === "string" && parsed.hashes
+          ? parsed
+          : null;
+      } catch {
+        return null;
+      }
+    },
+    write: (state: RouterDeltaPersistedState) => {
+      try {
+        deps.db
+          .prepare(
+            "INSERT INTO app_setting (key, value, updated_at) VALUES (?, ?, ?) " +
+              "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+          )
+          .run(ROUTER_DELTA_SETTING_KEY, JSON.stringify(state), Date.now());
+      } catch {
+        // Ignore persistence errors in lightweight test DBs lacking app_setting.
+      }
+    },
+  });
+
+  const buildDynamicContextBlocks = async (): Promise<RouterDynamicContextBlocks> => {
     const preferences = deps.personalPreferences?.();
-    if (deps.memoryStore) {
-      return deps.memoryStore.renderRouterStandingBlock(preferences, {
-        platform: process.platform,
-      });
+    const memoryParts = deps.memoryStore
+      ? deps.memoryStore.renderRouterDynamicBlocks(preferences, {
+          platform: process.platform,
+        })
+      : (() => {
+          const prefs = (() => {
+            if (!preferences) return undefined;
+            const tone: Record<string, string> = {
+              friendly: "友好自然",
+              balanced: "自然平衡",
+              professional: "专业正式",
+            };
+            const detail: Record<string, string> = {
+              concise: "优先简洁，先给结论",
+              balanced: "详略适中",
+              detailed: "尽量充分展开并解释依据",
+            };
+            const lines = [
+              `## 回复偏好（设置）`,
+              ...(preferences.assistantName?.trim()
+                ? [`- 你的名称/自称：${preferences.assistantName.trim()}。`]
+                : []),
+              `- 回复偏好：语气${tone[preferences.tone] ?? tone.balanced}；详略${detail[preferences.detail] ?? detail.balanced}。`,
+            ];
+            if (preferences.instructions.trim()) {
+              lines.push(`- 补充回复要求：${preferences.instructions.trim()}`);
+            }
+            return lines.join("\n");
+          })();
+          return { ...(prefs ? { prefs } : {}) };
+        })();
+
+    const ruleItems = rules();
+    const facts =
+      ruleItems.length > 0
+        ? [
+            `## 工作台的规矩（${ruleItems.length}，长期有效）`,
+            ...ruleItems.map((item) => `- ${item}`),
+          ].join("\n")
+        : undefined;
+
+    let mcpAlerts: string | undefined;
+    if (deps.workerCapabilities) {
+      try {
+        mcpAlerts = renderRouterMcpAlerts(await deps.workerCapabilities());
+      } catch {
+        // Best-effort transient alert reading.
+      }
     }
-    if (!preferences) return undefined;
-    const tone: Record<string, string> = {
-      friendly: "友好自然",
-      balanced: "自然平衡",
-      professional: "专业正式",
+
+    return {
+      ...memoryParts,
+      ...(facts ? { facts } : {}),
+      ...(mcpAlerts ? { mcpAlerts } : {}),
     };
-    const detail: Record<string, string> = {
-      concise: "优先简洁，先给结论",
-      balanced: "详略适中",
-      detailed: "尽量充分展开并解释依据",
-    };
-    const lines = [
-      `## 回复偏好（设置）`,
-      ...(preferences.assistantName?.trim()
-        ? [`- 你的名称/自称：${preferences.assistantName.trim()}。`]
-        : []),
-      `- 回复偏好：语气${tone[preferences.tone] ?? tone.balanced}；详略${detail[preferences.detail] ?? detail.balanced}。`,
-    ];
-    if (preferences.instructions.trim()) {
-      lines.push(`- 补充回复要求：${preferences.instructions.trim()}`);
-    }
-    return lines.join("\n");
   };
 
   /** Live active-lines board attached per-turn (keeps system prompt prefix cacheable). */
@@ -1044,8 +1085,16 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
         ok: true,
       });
       try {
+        const baselineKey = await session.activeBaselineKey().catch(() => "empty");
+        const delta = contextDelta.prepare(baselineKey, await buildDynamicContextBlocks());
         const board = buildActiveLinesBoard();
-        let directText = (await session.deliver(board ? `${board}\n\n${text}` : text)).trim();
+        const turnPayload = [delta.prefix, board, text].filter(Boolean).join("\n\n");
+        let directText = (await session.deliver(turnPayload)).trim();
+        delta.commit();
+        if (baselineKey === "empty") {
+          const settledKey = await session.activeBaselineKey().catch(() => "empty");
+          contextDelta.bindBaselineKey(settledKey);
+        }
         const canSettleByReaction = reactedThisTurn && !activeTurnHasReports;
         if (
           shouldRepairMissingReply(
@@ -1325,6 +1374,7 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
         await deps.memoryReflector?.flushBeforeCompact();
       }
       const res = await session.resetTopic(normalized.handoff);
+      if (res.ok) contextDelta.reset();
       traceCollector.setPhase("idle", { error: null });
       traceCollector.record({
         kind: "lifecycle",
@@ -1536,12 +1586,9 @@ async function openRouterHarness(
         ? {
             settings: () => ({
               compaction: getCachedRouterCompaction(),
-              stream: { cacheRetention: "short" as const },
             }),
           }
-        : {
-            settings: { stream: { cacheRetention: "short" as const } },
-          }),
+        : {}),
       env: ({ cwd }: { cwd?: string }) => {
         const resolvedCwd = cwd ?? deps.workspaceDir;
         let cached = envCache.get(resolvedCwd);

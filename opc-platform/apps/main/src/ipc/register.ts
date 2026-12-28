@@ -110,7 +110,7 @@ import {
   loginMcp,
   submitMcpLoginRedirectUrl,
 } from "../mcp/auth";
-import type { McpAuthMode, McpExposure, McpServerConfig } from "../mcp/contract";
+import type { McpAuthMode, McpServerConfig } from "../mcp/contract";
 import type { ModelConfigService } from "../models/modelConfigService";
 import type { DecisionService } from "../models/decisionService";
 import type { SpeechService } from "../models/speechService";
@@ -698,7 +698,12 @@ export function registerIpc({
     if (!next || typeof next !== "object")
       throw new Error("runtime:setShellExecution 参数非法");
     const raw = next as { windowsMode?: unknown };
-    if (raw.windowsMode !== 'ask' && raw.windowsMode !== 'auto' && raw.windowsMode !== 'disabled') {
+    if (
+      raw.windowsMode !== 'safe-auto' &&
+      raw.windowsMode !== 'ask' &&
+      raw.windowsMode !== 'auto' &&
+      raw.windowsMode !== 'disabled'
+    ) {
       throw new Error("runtime:setShellExecution windowsMode 非法");
     }
     shellExecution.set({ windowsMode: raw.windowsMode });
@@ -3138,17 +3143,10 @@ function draftToMcpConfig(raw: unknown): {
   const target = typeof draft.target === "string" ? draft.target.trim() : "";
   if (!target) throw new Error("填一个命令或一个地址");
 
-  const exposure: McpExposure | undefined =
-    draft.exposure === "deferred" ||
-    draft.exposure === "direct" ||
-    draft.exposure === "hidden"
-      ? draft.exposure
-      : undefined;
   const common = {
     name,
     ...(draft.enabled === false ? { enabled: false } : {}),
     ...(draft.autoApprove === true ? { autoApprove: true } : {}),
-    ...(exposure ? { exposure } : {}),
     ...(typeof draft.description === "string" && draft.description.trim()
       ? { description: draft.description.trim() }
       : {}),

@@ -2,11 +2,10 @@ import { describe, expect, it } from 'vitest';
 import type { AgentCapability, CapabilityExtension, CapabilityTool } from '@opc/shared/ipc';
 import { distinctToolNames, groupExtensions } from './grouping';
 
-const tool = (name: string, extension: string, deferred = false): CapabilityTool => ({
+const tool = (name: string, extension: string): CapabilityTool => ({
   name,
   description: `${name} does things.`,
   extension,
-  deferred,
 });
 
 const extension = (name: string, overrides: Partial<CapabilityExtension> = {}): CapabilityExtension => ({
@@ -73,7 +72,7 @@ describe('groupExtensions', () => {
         [extension('coding-tools'), extension('opc.mcp'), extension('pi.custom-ext')],
         [
           tool('read', 'coding-tools'),
-          tool('github__search', 'opc.mcp', true),
+          tool('mcp_call', 'opc.mcp'),
           tool('custom_op', 'pi.custom-ext'),
         ],
       ),

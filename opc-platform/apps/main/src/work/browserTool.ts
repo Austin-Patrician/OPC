@@ -80,6 +80,40 @@ function hasInteractiveSnapshotRefs(text: string): boolean {
   return /@e\d+\b/.test(text) || /\[ref=e\d+\]/i.test(text);
 }
 
+function countInteractiveSnapshotRefs(text: string | undefined): number {
+  if (!text) return 0;
+  const matches = text.match(/@e\d+\b|\[ref=e\d+\]/gi);
+  return matches ? matches.length : 0;
+}
+
+function buildWaitArgs(args: {
+  value?: string;
+  ms?: number;
+  selector?: string;
+  state?: 'visible' | 'hidden' | 'attached' | 'detached';
+  text?: string;
+  url?: string;
+  load?: 'load' | 'domcontentloaded' | 'networkidle';
+}): string[] {
+  if (args.text?.trim()) return ['--text', args.text.trim()];
+  if (args.url?.trim()) return ['--url', args.url.trim()];
+  if (args.load) return ['--load', args.load];
+  if (args.selector?.trim()) {
+    return [args.selector.trim(), ...(args.state ? ['--state', args.state] : [])];
+  }
+  if (typeof args.ms === 'number' && Number.isFinite(args.ms) && args.ms > 0) {
+    return [String(Math.floor(args.ms))];
+  }
+  const raw = args.value?.trim() ?? '';
+  if (!raw) return ['1000'];
+  const flagMatch = raw.match(/^(--(?:text|url|load|fn))\s+(.+)$/i);
+  if (flagMatch?.[1] && flagMatch[2]) {
+    const val = flagMatch[2].trim().replace(/^["']|["']$/g, '');
+    return [flagMatch[1].toLowerCase(), val];
+  }
+  return [raw];
+}
+
 const STALL_VISUAL_NOTICE =
   '\n\n[防空转提示] 检测到当前页面缺少可交互元素或连续多次停留在同一页面未推进，已附带当前最新画面截图。如果画面显示登录弹窗、扫码二维码、手机/短信验证码或安全验证拦截，请立即调用 browser_request_takeover 将二维码或操作交由用户审批，切勿继续点击、重复快照或等待。';
 
@@ -132,9 +166,14 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
     }
     return state;
   };
-  const resetTaskStall = (taskKey: string, url = '') => {
+  const resetTaskStall = (taskKey: string, url = '', snapshotText = '') => {
     const state = getAutoState(taskKey);
-    state.stall = { url, lastSnapshotFp: '', count: 0, lastScreenshotCount: -1 };
+    state.stall = {
+      url,
+      lastSnapshotFp: snapshotText ? snapshotFingerprint(snapshotText) : '',
+      count: 0,
+      lastScreenshotCount: -1,
+    };
   };
   const readInlineImage = async (
     filePath?: string,
@@ -182,7 +221,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
     }
 
     let forceVisual = false;
-    if (input.tool === 'snapshot') {
+    if (input.tool === 'snapshot' || input.snapshotText !== undefined) {
       const snap = input.snapshotText ?? input.text;
       const fp = snapshotFingerprint(snap);
       if (!hasInteractiveSnapshotRefs(snap)) {
@@ -192,6 +231,7 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
       } else if (stall.lastSnapshotFp && fp === stall.lastSnapshotFp) {
         stall.count += 1;
       } else {
+        // Real DOM/AXTree progress on same-URL SPAs (tabs, accordions, modals) resets stall counter.
         stall.count = 0;
         stall.lastSnapshotFp = fp;
         stall.lastScreenshotCount = -1;
@@ -415,6 +455,17 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
       }
       return null;
     }
+    // Public content-rich pages (>=25 interactive refs) that merely display a header/sidebar login box
+    // must NOT falsely interrupt the workflow unless the URL itself is an auth route, captcha, or QR gate.
+    if (
+      !input.forceKind &&
+      !gate.isAuthUrl &&
+      gate.kind !== 'captcha' &&
+      !gate.hasQrHint &&
+      countInteractiveSnapshotRefs(input.snapshotText) >= 25
+    ) {
+      return null;
+    }
 
     let resolvedUrl = input.url;
     if (!resolvedUrl) {
@@ -473,17 +524,21 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
         [
           '## Personal Agent 真实浏览器操作规范',
           '当前工作台运行的是真实桌面浏览器（带持久化登录态或直连用户日常 Chrome 专属标签页）：',
-          '1. **高效合并**：打开页面后先用 `browser_snapshot` 获取 `@e...` ref；多步填表/点击尽量使用 `browser_batch` 在 1 次调用内串行执行并带回最新快照。搜索框或 SPA 富文本输入请优先使用 `browser_type`（触发真实按键事件）。',
-          '2. **账号注册 / 登录 / 扫码 / 验证码 / 支付（严禁猜密码或强行绕过）**：`browser_request_takeover` 已直接挂载无需额外检索。一旦页面或截图出现未登录态、二维码登录、短信/邮箱验证码、人机校验（CAPTCHA）、账号注册最后确认或支付环节，**立即调用 `browser_request_takeover`**（切勿反复点登录、刷新或猜测密码空转）。如果用户取消接管或连续两次仍停留在登录页，立即如实汇报停止尝试。',
+          '1. **一步动作即观测（减少回合数）**：`browser_open`、`browser_click`、`browser_navigate`、`browser_frame`、`browser_tabs(new/switch)` 与 `browser_batch` 默认都会**直接附带最新 URL 与紧凑交互快照**，执行后无需再额外调用一次 `browser_snapshot`。',
+          '2. **优先合并与精准定位**：多步已知填表/点击尽量合并为 1 次 `browser_batch`；按文本/role/placeholder 快速定位可用 `browser_find`；同页小改动复查可用 `browser_snapshot({ delta: true })` 或 `selector` 缩小范围；搜索框或 SPA 富文本优先 `browser_type`；遇 `confirm/prompt` 弹窗用 `browser_dialog`，遇嵌套 iframe 用 `browser_frame`，遇 Canvas/非 ARIA 控件先截图再 `browser_mouse`。',
+          '3. **账号注册 / 登录 / 扫码 / 验证码 / 支付（严禁猜密码或强行绕过）**：`browser_request_takeover` 已直接挂载无需额外检索。一旦页面或截图出现未登录态、二维码登录、短信/邮箱验证码、人机校验（CAPTCHA）、账号注册最后确认或支付环节，**立即调用 `browser_request_takeover`**（切勿反复点登录、刷新或猜测密码空转）。如果用户取消接管或连续两次仍停留在登录页，立即如实汇报停止尝试。',
         ].join('\n'),
       ),
     ],
     tools: [
       defineTool({
         name: 'browser_open',
-        description: '在真实浏览器（或当前连接会话的专属标签页）中打开网页。未在允许域名列表时需先经用户审批。',
-        deferred: true,
-        parameters: Type.Object({ url: Type.String({ description: '要打开的完整 URL' }) }),
+        description:
+          '在真实浏览器（或当前连接会话的专属标签页）中打开网页。默认直接附带当前页面 URL 与紧凑交互元素快照（observe=true），无需再额外调用 browser_snapshot。',
+        parameters: Type.Object({
+          url: Type.String({ description: '要打开的完整 URL' }),
+          observe: Type.Optional(Type.Boolean({ description: '打开后是否同步返回紧凑交互快照，默认 true' })),
+        }),
         execute: async (args, api, context?: Context): Promise<ToolExecutionResult> => {
           const convId = api?.conversationId;
           const settings = deps.broker.settings();
@@ -511,9 +566,15 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
             return fail(`打开网页 ${args.url} 需要用户审批。`);
           }
           try {
-            const result = await deps.broker.open(current, args.url, { allowUnlisted: approved });
+            const useObserve = args.observe !== false && typeof deps.broker.commandWithObserve === 'function';
+            const result = useObserve
+              ? await deps.broker.commandWithObserve(current, 'open', [args.url], { allowUnlisted: approved })
+              : await deps.broker.open(current, args.url, { allowUnlisted: approved });
             if (!result.ok) return fail(result.text);
-            let landedUrl = extractCurrentUrl(result.text);
+            const detailUrl = typeof result.details?.url === 'string' ? result.details.url : undefined;
+            const detailSnap =
+              typeof result.details?.snapshotText === 'string' ? result.details.snapshotText : undefined;
+            let landedUrl = detailUrl ?? extractCurrentUrl(result.text);
             if (!landedUrl && authEnforcementEnabled()) {
               const urlRes = await deps.broker.command(current, 'get', ['url']).catch(() => undefined);
               landedUrl = urlRes?.ok ? extractCurrentUrl(urlRes.text) : undefined;
@@ -521,12 +582,13 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
             const gateResult = await maybeAutoEnforceAuthGate({
               current,
               url: landedUrl ?? args.url,
+              ...(detailSnap ? { snapshotText: detailSnap } : {}),
               sourceTool: 'browser_open',
               signal: context?.abortSignal,
               conversationId: convId,
             });
             if (gateResult) return gateResult;
-            resetTaskStall(current.taskId, landedUrl ?? args.url);
+            resetTaskStall(current.taskId, landedUrl ?? args.url, detailSnap ?? '');
             return { output: [{ type: 'text', text: result.text }] };
           } catch (error) {
             return fail(error instanceof Error ? error.message : String(error));
@@ -536,18 +598,33 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
 
       defineTool({
         name: 'browser_snapshot',
-        description: '读取当前网页的 Accessibility Snapshot（默认仅交互元素，可用 interactiveOnly: false 查看全树）及 @ref。',
-        deferred: true,
-        parameters: Type.Object({ interactiveOnly: Type.Optional(Type.Boolean()) }),
+        description:
+          '读取当前网页的 Accessibility Snapshot（默认紧凑交互模式 `-i -c`）及 @ref。支持 selector 局部裁剪、depth 限制深度、urls 附带链接，以及 delta 仅返回相对上次的变化量。',
+        parameters: Type.Object({
+          interactiveOnly: Type.Optional(Type.Boolean({ description: '是否仅返回交互元素，默认 true' })),
+          compact: Type.Optional(Type.Boolean({ description: '是否启用紧凑模式移除空结构节点，默认 true' })),
+          depth: Type.Optional(Type.Integer({ minimum: 1, maximum: 20, description: '限制快照树最大深度' })),
+          selector: Type.Optional(Type.String({ description: '仅抓取指定 CSS 选择器子树（如 "#main"）' })),
+          urls: Type.Optional(Type.Boolean({ description: '是否在链接元素上附带 href URL' })),
+          delta: Type.Optional(Type.Boolean({ description: '仅返回相对上次快照的增量差异（大幅节省 token）' })),
+          full: Type.Optional(Type.Boolean({ description: '配合 delta 强制刷新完整基线' })),
+        }),
         execute: async (args, api, context?: Context): Promise<ToolExecutionResult> => {
           const convId = api?.conversationId;
           const current = session(convId);
           try {
-            const result = await deps.broker.command(
-              current,
-              'snapshot',
-              args.interactiveOnly === false ? [] : ['-i'],
-            );
+            const snapArgs: string[] = [];
+            if (args.interactiveOnly !== false) snapArgs.push('-i');
+            if (args.compact !== false) snapArgs.push('-c');
+            if (args.urls === true) snapArgs.push('-u');
+            if (typeof args.depth === 'number' && Number.isFinite(args.depth) && args.depth > 0) {
+              snapArgs.push('-d', String(Math.floor(args.depth)));
+            }
+            if (args.selector?.trim()) snapArgs.push('-s', args.selector.trim());
+            if (args.delta === true) snapArgs.push('--delta');
+            if (args.full === true) snapArgs.push('--full');
+
+            const result = await deps.broker.command(current, 'snapshot', snapArgs);
             if (!result.ok) return fail(result.text);
             const currentUrl =
               extractCurrentUrl(result.text) ??
@@ -582,7 +659,6 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
       defineTool({
         name: 'browser_read',
         description: '读取当前页面的正文文本或 URL。',
-        deferred: true,
         parameters: Type.Object({ target: Type.Optional(Type.Union([Type.Literal('text'), Type.Literal('url')])) }),
         execute: async (args, api): Promise<ToolExecutionResult> => {
           const current = session(api?.conversationId);
@@ -608,11 +684,13 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
 
       defineTool({
         name: 'browser_click',
-        description: '点击当前 Accessibility Snapshot 中的元素 ref（例如 @e1）。提交、发送、购买、删除等副作用动作需审批。',
-        deferred: true,
+        description:
+          '点击当前 Accessibility Snapshot 中的元素 ref（例如 @e1）。默认同步返回点击后的 URL 与紧凑交互快照（observe=true），无需再额外调用 browser_snapshot。提交、支付、删除等高副作用动作需审批。',
         parameters: Type.Object({
           ref: Type.String({ description: '例如 @e1' }),
           consequential: Type.Optional(Type.Boolean()),
+          observe: Type.Optional(Type.Boolean({ description: '点击后是否同步返回紧凑交互快照，默认 true' })),
+          delta: Type.Optional(Type.Boolean({ description: '配合 observe 使用增量快照' })),
         }),
         execute: async (args, api, context?: Context): Promise<ToolExecutionResult> => {
           const convId = api?.conversationId;
@@ -636,14 +714,34 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
             return fail('此点击需要用户审批。');
           }
           try {
-            const result = await deps.broker.command(current, 'click', [args.ref]);
+            const useObserve = args.observe !== false && typeof deps.broker.commandWithObserve === 'function';
+            const result = useObserve
+              ? await deps.broker.commandWithObserve(current, 'click', [args.ref], {
+                  ...(args.delta ? { delta: true } : {}),
+                })
+              : await deps.broker.command(current, 'click', [args.ref]);
             if (!result.ok) return fail(result.text);
             const authRedirectUrl =
               typeof result.details?.authRedirectUrl === 'string' ? result.details.authRedirectUrl : undefined;
+            const observedUrl = typeof result.details?.url === 'string' ? result.details.url : undefined;
+            const observedSnap =
+              typeof result.details?.snapshotText === 'string' ? result.details.snapshotText : undefined;
+
             if (authRedirectUrl) {
               const gateResult = await maybeAutoEnforceAuthGate({
                 current,
                 url: authRedirectUrl,
+                ...(observedSnap ? { snapshotText: observedSnap } : {}),
+                sourceTool: 'browser_click',
+                signal: context?.abortSignal,
+                conversationId: convId,
+              });
+              if (gateResult) return gateResult;
+            } else if (observedSnap) {
+              const gateResult = await maybeAutoEnforceAuthGate({
+                current,
+                ...(observedUrl ? { url: observedUrl } : {}),
+                snapshotText: observedSnap,
                 sourceTool: 'browser_click',
                 signal: context?.abortSignal,
                 conversationId: convId,
@@ -680,6 +778,8 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
               current,
               tool: 'click',
               text: result.text,
+              ...(observedUrl ? { url: observedUrl } : {}),
+              ...(observedSnap !== undefined ? { snapshotText: observedSnap } : {}),
             });
           } catch (error) {
             return fail(error instanceof Error ? error.message : String(error));
@@ -690,7 +790,6 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
       defineTool({
         name: 'browser_hover',
         description: '将鼠标悬停到指定元素 ref，用于展开下拉菜单或查看悬浮提示。',
-        deferred: true,
         parameters: Type.Object({ ref: Type.String({ description: '例如 @e2' }) }),
         execute: async (args, api): Promise<ToolExecutionResult> => {
           try {
@@ -705,7 +804,6 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
       defineTool({
         name: 'browser_select',
         description: '选择当前页面下拉框的选项。',
-        deferred: true,
         parameters: Type.Object({ ref: Type.String(), value: Type.String() }),
         execute: async (args, api): Promise<ToolExecutionResult> => {
           try {
@@ -725,7 +823,6 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
       defineTool({
         name: 'browser_fill',
         description: '清空并填写非敏感表单字段。密码、支付信息、验证码和密钥必须改用 browser_request_takeover 由用户在真实窗口中填写。',
-        deferred: true,
         parameters: Type.Object({
           ref: Type.String(),
           value: Type.String(),
@@ -768,7 +865,6 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
       defineTool({
         name: 'browser_type',
         description: '使用真实键盘按键事件向元素逐字输入（适用于搜索框联想、Rich Input、React/Vue 受控组件）。同样禁止填写敏感凭据。',
-        deferred: true,
         parameters: Type.Object({
           ref: Type.String({ description: '目标输入框 ref' }),
           value: Type.String({ description: '要输入的文本' }),
@@ -810,12 +906,20 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
 
       defineTool({
         name: 'browser_press',
-        description: '在当前页面发送键盘按键（例如 Enter、Tab、Escape、Control+a）。',
-        deferred: true,
-        parameters: Type.Object({ key: Type.String() }),
+        description: '在当前页面发送键盘按键（例如 Enter、Tab、Escape、Control+a）。按 Enter 时默认返回最新紧凑快照。',
+        parameters: Type.Object({
+          key: Type.String(),
+          observe: Type.Optional(Type.Boolean({ description: '按键后是否同步返回紧凑快照（Enter 默认 true）' })),
+        }),
         execute: async (args, api): Promise<ToolExecutionResult> => {
+          const current = session(api?.conversationId);
           try {
-            const result = await deps.broker.command(session(api?.conversationId), 'press', [args.key]);
+            const shouldObserve =
+              (args.observe === true || (args.observe === undefined && /^enter$/i.test(args.key.trim()))) &&
+              typeof deps.broker.commandWithObserve === 'function';
+            const result = shouldObserve
+              ? await deps.broker.commandWithObserve(current, 'press', [args.key])
+              : await deps.broker.command(current, 'press', [args.key]);
             return result.ok ? { output: [{ type: 'text', text: result.text }] } : fail(result.text);
           } catch (error) {
             return fail(error instanceof Error ? error.message : String(error));
@@ -826,7 +930,6 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
       defineTool({
         name: 'browser_scroll',
         description: '滚动当前页面。',
-        deferred: true,
         parameters: Type.Object({
           direction: Type.Optional(Type.Union([Type.Literal('up'), Type.Literal('down')])),
           amount: Type.Optional(Type.Integer()),
@@ -846,14 +949,14 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
 
       defineTool({
         name: 'browser_tabs',
-        description: '列出、新建、切换或关闭当前浏览器会话中的标签页。',
-        deferred: true,
+        description: '列出、新建、切换或关闭当前浏览器会话中的标签页。新建或切换时默认带回目标页紧凑快照。',
         parameters: Type.Object({
           action: Type.Optional(
             Type.Union([Type.Literal('list'), Type.Literal('new'), Type.Literal('switch'), Type.Literal('close')]),
           ),
           target: Type.Optional(Type.String()),
           url: Type.Optional(Type.String()),
+          observe: Type.Optional(Type.Boolean({ description: 'new/switch 后是否返回紧凑快照，默认 true' })),
         }),
         execute: async (args, api, context?: Context): Promise<ToolExecutionResult> => {
           const convId = api?.conversationId;
@@ -889,7 +992,13 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
             if (!allowUnlisted) return fail('打开新标签页需要用户审批。');
           }
           try {
-            const result = await deps.broker.command(current, command[0]!, command.slice(1), { allowUnlisted });
+            const useObserve =
+              (action === 'new' || action === 'switch') &&
+              args.observe !== false &&
+              typeof deps.broker.commandWithObserve === 'function';
+            const result = useObserve
+              ? await deps.broker.commandWithObserve(current, command[0]!, command.slice(1), { allowUnlisted })
+              : await deps.broker.command(current, command[0]!, command.slice(1), { allowUnlisted });
             return result.ok ? { output: [{ type: 'text', text: result.text }] } : fail(result.text);
           } catch (error) {
             return fail(error instanceof Error ? error.message : String(error));
@@ -899,13 +1008,31 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
 
       defineTool({
         name: 'browser_wait',
-        description: '等待页面元素出现或等待指定毫秒数。',
-        deferred: true,
-        parameters: Type.Object({ value: Type.String() }),
+        description:
+          '等待指定毫秒数、页面元素状态、文本出现、URL 匹配或页面加载状态（load / domcontentloaded / networkidle）。',
+        parameters: Type.Object({
+          value: Type.Optional(Type.String({ description: '兼容旧参数：毫秒数或选择器' })),
+          ms: Type.Optional(Type.Integer({ minimum: 50, maximum: 30_000, description: '等待毫秒数' })),
+          selector: Type.Optional(Type.String({ description: '等待出现或变更的 CSS 选择器 / @ref' })),
+          state: Type.Optional(
+            Type.Union([
+              Type.Literal('visible'),
+              Type.Literal('hidden'),
+              Type.Literal('attached'),
+              Type.Literal('detached'),
+            ]),
+          ),
+          text: Type.Optional(Type.String({ description: '等待页面出现指定文本片段' })),
+          url: Type.Optional(Type.String({ description: '等待 URL 匹配模式（如 "**/dashboard"）' })),
+          load: Type.Optional(
+            Type.Union([Type.Literal('load'), Type.Literal('domcontentloaded'), Type.Literal('networkidle')]),
+          ),
+        }),
         execute: async (args, api): Promise<ToolExecutionResult> => {
           const current = session(api?.conversationId);
           try {
-            const result = await deps.broker.command(current, 'wait', [args.value]);
+            const waitArgs = buildWaitArgs(args);
+            const result = await deps.broker.command(current, 'wait', waitArgs);
             if (!result.ok) return fail(result.text);
             return await withStallVisualFallback({
               current,
@@ -919,10 +1046,204 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
       }),
 
       defineTool({
+        name: 'browser_navigate',
+        description: '浏览器后退（back）、前进（forward）或刷新页面（reload），默认返回最新紧凑快照。',
+        parameters: Type.Object({
+          action: Type.Union([Type.Literal('back'), Type.Literal('forward'), Type.Literal('reload')]),
+          observe: Type.Optional(Type.Boolean({ description: '是否同步返回最新紧凑快照，默认 true' })),
+        }),
+        execute: async (args, api): Promise<ToolExecutionResult> => {
+          const current = session(api?.conversationId);
+          try {
+            const useObserve = args.observe !== false && typeof deps.broker.commandWithObserve === 'function';
+            const result = useObserve
+              ? await deps.broker.commandWithObserve(current, args.action, [])
+              : await deps.broker.command(current, args.action, []);
+            if (!result.ok) return fail(result.text);
+            const url = typeof result.details?.url === 'string' ? result.details.url : '';
+            const snap = typeof result.details?.snapshotText === 'string' ? result.details.snapshotText : '';
+            resetTaskStall(current.taskId, url, snap);
+            return { output: [{ type: 'text', text: result.text }] };
+          } catch (error) {
+            return fail(error instanceof Error ? error.message : String(error));
+          }
+        },
+      }),
+
+      defineTool({
+        name: 'browser_dialog',
+        description: '处理浏览器原生弹窗（alert / confirm / prompt）：查询状态、确认（可带输入文本）或取消。',
+        parameters: Type.Object({
+          action: Type.Union([Type.Literal('accept'), Type.Literal('dismiss'), Type.Literal('status')]),
+          text: Type.Optional(Type.String({ description: '仅在 accept prompt 弹窗时填写输入内容' })),
+        }),
+        execute: async (args, api): Promise<ToolExecutionResult> => {
+          const current = session(api?.conversationId);
+          try {
+            const dialogArgs =
+              args.action === 'accept' && args.text !== undefined ? ['accept', args.text] : [args.action];
+            const result = await deps.broker.command(current, 'dialog', dialogArgs);
+            return result.ok ? { output: [{ type: 'text', text: result.text }] } : fail(result.text);
+          } catch (error) {
+            return fail(error instanceof Error ? error.message : String(error));
+          }
+        },
+      }),
+
+      defineTool({
+        name: 'browser_frame',
+        description: '切换当前操作上下文至指定 iframe（传 CSS 选择器或 @ref）或切回主文档（传 "main"），默认返回该 frame 紧凑快照。',
+        parameters: Type.Object({
+          target: Type.String({ description: 'iframe 选择器/@ref，或 "main" 返回主页面' }),
+          observe: Type.Optional(Type.Boolean({ description: '切换后是否返回紧凑快照，默认 true' })),
+        }),
+        execute: async (args, api): Promise<ToolExecutionResult> => {
+          const current = session(api?.conversationId);
+          try {
+            const target = args.target.trim() || 'main';
+            const useObserve = args.observe !== false && typeof deps.broker.commandWithObserve === 'function';
+            const result = useObserve
+              ? await deps.broker.commandWithObserve(current, 'frame', [target])
+              : await deps.broker.command(current, 'frame', [target]);
+            return result.ok ? { output: [{ type: 'text', text: result.text }] } : fail(result.text);
+          } catch (error) {
+            return fail(error instanceof Error ? error.message : String(error));
+          }
+        },
+      }),
+
+      defineTool({
+        name: 'browser_find',
+        description:
+          '按语义定位器（role / text / label / placeholder / testid）直接查找元素并执行 click / fill / hover / text / check，省去整页快照往返。',
+        parameters: Type.Object({
+          locator: Type.Union([
+            Type.Literal('role'),
+            Type.Literal('text'),
+            Type.Literal('label'),
+            Type.Literal('placeholder'),
+            Type.Literal('testid'),
+          ]),
+          value: Type.String({ description: '定位值（如 role 传 "button"，text 传按钮文字）' }),
+          action: Type.Optional(
+            Type.Union([
+              Type.Literal('click'),
+              Type.Literal('fill'),
+              Type.Literal('hover'),
+              Type.Literal('text'),
+              Type.Literal('check'),
+            ]),
+          ),
+          text: Type.Optional(Type.String({ description: '当 action 为 fill 时要填入的文本' })),
+          name: Type.Optional(Type.String({ description: '当 locator 为 role 时过滤可访问名称（--name）' })),
+          exact: Type.Optional(Type.Boolean({ description: '是否精确匹配（--exact）' })),
+          sensitive: Type.Optional(Type.Boolean()),
+        }),
+        execute: async (args, api, context?: Context): Promise<ToolExecutionResult> => {
+          const convId = api?.conversationId;
+          const current = session(convId);
+          const action = args.action ?? 'click';
+          if (args.sensitive && action === 'fill') {
+            return fail('密码、支付信息、验证码和密钥字段必须由用户在浏览器窗口中手动填写，请调用 browser_request_takeover。');
+          }
+          const previewLabel = `${args.locator} "${args.name ?? args.value}"`;
+          if (
+            action === 'fill' &&
+            /(?:密码|password|验证码|captcha|otp|cvv|卡号|支付密码)/i.test(previewLabel)
+          ) {
+            const gateResult = await maybeAutoEnforceAuthGate({
+              current,
+              sourceTool: 'browser_find',
+              forceKind: 'login',
+              forceReason: '检测到敏感凭据或验证码输入框',
+              signal: context?.abortSignal,
+              conversationId: convId,
+            });
+            if (gateResult) return gateResult;
+            return fail('检测到敏感凭据/验证码输入框，请调用 browser_request_takeover。');
+          }
+          if (
+            action === 'click' &&
+            /(?:支付|付款|下单|结算|转账|删除|注销|purchase|checkout|pay|delete|submit\s+order)/i.test(previewLabel) &&
+            !(await gated(
+              'browser_click',
+              `点击高影响元素 ${previewLabel}`,
+              {
+                action: 'external-submit',
+                preview: previewLabel,
+                sessionId: deps.broker.sessionId(current),
+              },
+              context?.abortSignal,
+              convId,
+            ))
+          ) {
+            return fail('此点击需要用户审批。');
+          }
+          try {
+            const findArgs: string[] = [args.locator, args.value, action];
+            if (action === 'fill' && args.text !== undefined) findArgs.push(args.text);
+            if (args.name?.trim()) findArgs.push('--name', args.name.trim());
+            if (args.exact === true) findArgs.push('--exact');
+            const result = await deps.broker.command(current, 'find', findArgs);
+            return result.ok ? { output: [{ type: 'text', text: result.text }] } : fail(result.text);
+          } catch (error) {
+            return fail(error instanceof Error ? error.message : String(error));
+          }
+        },
+      }),
+
+      defineTool({
+        name: 'browser_mouse',
+        description:
+          '底层鼠标坐标操作（click / move / wheel），用于截图可见但无 Accessibility ref 的 Canvas、地图或自定义控件。',
+        parameters: Type.Object({
+          action: Type.Union([Type.Literal('click'), Type.Literal('move'), Type.Literal('wheel')]),
+          x: Type.Optional(Type.Number({ description: '视口横坐标（像素）' })),
+          y: Type.Optional(Type.Number({ description: '视口纵坐标（像素）' })),
+          button: Type.Optional(Type.Union([Type.Literal('left'), Type.Literal('right'), Type.Literal('middle')])),
+          deltaY: Type.Optional(Type.Number({ description: '滚轮垂直滚动量（正数向下）' })),
+          deltaX: Type.Optional(Type.Number({ description: '滚轮水平滚动量' })),
+          observe: Type.Optional(Type.Boolean({ description: 'click 后是否同步返回紧凑快照，默认 false' })),
+        }),
+        execute: async (args, api): Promise<ToolExecutionResult> => {
+          const current = session(api?.conversationId);
+          try {
+            if (args.action === 'wheel') {
+              const dy = String(Math.round(args.deltaY ?? 300));
+              const dx = args.deltaX !== undefined ? [String(Math.round(args.deltaX))] : [];
+              const res = await deps.broker.command(current, 'mouse', ['wheel', dy, ...dx]);
+              return res.ok ? { output: [{ type: 'text', text: res.text }] } : fail(res.text);
+            }
+            if (typeof args.x !== 'number' || typeof args.y !== 'number') {
+              return fail('browser_mouse click/move 需要提供数字坐标 x 和 y');
+            }
+            const x = String(Math.round(args.x));
+            const y = String(Math.round(args.y));
+            if (args.action === 'move') {
+              const res = await deps.broker.command(current, 'mouse', ['move', x, y]);
+              return res.ok ? { output: [{ type: 'text', text: res.text }] } : fail(res.text);
+            }
+            const btn = args.button ?? 'left';
+            const res = await deps.broker.batch(
+              current,
+              [
+                ['mouse', 'move', x, y],
+                ['mouse', 'down', btn],
+                ['mouse', 'up', btn],
+              ],
+              { bail: true, observeAfter: args.observe === true },
+            );
+            return res.ok ? { output: [{ type: 'text', text: res.text }] } : fail(res.text);
+          } catch (error) {
+            return fail(error instanceof Error ? error.message : String(error));
+          }
+        },
+      }),
+
+      defineTool({
         name: 'browser_batch',
         description:
           '在单次工具调用中顺序执行多步已知的浏览器操作（例如 填关键词 + 点击搜索 + 等待 + 自动返回最新交互快照），大幅减少模型回合数。',
-        deferred: true,
         parameters: Type.Object({
           steps: Type.Array(
             Type.Object({
@@ -1066,13 +1387,22 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
           }
 
           try {
-            const batchRes = await deps.broker.batch(current, commands, { allowUnlisted, bail: true });
+            const wantSnapshot = args.snapshotAfter !== false;
+            const batchRes = await deps.broker.batch(current, commands, {
+              allowUnlisted,
+              bail: true,
+              observeAfter: wantSnapshot,
+            });
             if (!batchRes.ok) return fail(batchRes.text);
             const authRedirectUrl =
               typeof batchRes.details?.authRedirectUrl === 'string'
                 ? batchRes.details.authRedirectUrl
                 : undefined;
-            if (args.snapshotAfter === false) {
+            const batchUrl = typeof batchRes.details?.url === 'string' ? batchRes.details.url : undefined;
+            const bundledSnap =
+              typeof batchRes.details?.snapshotText === 'string' ? batchRes.details.snapshotText : undefined;
+
+            if (!wantSnapshot) {
               if (authRedirectUrl) {
                 const gateResult = await maybeAutoEnforceAuthGate({
                   current,
@@ -1085,20 +1415,30 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
               }
               return { output: [{ type: 'text', text: batchRes.text || '批量操作执行完成。' }] };
             }
-            const snap = await deps.broker.command(current, 'snapshot', ['-i']);
+
+            // Use snapshot already bundled in the single batch CLI call when available; fall back to
+            // a standalone snapshot command only for lightweight test stubs that omit `details.snapshotText`.
+            const snapText =
+              bundledSnap ??
+              (await deps.broker
+                .command(current, 'snapshot', ['-i'])
+                .then((res) => (res.ok ? res.text : ''))
+                .catch(() => ''));
             const gateResult = await maybeAutoEnforceAuthGate({
               current,
-              ...(authRedirectUrl ? { url: authRedirectUrl } : {}),
-              ...(snap.ok ? { snapshotText: snap.text } : {}),
+              ...(authRedirectUrl ? { url: authRedirectUrl } : batchUrl ? { url: batchUrl } : {}),
+              ...(snapText ? { snapshotText: snapText } : {}),
               sourceTool: 'browser_batch',
               signal: context?.abortSignal,
               conversationId: convId,
             });
             if (gateResult) return gateResult;
-            const parts = [batchRes.text || '批量操作执行完成。'];
-            if (snap.ok && snap.text.trim()) {
-              parts.push(`最新页面快照：\n${snap.text}`);
-            }
+            resetTaskStall(current.taskId, batchUrl ?? '', snapText);
+            const parts = [
+              batchUrl ? `当前页面 URL：${batchUrl}` : '',
+              !bundledSnap ? batchRes.text || '批量操作执行完成。' : '批量操作执行完成。',
+              snapText.trim() ? `最新页面快照：\n${snapText}` : '',
+            ].filter(Boolean);
             return { output: [{ type: 'text', text: parts.join('\n\n') }] };
           } catch (error) {
             return fail(error instanceof Error ? error.message : String(error));
@@ -1168,7 +1508,6 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
       defineTool({
         name: 'browser_screenshot',
         description: '截取当前浏览器页面并保存为任务产物，同时返回图像内容供模型查看。支持 annotate（带 @ref 编号框标注）和 fullPage（整页长截图）。',
-        deferred: true,
         parameters: Type.Object({
           annotate: Type.Optional(Type.Boolean({ description: '是否在图上标注交互元素编号及图例，便于视觉定位' })),
           fullPage: Type.Optional(Type.Boolean({ description: '是否截取完整页面高度' })),
@@ -1202,7 +1541,6 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
       defineTool({
         name: 'browser_download',
         description: '下载当前页面文件到任务产物目录，需要用户审批。',
-        deferred: true,
         parameters: Type.Object({ selector: Type.String({ description: '触发下载的链接或按钮选择器/ref' }), filename: Type.Optional(Type.String()) }),
         execute: async (args, api, context?: Context): Promise<ToolExecutionResult> => {
           const convId = api?.conversationId;
@@ -1237,7 +1575,6 @@ export function createBrowserToolExtension(deps: BrowserToolDeps) {
       defineTool({
         name: 'browser_upload',
         description: '将当前任务工作区内的文件上传到网页，需要用户审批。不能访问工作区之外的路径。',
-        deferred: true,
         parameters: Type.Object({ selector: Type.String(), path: Type.String() }),
         execute: async (args, api, context?: Context): Promise<ToolExecutionResult> => {
           const convId = api?.conversationId;

@@ -14,7 +14,7 @@ describe('McpApprovalCard', () => {
       reportId: 'rep-1',
       threadId: 'thr-1',
       taskId: 'task-05b5f60d-3ab5-4315-b95d-230767257420',
-      tool: 'mcp__luckin__createOrder',
+      tool: 'mcp:luckin:createOrder',
       title: '瑞幸咖啡 · createOrder',
       body: '提交瑞幸待支付订单',
       state: 'pending',
@@ -59,28 +59,18 @@ describe('McpApprovalCard', () => {
     expect(html).not.toMatch(/chat\.mcpApproval\.[a-z]/i);
   });
 
-  it('gracefully upgrades legacy mcp__ approval blocks without block.mcp metadata', () => {
-    const legacyBlock: ApprovalBlock = {
+  it('recognizes MCP approval blocks strictly by structured block.mcp metadata', () => {
+    const plainBlock: ApprovalBlock = {
       type: 'approval',
       reportId: 'rep-2',
       threadId: 'thr-2',
-      taskId: 'task-legacy',
-      tool: 'mcp__mcdonalds__claim_coupon',
-      title: '要你点头：[mcdonalds] claim_coupon',
-      body: '它要调 mcp__mcdonalds__claim_coupon',
+      taskId: 'task-plain',
+      tool: 'bash',
+      title: '执行命令',
+      body: 'run ls',
       state: 'pending',
     };
 
-    expect(isMcpApprovalBlock(legacyBlock)).toBe(true);
-
-    const html = renderToStaticMarkup(
-      <I18nextProvider i18n={i18n.cloneInstance({ lng: 'zh-CN' })}>
-        <McpApprovalCard block={legacyBlock} submitting={false} error={null} onAnswer={() => undefined} />
-      </I18nextProvider>,
-    );
-
-    expect(html).toContain('./mcp-icons/mcdonalds.svg');
-    expect(html).toContain('麦当劳中国');
-    expect(html).toContain('领取优惠券');
+    expect(isMcpApprovalBlock(plainBlock)).toBe(false);
   });
 });

@@ -306,12 +306,12 @@ describe('Living Worker：共享线程工作区、热上下文复用与安全转
       log: () => undefined,
     });
 
-    expect(submitted[0]?.type).toBe('write');
-    expect(submitted[0]?.entry?.kind).toBe('opc.image_evict');
-    expect(submitted[0]?.entry?.edits).toHaveLength(1);
+    // Warm reuse MUST NOT mutate middle history entries (`opc.image_evict` removed to protect KV cache);
+    // pivot compaction still fires cleanly when threshold is exceeded.
+    expect(submitted.some((item) => item.entry?.kind === 'opc.image_evict')).toBe(false);
     expect(compactCalls).toHaveLength(1);
     expect(compactCalls[0]).toContain('舍弃旧版被推翻的实现细节');
-    expect(submitted[1]?.type).toBe('input');
+    expect(submitted[0]?.type).toBe('input');
   });
 });
 

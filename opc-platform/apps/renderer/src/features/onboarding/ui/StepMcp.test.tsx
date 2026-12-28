@@ -99,7 +99,6 @@ describe('onboarding lifestyle MCP & completion summary views', () => {
         target: 'npx -y mcp-trends-hub',
         enabled: true,
         autoApprove: false,
-        exposure: 'deferred',
         authStatus: 'none',
       },
       {
@@ -109,7 +108,6 @@ describe('onboarding lifestyle MCP & completion summary views', () => {
         target: 'https://ai.variflight.com/servers/aviation/mcp',
         enabled: true,
         autoApprove: false,
-        exposure: 'deferred',
         authStatus: 'signed-in',
       },
       {
@@ -119,7 +117,6 @@ describe('onboarding lifestyle MCP & completion summary views', () => {
         target: 'https://mcp.amap.com/mcp?key=***',
         enabled: false,
         autoApprove: false,
-        exposure: 'deferred',
         authStatus: 'secret-configured',
       },
     ];

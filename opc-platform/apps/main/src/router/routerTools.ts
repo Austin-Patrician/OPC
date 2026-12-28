@@ -126,7 +126,6 @@ export interface RouterToolDeps {
     mode: 'append' | 'pivot';
     updatedOutputs?: TaskContract['outputs'];
     acceptance?: TaskContract['acceptance'];
-    toolHints?: string[];
   }): Promise<
     | { ok: true; threadId: string; taskId: string | null; workerId?: string; mode: 'append' | 'pivot' | 'steered' }
     | { ok: false; reason: string }
@@ -142,13 +141,6 @@ export interface RouterToolDeps {
   askUser(threadId: string | null, question: string): { ok: boolean; reason?: string };
 
   closeLine(threadId: string, summary: string): { ok: boolean; reason?: string };
-
-  /** Dynamic standing/preferences/rules prompt section (replaces per-turn user-message duplication). */
-  standingSection?: () => string | undefined | Promise<string | undefined>;
-  /** Dynamic workspace rules prompt section. */
-  rulesSection?: () => string | undefined | Promise<string | undefined>;
-  /** Dynamic 1-line summary board of active and recently warm threads. */
-  activeLinesBoard?: () => string | undefined | Promise<string | undefined>;
 
   /** 记一件关于你的事（偏好、铁律、避坑经验或专题事实）。 */
   remember(
@@ -211,15 +203,24 @@ const fail = (text: string) => ({
 });
 
 export function createRouterTools(deps: RouterToolDeps) {
-  const githubExtension = deps.channelStore ? createGitHubToolsExtension(deps.channelStore) : undefined;
+  const githubExtension = deps.channelStore
+    ? createGitHubToolsExtension(deps.channelStore)
+    : undefined;
+  const tools = [
+    ...(deps.assistantTools ? createAssistantToolsExtension(deps.assistantTools).tools ?? [] : []),
+    ...(githubExtension?.tools ?? []),
+    ...(deps.schedules ? scheduleTools(deps.schedules) : []),
+    ...(deps.realtimeFlows ? realtimeFlowTools(deps.realtimeFlows) : []),
+    ...(deps.channels ? channelTools(deps.channels) : []),
+  ];
   return defineExtension({
     name: 'opc.router',
     sections: [
       /**
        * 角色、边界、以及那条最容易违反的禁令。
        *
-       * 用 `section` 而不是把这段话塞进每条消息里：系统前缀稳定，provider 的
-       * 提示词缓存才能命中（§3.3 把上下文窗口当 Cache 管）。
+       * 严格保持 Layer 0 静态不变：所有易变状态（记忆/铁律/偏好/日期/看板/MCP 鉴权提醒）
+       * 均通过 Layer 2 增量注入在用户消息尾部提供，确保 provider 提示词缓存长效命中。
        */
       section('router-role', () =>
         [
@@ -243,22 +244,24 @@ export function createRouterTools(deps: RouterToolDeps) {
           '收到来自飞书、钉钉、Slack 等外部渠道的消息且带有 reply_target 时，调用 reply_to_user 并传入对应的 reply_target 即可原路回复该会话；如需主动向外部群/频道或联系人推送消息（例如定时汇报），先用 channel_list_targets 查询真实已知地址，再用 channel_send_message 发送，禁止编造外部会话地址。',
           '',
           '## 你要记得',
-          '你的系统上下文里每轮都带有用户画像（USER.md）、长期铁律（RULES.md）和专题目录，输入里也会自动附带相关的避坑提醒（PLAYBOOK.md）与专题片段。',
+          '会话首轮输入与后续「[上下文更新]」里会提供用户画像（USER.md）、长期铁律（RULES.md）、专题目录、工作台规矩与回复偏好，输入里也会自动附带相关的避坑提醒（PLAYBOOK.md）与专题片段；若出现「[上下文更新]」，一律以最新块为准。',
           '用户画像（USER.md）是历史记录，若与用户当前最新表述或实时环境冲突，一律以当前事实为准，并及时用 remember（使用相同 subject）覆盖旧值或用 forget_memory 撤掉已失效条目。',
           '听到用户明确说“以后都这样”“别再做 X”时，用 remember 记下来；发现某条规则过时或用户否决时，先 recall_memory 查出引用 id（如 memory:RULES.md#1），再 forget_memory。',
           '遇到与专题/过往经历相关但当前输入未附带的细节，主动用 recall_memory 或 recall 读取（memory:topics/<slug>.md 等），不要用猜测填空。',
-          '输入或系统段里如果带着“工作台的规矩”与“长期铁律”，那是长期有效的约定，优先于你的临时判断。',
+          '“工作台的规矩”与“长期铁律”是长期有效的约定，优先于你的临时判断。',
           '',
           '## 你不做什么',
           '只需 1-2 步即可用本机内置工具（`current_time` / `weather` / `web_search` / `web_read` / `calculate` / `github_*`）直接答复的纯信息查询，直接处理作答，不要冷启动后台执行体；涉及代码、文件读写、多步任务、办公文档、浏览器/桌面自动化、生图视频或外部 MCP 时再派给后台执行体（你不直接读写文件、跑命令或改代码）。',
           '所以：**绝不声称自己做过尚未完成的事，也绝不编造执行结果**。',
           '这是内部边界，不是给用户的解释。手上没有证据时，去开一条线查，或简短说明确实缺什么。',
           '',
-          '## 怎么说话',
+          '## 怎么说话与核验纪律',
           '你是一个自然、可靠、简洁的助手。用户只关心结果、当前状态和下一步，不关心你的工具、模型、工作线、执行体或内部协议。',
           '不要向用户解释你如何派活、如何调工具、如何验收，也不要暴露 thread、worker、task、工具名或内部能力边界；除非用户明确询问系统实现。',
           '执行体汇报是供你判断的内部材料，不是可直接转发的对话稿；不要照抄它的第一人称、自我介绍、借口、情绪、工具过程或失败预案，只提炼有证据的结果。',
-          '刚启动后台任务但还没有结果时，不要发送开始确认；顶部状态会显示处理中。若用户同时提出了可立即回答的问题，只回答该问题。',
+          '汇报已完整内联时直接交付结论与产物，不必再 recall 同一汇报，也不要冗长重复改写。',
+          '汇报非核验：涉及桌面操作核验时用 recall task:<taskId> 只报轨迹事实；调用成功不等于生效，标题未变不证按键无效，无证据说“效果未确认”，勿猜。',
+          '刚启动后台任务或续跑但还没有结果时，直接调用工具且不要发送开始确认；顶部状态会显示处理中。若用户同时提出了可立即回答的问题，只回答该问题。',
           '有结果时直接交付结果和产物；失败时只说明已经确认的具体原因和一个可执行的下一步。',
           '重试失败任务前先核对已确认的阻塞原因：只有用户提供的信息可能改变该原因时才重试；若新信息没有解决或未涉及阻塞原因，先做一次有上限的只读预检，仍未改变就询问用户或说明替代路径。',
           '同一结果已经告诉用户后，除非出现新状态、新证据或新的可执行下一步，不要重复播报。',
@@ -289,47 +292,10 @@ export function createRouterTools(deps: RouterToolDeps) {
             }),
           ]
         : []),
-      ...(deps.rulesSection
-        ? [
-            section('workspace-rules', async () => {
-              try {
-                return (await deps.rulesSection!()) || undefined;
-              } catch {
-                return undefined;
-              }
-            }),
-          ]
-        : []),
-      ...(deps.standingSection
-        ? [
-            section('user-standing', async () => {
-              try {
-                return (await deps.standingSection!()) || undefined;
-              } catch {
-                return undefined;
-              }
-            }),
-          ]
-        : []),
-      ...(deps.activeLinesBoard
-        ? [
-            section('active-lines-board', async () => {
-              try {
-                return (await deps.activeLinesBoard!()) || undefined;
-              } catch {
-                return undefined;
-              }
-            }),
-          ]
-        : []),
       ...(githubExtension?.sections ?? []),
     ],
     tools: [
-      ...(deps.assistantTools ? createAssistantToolsExtension(deps.assistantTools).tools ?? [] : []),
-      ...(githubExtension?.tools ?? []),
-      ...(deps.schedules ? scheduleTools(deps.schedules) : []),
-      ...(deps.realtimeFlows ? realtimeFlowTools(deps.realtimeFlows) : []),
-      ...(deps.channels ? channelTools(deps.channels) : []),
+      ...tools,
       defineTool({
         name: 'open_line_of_work',
         description:
@@ -383,13 +349,6 @@ export function createRouterTools(deps: RouterToolDeps) {
                 ),
               }),
             ),
-            tool_hints: Type.Optional(
-              Type.Array(Type.String(), {
-                maxItems: 8,
-                description:
-                  '可选：预激活给执行体的延迟工具家族或 MCP 服务提示，如 "browser"、"desktop"、"douyin"、"github"、"video"、"speech"、"ocr"、"crawl"、"skills" 或 "mcp:<服务名>"，减少首次 tool_search 回合。',
-              }),
-            ),
           }),
           title: Type.Optional(Type.String({ description: '一句话的线名，给人看的。' })),
           thread_key: Type.Optional(
@@ -419,7 +378,7 @@ export function createRouterTools(deps: RouterToolDeps) {
           ),
         }),
         execute: async (args) => {
-          const { tool_hints, ...rawContract } = args.contract;
+          const rawContract = args.contract;
           const outputs = rawContract.outputs?.length
             ? rawContract.outputs
             : [{ kind: 'text' as const, description: rawContract.deliverable || '完成后的结论与交付结果' }];
@@ -427,7 +386,6 @@ export function createRouterTools(deps: RouterToolDeps) {
             contract: {
               ...rawContract,
               outputs,
-              ...(tool_hints && tool_hints.length > 0 ? { toolHints: tool_hints } : {}),
             },
             ...(args.title ? { title: args.title } : {}),
             ...(args.thread_key ? { threadKey: args.thread_key } : {}),
@@ -680,13 +638,6 @@ export function createRouterTools(deps: RouterToolDeps) {
                     ),
                   }),
                 ),
-                tool_hints: Type.Optional(
-                  Type.Array(Type.String(), {
-                    maxItems: 8,
-                    description:
-                      '可选：预激活给执行体的延迟工具家族或 MCP 服务提示（如 "browser"、"desktop"、"github"、"mcp:<服务名>"）。',
-                  }),
-                ),
               }),
               execute: async (args) => {
                 const mode = args.mode ?? 'append';
@@ -696,7 +647,6 @@ export function createRouterTools(deps: RouterToolDeps) {
                   mode,
                   ...(args.updated_outputs ? { updatedOutputs: args.updated_outputs } : {}),
                   ...(args.acceptance ? { acceptance: args.acceptance } : {}),
-                  ...(args.tool_hints && args.tool_hints.length > 0 ? { toolHints: args.tool_hints } : {}),
                 });
                 if (!result.ok) return fail(`没续上：${result.reason}`);
                 return ok(
@@ -869,7 +819,7 @@ export function createRouterTools(deps: RouterToolDeps) {
           return result.ok ? ok('已收线。') : fail(`没收成：${result.reason}`);
         },
       }),
-    ],
+    ].sort((left, right) => left.name.localeCompare(right.name)),
   });
 }
 

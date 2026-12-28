@@ -77,7 +77,7 @@ export interface McpConnectorPreset {
   nameEn: string;
   summaryZh: string;
   summaryEn: string;
-  /** Concise prompt description for `tool_search` discovery. */
+  /** Concise static catalog description rendered in the immutable `mcp_servers` section. */
   agentDescription: string;
   /** Official Streamable HTTP URL (or template with `${SECRET_KEY}` placeholder for query auth). */
   url?: string;
@@ -88,7 +88,6 @@ export interface McpConnectorPreset {
   auth: McpConnectorAuthSpec;
   /** Local vector icon identifier rendered by `McpConnectorIcon`. */
   iconId: string;
-  exposure?: 'deferred' | 'direct';
   region: 'cn' | 'global';
   /**
    * Fallback case-insensitive regex patterns for tools that MUST require human approval

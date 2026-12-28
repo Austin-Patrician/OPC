@@ -102,16 +102,6 @@ export interface RouterDeps {
    * 是优化而不是正确性。
    */
   passthrough?: (intent: Intent) => unknown | Promise<unknown>;
-  /** 工作台长期有效的规矩（`fact` 的 global 那几条），每轮带进上下文。 */
-  rules?: () => readonly string[];
-  /**
-   * 常驻约束（记忆里的 `standing` 层）。
-   *
-   * 和 `rules` 分开而不是合并：`rules` 是人**写**在设置里的，`standing` 是从使用里
-   * **习得**的。两者都长期有效，但来源不同——合并之后就再也分不清"这条是谁定的"。
-   * 它不参与检索、不看相关度、不衰减：每一轮原样在场。
-   */
-  standing?: () => readonly string[];
   /** 本地 Pull-Auto 相关记忆/避坑自动召回（<2ms 词法索引，零 LLM 开销）。 */
   recallContext?: (events: readonly TriggerEvent[]) => string | undefined;
   /** 一轮最多看多少条事件。 */
@@ -140,6 +130,20 @@ export interface TickReport {
 }
 
 const DEFAULT_BATCH = 40;
+
+const EXPLICIT_INTERRUPT_RE =
+  /^(?:停|停下|停一下|停止|先停|先停一下|算了|取消|别做了|不用做了|不用了|不要了|打住|中止|终止|stop|cancel|abort|never\s*mind|nevermind|forget\s+it)(?:$|[，,。！!？?\s…~]+)/i;
+
+/**
+ * Returns true only when a user message sent while Router is actively streaming/working
+ * is an explicit request to halt or cancel the current turn. Ordinary follow-ups and
+ * clarifications return false so the active response finishes cleanly before queuing the next turn.
+ */
+export function isExplicitInterruptMessage(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 60) return false;
+  return EXPLICIT_INTERRUPT_RE.test(trimmed);
+}
 
 export class Router {
   private readonly batchSize: number;
@@ -321,8 +325,6 @@ export class Router {
         composeInput(
           slow,
           reports,
-          this.deps.rules?.() ?? [],
-          this.deps.standing?.() ?? [],
           DEFAULT_INLINE_BUDGET,
           recalled,
         ),
@@ -393,35 +395,20 @@ export class Router {
  * prefill 共享，单条决定的成本比逐条低得多（§2.1 批处理）。
  *
  * 每个对象都带 id 并内联了相邻对象的 id，这样模型可以顺着引用图往下跳
- * （§3.3 链式召回）——它不需要一开始就把全文装进窗口。
- *
- * `rules` 是工作台长期有效的规矩（`fact` 的 global 那几条）。放在输入里而不是稳定
- * 前缀里：前缀要稳定才能吃到 provider 的提示词缓存，而规矩是会变的。它通常只有
- * 几条，每轮带上比让模型为此多调一次工具便宜。
+/**
+ * 把待处理的新事件、未播报的执行体汇报与当轮自动召回拼成精简的 Layer 2 输入。
+ * 长期规则、用户画像与静态调度协议分别在 Layer 0 (`router-role`) 与 Layer 2 增量同步中提供，
+ * 不在此处逐轮重复拼接。
  */
 export function composeInput(
   events: readonly TriggerEvent[],
   reports: readonly WorkReport[],
-  rules: readonly string[] = [],
-  standing: readonly string[] = [],
   budget: InlineBudget = DEFAULT_INLINE_BUDGET,
   recalledMemory?: string,
 ): string {
   const lines: string[] = [];
   // 预算按"要内联的对象数"分摊，不是每条一个定值：3 条时给足，40 条时压低。
   const perItem = perItemBudget(budget, events.length + reports.length);
-
-  if (rules.length > 0) {
-    lines.push(`## 工作台的规矩（${rules.length}，长期有效）`);
-    for (const rule of rules) lines.push(`- ${spillText(rule, 'list_lines', budget.ceiling)}`);
-    lines.push('');
-  }
-
-  if (standing.length > 0) {
-    lines.push(`## 用户要求过、一直有效的（${standing.length} 条，违反就是错）`);
-    for (const rule of standing) lines.push(`- ${spillText(rule, 'recall_memory', budget.ceiling)}`);
-    lines.push('');
-  }
 
   if (recalledMemory?.trim()) {
     lines.push(recalledMemory.trim());
@@ -512,16 +499,7 @@ export function composeInput(
     }
   }
 
-  lines.push('');
-  lines.push(
-    '判断：该新开线（open_line_of_work）、在已有工作线上追加/转向（continue_line / steer_line）、中止跑偏任务（abort_line），还是直接回复？' +
-      '纯文本回复桌面用户时直接输出最终 Markdown 正文；需附带媒体/文件或指定外部 reply_target 时调用 reply_to_user。' +
-      '汇报已完整内联时直接交付结论与产物，不必再 recall 同一汇报，也不要冗长重复改写。' +
-      '汇报非核验。桌面 recall task:<taskId>，只报轨迹事实。调用成功不等于生效；标题未变不证按键无效。无证据说“效果未确认”，勿猜。' +
-      '面向用户只写结果、状态和下一步；不要解释内部调度、工具或模型。成功派发/续跑且尚无结果时，直接调用工具且不要发送开始确认。',
-  );
-
-  return lines.join('\n');
+  return lines.join('\n').trim();
 }
 
 function collectReportBlocks(reports: readonly WorkReport[]): ChatContentBlock[] {

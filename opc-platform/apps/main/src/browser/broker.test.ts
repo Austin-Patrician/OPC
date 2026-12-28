@@ -14,6 +14,7 @@ import {
   isLoginAuthUrl,
   isStaleDaemonError,
   isTabGoneError,
+  truncateBrowserOutput,
 } from './broker';
 import { BrowserInstallService, normalizeBrowserSettings } from './install';
 
@@ -52,12 +53,17 @@ describe('browserDomainAllowed', () => {
     expect(browserDomainAllowed({ ...base, allowAllDomains: true }, 'file:///tmp/secret')).toBe(false);
   });
 
-  it('recognizes consequential controls while allowing benign navigation to login pages', () => {
+  it('recognizes consequential controls while avoiding false positives on benign links/tabs/filters', () => {
     expect(isBrowserActionRisky('button "Submit application"')).toBe(true);
     expect(isBrowserActionRisky('按钮「提交订单」')).toBe(true);
+    expect(isBrowserActionRisky('button "确认支付"')).toBe(true);
+    expect(isBrowserActionRisky('button "Delete account"')).toBe(true);
     expect(isBrowserActionRisky('button "Sign in"')).toBe(false);
     expect(isBrowserActionRisky('link "登录"')).toBe(false);
     expect(isBrowserActionRisky('link "Documentation"')).toBe(false);
+    expect(isBrowserActionRisky('link "Blog Post"')).toBe(false);
+    expect(isBrowserActionRisky('tab "最新发布"')).toBe(false);
+    expect(isBrowserActionRisky('button "确认筛选"')).toBe(false);
   });
 });
 
@@ -102,7 +108,7 @@ describe('buildAgentBrowserArgs', () => {
       '--auto-connect',
       '--pin-tab',
       '--input-mode',
-      'human',
+      'instant',
       '--download-path',
       '/tmp/dl',
       'snapshot',
@@ -195,11 +201,103 @@ describe('BrowserBroker snapshot cache', () => {
     expect(r2.consequential).toBe(false);
     expect(runSpy).toHaveBeenCalledTimes(1);
 
-    // Mutating command invalidates cache so next clickRisk fetches fresh snapshot
+    // Non-structural fill/type preserve snapshotCache AND skip redundant `get url` CLI spawns!
+    await broker.command(input, 'fill', ['@e2', 'hello']);
+    await broker.inputFieldRisk(input, '@e2');
+    expect(runSpy).toHaveBeenCalledTimes(2); // only initial snapshot + fill; 0 hidden snapshot, 0 hidden get url
+
+    // Structurally mutating command invalidates cache so next clickRisk fetches fresh snapshot
     await broker.command(input, 'scroll', ['down']);
     const r3 = await broker.clickRisk(input, '@e1');
     expect(r3.consequential).toBe(true);
-    expect(runSpy).toHaveBeenCalledTimes(3);
+    expect(runSpy).toHaveBeenCalledTimes(4);
+
+    await broker.dispose();
+    db.close();
+  });
+
+  it('commandWithObserve 单次 batch 合并执行动作、get url 与紧凑快照并预热缓存', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'opc-broker-observe-'));
+    cleanupDirs.push(dir);
+    const db = openCompanyDatabase(path.join(dir, 'company.db'));
+    const install = new BrowserInstallService(db, dir);
+    const broker = new BrowserBroker(install, dir);
+    const input = { taskId: 'task-obs', threadId: 'th-obs', workerId: 'w-obs', userId: 'user' };
+
+    const runSpy = vi
+      .spyOn(
+        broker as unknown as {
+          run: (i: unknown, cmd: readonly string[], opts?: { stdin?: string; rawJson?: boolean }) => Promise<{ ok: boolean; text: string }>;
+        },
+        'run',
+      )
+      .mockResolvedValue({
+        ok: true,
+        text: JSON.stringify([
+          { success: true, result: { clicked: true } },
+          { success: true, result: { url: 'https://example.com/results' } },
+          { success: true, result: { snapshot: '@e1 button "提交订单"\n@e2 link "下一页"' } },
+        ]),
+      });
+
+    const res = await broker.commandWithObserve(input, 'click', ['@e5']);
+    expect(res.ok).toBe(true);
+    expect(runSpy).toHaveBeenCalledTimes(1);
+    expect(res.details?.url).toBe('https://example.com/results');
+    expect(res.details?.snapshotText).toContain('@e2 link "下一页"');
+
+    // Warm cache hit from commandWithObserve: zero additional CLI spawn!
+    const risk = await broker.clickRisk(input, '@e1');
+    expect(risk.consequential).toBe(true);
+    expect(runSpy).toHaveBeenCalledTimes(1);
+
+    // Line-clean truncation preserves complete lines and appends explicit truncation notice
+    const big = Array.from({ length: 120 }, (_, i) => `@e${i} button "Item ${i}"`).join('\n');
+    const clipped = truncateBrowserOutput(big, 400);
+    expect(clipped.length).toBeLessThanOrEqual(400);
+    expect(clipped).toContain('内容过长已截断');
+
+    await broker.dispose();
+    db.close();
+  });
+
+  it('不同 threadId 会话独立加锁，互不阻塞', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'opc-broker-lock-'));
+    cleanupDirs.push(dir);
+    const db = openCompanyDatabase(path.join(dir, 'company.db'));
+    const install = new BrowserInstallService(db, dir);
+    const broker = new BrowserBroker(install, dir);
+
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const order: string[] = [];
+
+    vi.spyOn(
+      broker as unknown as { run: (i: { threadId?: string }, cmd: readonly string[]) => Promise<{ ok: boolean; text: string }> },
+      'run',
+    ).mockImplementation(async (i) => {
+      if (i.threadId === 'th-slow') {
+        order.push('slow-start');
+        await firstGate;
+        order.push('slow-end');
+        return { ok: true, text: 'slow' };
+      }
+      order.push('fast-done');
+      return { ok: true, text: 'fast' };
+    });
+
+    const pSlow = broker.command({ taskId: 't1', threadId: 'th-slow', workerId: 'w1', userId: 'u1' }, 'read');
+    const pFast = broker.command({ taskId: 't2', threadId: 'th-fast', workerId: 'w2', userId: 'u1' }, 'read');
+
+    const fastRes = await pFast;
+    expect(fastRes.ok).toBe(true);
+    expect(order).toEqual(['slow-start', 'fast-done']);
+
+    releaseFirst();
+    await pSlow;
+    expect(order).toEqual(['slow-start', 'fast-done', 'slow-end']);
 
     await broker.dispose();
     db.close();

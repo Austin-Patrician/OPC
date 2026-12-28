@@ -118,7 +118,7 @@ export function summarizeShellCard(shell: ShellExecutionStatus | null): ShellCar
   }
   if (shell.sandboxBackend === 'windows-guarded') {
     const mode = shell.settings.windowsMode;
-    const tone: OverviewTone = mode === 'ask' ? 'green' : mode === 'auto' ? 'amber' : 'gray';
+    const tone: OverviewTone = mode === 'safe-auto' || mode === 'ask' ? 'green' : mode === 'auto' ? 'amber' : 'gray';
     return {
       state: 'windows',
       tone,

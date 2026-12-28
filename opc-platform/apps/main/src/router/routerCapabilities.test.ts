@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { renderRouterWorkerCapabilities, summarizeWorkerTools } from './routerCapabilities';
+import {
+  renderRouterMcpAlerts,
+  renderRouterWorkerCapabilities,
+  summarizeWorkerTools,
+} from './routerCapabilities';
 
 describe('Router Worker capability directory', () => {
   it('keeps only useful task tools and caps the list', () => {
@@ -66,10 +70,9 @@ describe('Router Worker capability directory', () => {
     expect(text).not.toContain('desktop_snapshot(');
   });
 
-  it('includes first-class opc.desktop and legacy agent-desktop tools in the directory', () => {
-    const legacyTool = 'mcp__agent_desktop_opc_task_abc123__screenshot';
-    const result = summarizeWorkerTools(['internal_tool', 'desktop_observe', 'desktop_visual_act', legacyTool]);
-    expect(result.tools).toEqual(['desktop_observe', 'desktop_visual_act', legacyTool]);
+  it('includes first-class opc.desktop tools in the directory without legacy mcp__agent_desktop_ compat', () => {
+    const result = summarizeWorkerTools(['internal_tool', 'desktop_observe', 'desktop_visual_act']);
+    expect(result.tools).toEqual(['desktop_observe', 'desktop_visual_act']);
     const text = renderRouterWorkerCapabilities([
       { name: '桌面助手', template: 'code', tools: result.tools, desktop: true },
     ]);
@@ -91,7 +94,8 @@ describe('Router Worker capability directory', () => {
     ]);
 
     expect(text).toContain('已启用技能');
-    expect(text).toContain('PDF 工具箱、表格工具箱');
+    expect(text).toContain('PDF 工具箱');
+    expect(text).toContain('表格工具箱');
   });
 
   it('exposes browser_request_takeover in Router capability summary', () => {
@@ -129,11 +133,11 @@ describe('Router Worker capability directory', () => {
     expect(text).toContain('严禁要求 Worker 直接删除、覆盖或移动工作区外本机文件');
   });
 
-  it('renders connected MCP servers and routing guidance for Router without duplicating across workers', () => {
-    const text = renderRouterWorkerCapabilities([
+  it('keeps Layer 0 worker-capabilities purely static and moves transient MCP auth alerts to Layer 2', () => {
+    const caps = [
       {
         name: '通用助手',
-        template: 'research',
+        template: 'research' as const,
         tools: ['read', 'bash'],
         mcpServers: [
           {
@@ -141,19 +145,19 @@ describe('Router Worker capability directory', () => {
             title: '麦当劳中国',
             summary: '麦当劳中国官方服务：查询活动日历、餐品与营养信息、领券及辅助点餐',
             tools: 8,
-            status: 'ready',
+            status: 'ready' as const,
           },
           {
             name: 'notion',
             title: 'Notion',
             summary: 'Notion 官方服务：检索、读取与更新个人笔记',
-            status: 'needs-auth',
+            status: 'needs-auth' as const,
           },
         ],
       },
       {
         name: '研发助手',
-        template: 'code',
+        template: 'code' as const,
         tools: ['read', 'write', 'bash'],
         mcpServers: [
           {
@@ -161,27 +165,44 @@ describe('Router Worker capability directory', () => {
             title: '麦当劳中国',
             summary: '麦当劳中国官方服务：查询活动日历、餐品与营养信息、领券及辅助点餐',
             tools: 8,
-            status: 'ready',
+            status: 'ready' as const,
           },
           {
             name: 'amap',
             title: '高德地图',
             summary: '高德地图官方服务：地点搜索、周边推荐、路径规划',
-            status: 'needs-secret',
+            status: 'needs-secret' as const,
           },
         ],
       },
-    ]);
+    ];
+    const text = renderRouterWorkerCapabilities(caps);
 
-    expect(text).toContain('可调用 MCP 服务（通过 tool_search 按需发现）：mcdonalds');
+    expect(text).toContain('可调用 MCP 服务（通过 mcp_discover / mcp_call 调用）：mcdonalds、notion');
     expect(text).toContain('已接入的外部服务（MCP');
-    // Ready MCP servers intentionally omit dynamic tool counts to keep Router's system-prompt KV cache stable.
-    expect(text).toContain('mcdonalds（麦当劳中国 · 就绪）');
-    expect(text).toContain('notion（Notion · 待授权');
-    expect(text).toContain('amap（高德地图 · 缺少密钥');
-    expect(text).toContain('明确指明使用对应 MCP 服务');
-    // Deduplicated in the summary directory: `mcdonalds（麦当劳中国` appears only once.
-    expect(text.match(/mcdonalds（麦当劳中国/g)).toHaveLength(1);
+    // Layer 0 stays 100% static: sorted by server name, zero runtime status/error/tool-count strings on server entries.
+    expect(text).toContain('- amap（高德地图）');
+    expect(text).toContain('- mcdonalds（麦当劳中国）');
+    expect(text).toContain('- notion（Notion）');
+    expect(text).not.toContain('notion（Notion · 待授权');
+    expect(text).not.toContain('amap（高德地图 · 缺少密钥');
+    expect(text).not.toContain('mcdonalds（麦当劳中国 · 就绪');
+    expect(text).not.toContain('tool_search');
+    expect(text.match(/- mcdonalds（麦当劳中国）/g)).toHaveLength(1);
+
+    // Changing runtime status from needs-auth -> ready must NOT change Layer 0 byte-for-byte!
+    const allReadyCaps = caps.map((c) => ({
+      ...c,
+      mcpServers: c.mcpServers.map((s) => ({ ...s, status: 'ready' as const })),
+    }));
+    expect(renderRouterWorkerCapabilities(allReadyCaps)).toBe(text);
+
+    // Transient auth/secret alerts live exclusively in Layer 2 `renderRouterMcpAlerts`.
+    const alerts = renderRouterMcpAlerts(caps);
+    expect(alerts).toContain('notion（Notion）：待授权');
+    expect(alerts).toContain('amap（高德地图）：缺少密钥');
+    expect(alerts).not.toContain('mcdonalds');
+    expect(renderRouterMcpAlerts(allReadyCaps)).toBeUndefined();
   });
 
   it('keeps douyin_* tools inside Router tool limit ahead of legacy desktop tools and omits Douyin guidance when inactive', () => {

@@ -94,9 +94,9 @@ describe('WorkService.capabilities', () => {
       'opc.context-hygiene',
       'coding-tools',
       'opc.sandbox',
-      'opc.recall',
       'opc.escalate',
       'opc.handback',
+      'opc.recall',
     ]);
     // Ensure a disabled/absent desktop capability renders an explicit reason instead of polluting opc.mcp.
     const stack = await workWith().stack(workerId);
@@ -242,37 +242,43 @@ describe('WorkService.capabilities', () => {
     }
   });
 
-  it('为任意带 deferred 工具的扩展安装通用 tool_search，并遵守执行体策略', async () => {
+  it('外部扩展工具按策略静态排序挂载，不额外注入 tool_search', async () => {
     const workerId = executor({ name: '工具探险家', template: 'research' });
-    const deferredExtension = {
+    const weatherExtension = {
       name: 'pi.weather',
       tools: [
         {
-          name: 'lookup_weather',
-          description: '查询天气',
+          name: 'zeta_weather',
+          description: '查询天气 Z',
           parameters: { type: 'object', properties: {} },
-          deferred: true as const,
           execute: async () => ({ output: [{ type: 'text' as const, text: '晴' }] }),
+        },
+        {
+          name: 'alpha_weather',
+          description: '查询天气 A',
+          parameters: { type: 'object', properties: {} },
+          execute: async () => ({ output: [{ type: 'text' as const, text: '多云' }] }),
         },
       ],
     } as Extension;
     const piExtensions = {
       ensureLoaded: async () => undefined,
-      slots: () => [{ id: 'weather', name: 'pi.weather', extension: deferredExtension }],
+      slots: () => [{ id: 'weather', name: 'pi.weather', extension: weatherExtension }],
     };
 
     const enabled = await workWith(undefined, undefined, piExtensions).capabilities();
     const agent = enabled.agents.find((entry) => entry.workerId === workerId)!;
-    expect(agent.tools.find((tool) => tool.name === 'lookup_weather')).toMatchObject({ deferred: true });
-    expect(agent.tools.map((tool) => tool.name)).toContain('tool_search');
+    const weatherTools = agent.tools.filter((tool) => tool.extension === 'pi.weather').map((tool) => tool.name);
+    expect(weatherTools).toEqual(['alpha_weather', 'zeta_weather']);
+    expect(agent.tools.map((tool) => tool.name)).not.toContain('tool_search');
 
     const managed = workWith(undefined, undefined, piExtensions);
     await managed.setStack(workerId, {
-      policy: { disabledExtensions: [], disabledTools: ['tool_search'] },
+      policy: { disabledExtensions: [], disabledTools: ['zeta_weather'] },
     });
     const disabled = await managed.capabilities();
     expect(disabled.agents.find((entry) => entry.workerId === workerId)!.tools.map((tool) => tool.name)).not.toContain(
-      'tool_search',
+      'zeta_weather',
     );
   });
 });

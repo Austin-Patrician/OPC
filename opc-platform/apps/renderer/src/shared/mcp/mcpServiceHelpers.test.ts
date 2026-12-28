@@ -14,7 +14,6 @@ function makeServer(overrides: Partial<McpServerView> = {}): McpServerView {
     target: 'https://example.com/mcp',
     enabled: true,
     autoApprove: false,
-    exposure: 'deferred',
     authStatus: 'none',
     ...overrides,
   };

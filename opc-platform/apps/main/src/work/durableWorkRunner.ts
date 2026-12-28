@@ -6,7 +6,12 @@ import type { TaskRepository } from '../data/taskRepository';
 import { isUnverified } from './acceptanceGate';
 import { classifyTerminal, FAILURE_LABEL } from './failure';
 import { runtimeIdentityFor, type RuntimeIdentity } from './runtimeIdentity';
-import { WorkTaskDefinition, type WorkTaskInput, type WorkTaskResult } from './workTaskDefinition';
+import {
+  waitForTaskTerminal,
+  WorkTaskDefinition,
+  type WorkTaskInput,
+  type WorkTaskResult,
+} from './workTaskDefinition';
 
 export interface DurableWorkRunnerDeps {
   repository: TaskRepository;
@@ -189,7 +194,7 @@ export class DurableWorkRunner {
         if (Date.now() - startedAt > limit) throw new Error('等待 durable 任务超时');
         const waitMs = approvalWaiting ? 1_500 : pollDelayMs;
         pollDelayMs = Math.min(2_000, Math.round(pollDelayMs * 1.5));
-        await new Promise((resolve) => setTimeout(resolve, waitMs));
+        await waitForTaskTerminal(taskId, waitMs);
         record = await harness.waitForTask(durableId, context);
       }
 

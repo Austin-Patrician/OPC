@@ -15,7 +15,6 @@ import { useModelToggle } from '@/features/settings/model/useModelToggle';
 import {
   PROVIDER_GROUPS,
   THINKING_LEVELS,
-  formatContext,
   providerMeta,
   type ThinkingLevel,
 } from '@/shared/providers/catalog';
@@ -38,7 +37,13 @@ import {
 } from '../kit';
 import { AddProviderDialog } from './AddProviderDialog';
 import { AuthLoginPanel } from './AuthLoginPanel';
-import { buildLlmProviders, OTHER_GROUP, type DisplayProvider } from './llmProviders';
+import {
+  buildLlmProviders,
+  formatContextWindowInput,
+  OTHER_GROUP,
+  parseContextWindowInput,
+  type DisplayProvider,
+} from './llmProviders';
 import { summarizePricingApply } from './pricingNotice';
 import { ProviderIconDialog, type ProviderIconChoice } from './ProviderIconDialog';
 
@@ -183,6 +188,8 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
   const [addOpen, setAddOpen] = useState(false);
   const [priceDraft, setPriceDraft] = useState<Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number }>>({});
   const [apiDraft, setApiDraft] = useState<Record<string, string>>({});
+  const [contextDraft, setContextDraft] = useState<Record<string, string>>({});
+  const [contextInvalid, setContextInvalid] = useState<Record<string, boolean>>({});
   const [customOpen, setCustomOpen] = useState(false);
   const [customModel, setCustomModel] = useState(EMPTY_MODEL_DRAFT);
   const [customApiTouched, setCustomApiTouched] = useState(false);
@@ -388,6 +395,8 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
     setModelNotice(null);
     setPriceDraft({});
     setApiDraft({});
+    setContextDraft({});
+    setContextInvalid({});
     setSaveError(null);
     setSavedNotice(false);
     setIconDialogOpen(false);
@@ -411,6 +420,8 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
     setModelNotice(null);
     setPriceDraft({});
     setApiDraft({});
+    setContextDraft({});
+    setContextInvalid({});
     setSaveError(null);
     setSavedNotice(false);
     setIconDialogOpen(false);
@@ -481,6 +492,17 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
   const apiOf = (model: CatalogModel) =>
     apiDraft[model.id] ?? storedById.get(model.id)?.api ?? model.api ?? selectedProviderApi;
 
+  const savedContextOf = (model: CatalogModel): number | undefined => {
+    const stored = storedById.get(model.id)?.contextWindow;
+    if (typeof stored === 'number' && stored > 0) return stored;
+    return typeof model.contextWindow === 'number' && model.contextWindow > 0
+      ? model.contextWindow
+      : undefined;
+  };
+
+  const contextValueOf = (model: CatalogModel): string =>
+    contextDraft[model.id] ?? formatContextWindowInput(savedContextOf(model));
+
   const modelNeedle = modelQuery.trim().toLowerCase();
   const isFilteringModels = Boolean(modelNeedle) || enabledOnly;
   const filteredChatModels = chatModels.filter((model) => {
@@ -521,6 +543,7 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
     Boolean(selectedConfig?.isCustom) && iconDraft !== (selectedConfig?.icon ?? '');
   const pricesDirty = Object.keys(priceDraft).length > 0;
   const apisDirty = Object.keys(apiDraft).length > 0;
+  const contextsDirty = Object.keys(contextDraft).length > 0;
   const dirty =
     keyDirty ||
     baseUrlDirty ||
@@ -528,6 +551,7 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
     iconDirty ||
     pricesDirty ||
     apisDirty ||
+    contextsDirty ||
     (customOpen && customRowFilled);
 
   const cancelCustomModel = () => {
@@ -545,6 +569,8 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
     setIconDialogOpen(false);
     setPriceDraft({});
     setApiDraft({});
+    setContextDraft({});
+    setContextInvalid({});
     setCustomOpen(false);
     setCustomModel(EMPTY_MODEL_DRAFT);
     setCustomApiTouched(false);
@@ -559,6 +585,43 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
     if (customOpen && customRowFilled && !customModel.id.trim()) {
       setCustomError(t('settings.llm.modelIdRequired'));
       return;
+    }
+    const parsedContexts = new Map<string, number>();
+    const invalidContextIds: Record<string, boolean> = {};
+    let firstInvalidContextId: string | null = null;
+    for (const [modelId, rawContext] of Object.entries(contextDraft)) {
+      const parsed = parseContextWindowInput(rawContext);
+      if (parsed === null) {
+        invalidContextIds[modelId] = true;
+        firstInvalidContextId ??= modelId;
+      } else {
+        parsedContexts.set(modelId, parsed);
+      }
+    }
+    if (firstInvalidContextId) {
+      setContextInvalid(invalidContextIds);
+      setSaveError(t('settings.llm.contextInvalid', { id: firstInvalidContextId }));
+      const inputs = tableScrollRef.current?.querySelectorAll<HTMLInputElement>(
+        'input[data-testid="llm-model-context"]',
+      );
+      if (inputs) {
+        for (const input of inputs) {
+          if (input.dataset.modelId === firstInvalidContextId) {
+            input.focus();
+            break;
+          }
+        }
+      }
+      return;
+    }
+    let parsedCustomContext: number | undefined;
+    if (customOpen && customModel.id.trim() && customModel.contextWindow.trim()) {
+      const parsed = parseContextWindowInput(customModel.contextWindow);
+      if (parsed === null) {
+        setCustomError(t('settings.llm.contextInvalid', { id: customModel.id.trim() }));
+        return;
+      }
+      parsedCustomContext = parsed;
     }
     setSaveError(null);
     setCustomError(null);
@@ -581,34 +644,41 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
           icon: iconDraft,
         });
       }
-      if (Object.keys(apiDraft).length > 0) {
-        const missingFromStore = Object.entries(apiDraft).filter(([modelId]) => !storedById.has(modelId));
-        if (missingFromStore.length > 0) {
-          const stored = (await bridge.list()).find((entry) => entry.id === selected.id)?.models ?? [];
-          const storedIds = new Set(stored.map((entry) => entry.id));
-          const toAppend: ModelOption[] = [];
-          for (const [modelId, api] of missingFromStore) {
-            if (storedIds.has(modelId)) continue;
-            const catalogModel = chatModels.find((entry) => entry.id === modelId);
-            if (catalogModel) {
-              toAppend.push({ ...toStoredModel(catalogModel), api });
-            }
-          }
-          if (toAppend.length > 0) {
-            await bridge.setModels(selected.id, [...stored, ...toAppend]);
+      const touchedIds = new Set([...Object.keys(apiDraft), ...parsedContexts.keys()]);
+      const missingIds = [...touchedIds].filter((modelId) => !storedById.has(modelId));
+      if (missingIds.length > 0) {
+        const stored = (await bridge.list()).find((entry) => entry.id === selected.id)?.models ?? [];
+        const storedIds = new Set(stored.map((entry) => entry.id));
+        const toAppend: ModelOption[] = [];
+        for (const modelId of missingIds) {
+          if (storedIds.has(modelId)) continue;
+          const catalogModel = chatModels.find((entry) => entry.id === modelId);
+          if (catalogModel) {
+            toAppend.push({
+              ...toStoredModel(catalogModel),
+              ...(apiDraft[modelId] ? { api: apiDraft[modelId] } : {}),
+              ...(parsedContexts.has(modelId) ? { contextWindow: parsedContexts.get(modelId) } : {}),
+            });
           }
         }
-        for (const [modelId, api] of Object.entries(apiDraft)) {
-          await bridge.setModelApi(selected.id, modelId, api);
+        if (toAppend.length > 0) {
+          await bridge.setModels(selected.id, [...stored, ...toAppend]);
         }
       }
+      for (const [modelId, api] of Object.entries(apiDraft)) {
+        await bridge.setModelApi(selected.id, modelId, api);
+      }
       setApiDraft({});
+      for (const [modelId, contextWindow] of parsedContexts.entries()) {
+        await bridge.setModelContext(selected.id, modelId, contextWindow);
+      }
+      setContextDraft({});
+      setContextInvalid({});
       for (const [modelId, price] of Object.entries(priceDraft)) {
         await bridge.setModelPricing(selected.id, modelId, price);
       }
       setPriceDraft({});
       if (customOpen && customModel.id.trim()) {
-        const contextWindow = Number(customModel.contextWindow);
         const resolvedApi =
           customModel.api.trim() ||
           providerApiDraft.trim() ||
@@ -619,7 +689,7 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
           id: customModel.id.trim(),
           name: customModel.name.trim() || undefined,
           api: resolvedApi,
-          contextWindow: contextWindow > 0 ? contextWindow : undefined,
+          contextWindow: parsedCustomContext,
           inputUsdPerM: Math.max(0, Number(customModel.input) || 0),
           outputUsdPerM: Math.max(0, Number(customModel.output) || 0),
           cacheReadUsdPerM: Math.max(0, Number(customModel.cacheRead) || 0),
@@ -925,7 +995,7 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                                 ) : null}
                               </button>
                             </div>
-                            {saveError ? <p className="max-w-[16rem] text-right text-2xs text-danger">{saveError}</p> : null}
+                            {saveError ? <p role="alert" className="max-w-[16rem] text-right text-2xs text-danger">{saveError}</p> : null}
                           </div>
                         </div>
                         <p
@@ -1154,7 +1224,7 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                         </div>
                       </div>
 
-                      {customError ? <p className="mb-2 shrink-0 text-xs text-danger">{customError}</p> : null}
+                      {customError ? <p role="alert" className="mb-2 shrink-0 text-xs text-danger">{customError}</p> : null}
                       {modelNotice ? <p className="mb-2 shrink-0 text-2xs text-ink-tertiary">{modelNotice}</p> : null}
 
                       <search className="mb-2 flex shrink-0 items-center gap-2">
@@ -1233,7 +1303,7 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                               <col />
                               <col style={{ width: '9.5rem' }} />
                               <col style={{ width: '4.5rem' }} />
-                              <col style={{ width: '4.25rem' }} />
+                              <col style={{ width: '5.25rem' }} />
                               <col style={{ width: '4.75rem' }} />
                               <col style={{ width: '4.75rem' }} />
                               {showAdvancedColumns ? (
@@ -1404,10 +1474,70 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                                         <div className="text-center text-xs text-ink-quaternary">—</div>
                                       )}
                                     </td>
-                                    <td className="px-1 py-1.5 text-right font-mono text-xs text-ink-tertiary">
-                                      {model.contextWindow
-                                        ? formatContext(Math.round(model.contextWindow / 1000))
-                                        : '—'}
+                                    <td className="px-1 py-1.5">
+                                      <input
+                                        type="text"
+                                        inputMode="decimal"
+                                        autoCorrect="off"
+                                        autoCapitalize="none"
+                                        spellCheck={false}
+                                        enterKeyHint="done"
+                                        data-testid="llm-model-context"
+                                        data-model-id={model.id}
+                                        aria-label={`${model.id} ${t('settings.llm.col.context')}`}
+                                        aria-invalid={contextInvalid[model.id] ? 'true' : undefined}
+                                        disabled={!enabled}
+                                        title={t('settings.llm.contextEditHint')}
+                                        placeholder="128K"
+                                        value={contextValueOf(model)}
+                                        onChange={(event) => {
+                                          const raw = event.target.value;
+                                          setSavedNotice(false);
+                                          setContextInvalid((previous) => {
+                                            if (!previous[model.id]) return previous;
+                                            const next = { ...previous };
+                                            delete next[model.id];
+                                            return next;
+                                          });
+                                          setContextDraft((previous) => ({
+                                            ...previous,
+                                            [model.id]: raw,
+                                          }));
+                                        }}
+                                        onBlur={(event) => {
+                                          const raw = event.target.value;
+                                          if (!(model.id in contextDraft)) return;
+                                          const saved = savedContextOf(model);
+                                          const parsed = parseContextWindowInput(raw);
+                                          if (parsed === null) {
+                                            setContextInvalid((previous) => ({
+                                              ...previous,
+                                              [model.id]: true,
+                                            }));
+                                            return;
+                                          }
+                                          if (saved !== undefined && parsed === saved) {
+                                            setContextDraft((previous) => {
+                                              const next = { ...previous };
+                                              delete next[model.id];
+                                              return next;
+                                            });
+                                            return;
+                                          }
+                                          setContextDraft((previous) => ({
+                                            ...previous,
+                                            [model.id]: formatContextWindowInput(parsed),
+                                          }));
+                                        }}
+                                        className={cn(
+                                          'h-6 w-full rounded border bg-surface px-1 text-right font-mono text-2xs text-ink outline-none focus-visible:border-accent disabled:cursor-not-allowed disabled:opacity-45',
+                                          contextInvalid[model.id]
+                                            ? 'border-danger text-danger'
+                                            : model.id in contextDraft
+                                              ? 'border-accent'
+                                              : 'border-transparent hover:border-line',
+                                        )}
+                                      />
                                     </td>
                                     {priceFields.map((field) => (
                                       <td key={field} className="px-1 py-1.5">
@@ -1571,20 +1701,27 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                                   <td className="px-1 py-1.5" />
                                   <td className="px-1 py-1.5">
                                     <input
+                                      type="text"
                                       value={customModel.contextWindow}
-                                      onChange={(event) =>
+                                      onChange={(event) => {
+                                        setCustomError(null);
                                         setCustomModel((current) => ({
                                           ...current,
                                           contextWindow: event.target.value,
-                                        }))
-                                      }
+                                        }));
+                                      }}
                                       onKeyDown={(event) => {
                                         if (event.key === 'Escape') cancelCustomModel();
                                       }}
                                       aria-label={t('settings.llm.col.context')}
-                                      placeholder="128000"
-                                      inputMode="numeric"
-                                      className="h-6 w-full rounded border border-line bg-surface px-1 text-right font-mono text-2xs text-ink outline-none focus:border-accent"
+                                      title={t('settings.llm.contextEditHint')}
+                                      placeholder="128K"
+                                      inputMode="decimal"
+                                      autoCorrect="off"
+                                      autoCapitalize="none"
+                                      spellCheck={false}
+                                      enterKeyHint="done"
+                                      className="h-6 w-full rounded border border-line bg-surface px-1 text-right font-mono text-2xs text-ink outline-none focus-visible:border-accent"
                                     />
                                   </td>
                                   {priceFields.map((field) => (

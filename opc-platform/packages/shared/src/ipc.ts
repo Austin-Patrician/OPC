@@ -867,8 +867,6 @@ export interface CapabilityTool {
   description: string;
   /** Extension that registered it. */
   extension: string;
-  /** Offered only through `tool_search` instead of every request. */
-  deferred: boolean;
 }
 
 /**
@@ -1981,7 +1979,6 @@ export interface McpServerView {
   target: string;
   enabled: boolean;
   autoApprove: boolean;
-  exposure: "deferred" | "direct" | "hidden";
   description?: string;
   connectorId?: string;
   tools?: number;
@@ -2012,7 +2009,6 @@ export interface McpServerDraft {
   args?: string[];
   enabled?: boolean;
   autoApprove?: boolean;
-  exposure?: "deferred" | "direct" | "hidden";
   description?: string;
   connectorId?: string;
   authMode?: "oauth" | "secret" | "none";

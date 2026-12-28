@@ -908,6 +908,8 @@
       "addModel": "+ Custom model",
       "addModelPlaceholder": "model id, e.g. vendor/model-1",
       "modelIdRequired": "Model ID is required",
+      "contextEditHint": "Enter tokens or shorthand (e.g. 128K, 256K, 1M, 262144)",
+      "contextInvalid": "Invalid context window for \"{{id}}\". Enter a value between 1024 and 10M (e.g. 128K, 256K, 1M, or 262144).",
       "descAll": "pi ships {{providers}} providers and ~{{models}} models; all of them are reachable here, with prices taken from pi's catalog and editable in place.",
       "providersDescAll": "{{count}} providers, grouped as default / official / subscription / cloud / gateway / China / other.",
       "counts": "{{chat}} chat · {{image}} image · {{classifier}} classifier",
@@ -1150,7 +1152,7 @@
     "fontHint": "Uses fonts already installed; no network fetch.",
     "pricing": {
       "title": "Pricing",
-      "hint": "USD per 1M tokens, cache priced separately. \"Use official prices\" fills the full cost incl. context tiers.",
+      "hint": "Context windows are editable in place (e.g. 128K / 256K / 1M) and drive compaction thresholds. Rates are USD per 1M tokens; \"Use official prices\" fills full cost incl. context tiers.",
       "useOfficial": "Use official prices",
       "editHint": "Edit rates (USD / 1M tokens)",
       "input": "input",
@@ -1560,7 +1562,8 @@
       "shellDesc": "Controls how workers authorize terminal commands (bash, PowerShell, Python scripts) inside the task workspace.",
       "shellWindowsNote": "Windows has no OS-level container sandbox. File read/write tools remain confined to the task workspace, and uploaded attachments are copied into workspace inputs/ automatically.",
       "shellModeLabel": "Windows command execution",
-      "shellModeHint": "Ask per task shows an approval card before running commands; Auto runs workspace commands without prompts; Disabled blocks shell commands.",
+      "shellModeHint": "Safe auto (recommended) runs read-only and workspace-local scripts without prompts while asking on destructive or out-of-workspace commands; Ask per task prompts before commands; Auto runs all commands; Disabled blocks shell commands.",
+      "shellModeSafeAuto": "Safe auto",
       "shellModeAsk": "Ask per task",
       "shellModeAuto": "Auto-run",
       "shellModeDisabled": "Disabled",
@@ -2168,14 +2171,8 @@
       "transport": "Transport",
       "command": "Command",
       "url": "Endpoint URL",
-      "descriptionField": "Short description (helps tool search discover it)",
+      "descriptionField": "Short description (helps the model understand what this service does)",
       "descriptionPlaceholder": "e.g. search and organize my personal notes or travel routes",
-      "exposureField": "How its tools are exposed",
-      "exposure": {
-        "deferred": "Searched on demand (recommended)",
-        "direct": "Always in the tool list",
-        "hidden": "Registered, hidden"
-      },
       "save": "Save",
       "saved": "Saved. It applies to the next piece of work, no restart.",
       "removed": "{{name}} removed along with its stored OAuth tokens and secrets.",
@@ -2636,7 +2633,6 @@
       "tasks": "{{count}} task definitions",
       "sections": "{{count}} prompt sections"
     },
-    "deferred": "On demand",
     "templates": {
       "research": "Research",
       "code": "Code",

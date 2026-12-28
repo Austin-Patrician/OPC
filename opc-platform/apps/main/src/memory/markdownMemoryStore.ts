@@ -12,7 +12,6 @@ import type {
 } from '@opc/shared/ipc';
 import {
   computeRetention,
-  DAY_MS,
   entryMetaKey,
   formatLocalDateFromMs,
   formatLocalYearMonth,
@@ -23,7 +22,6 @@ import {
   SOFT_PLAYBOOK_ENTRIES,
   textOverlapSimilarity,
   topicMetaKey,
-  USER_FOCUS_WARN_DAYS,
   type MemoryEntryMeta,
 } from './memoryLifecycle';
 
@@ -1580,7 +1578,13 @@ export class MarkdownMemoryStore {
 
   // ── Prompt Rendering ─────────────────────────────────────────────────────
 
-  renderRouterStandingBlock(
+  /**
+   * Renders Router's dynamic context blocks as independent, deterministically
+   * ordered segments for Layer 2 fingerprint delta injection:
+   * - `USER.md` contains zero rolling date/age annotations so calendar day rollovers
+   *   only mutate the 1-line `date` block instead of invalidating the whole profile.
+   */
+  renderRouterDynamicBlocks(
     personalPreferences?: {
       tone: string;
       detail: string;
@@ -1588,13 +1592,19 @@ export class MarkdownMemoryStore {
       assistantName?: string;
     },
     runtimeHints?: { now?: number; platform?: string },
-  ): string | undefined {
+  ): {
+    prefs?: string;
+    user?: string;
+    rules?: string;
+    topics?: string;
+    date: string;
+  } {
     this.ensureInitialized();
     const now = runtimeHints?.now ?? Date.now();
     const today = formatLocalDateFromMs(now);
     const platform = formatRuntimePlatform(runtimeHints?.platform);
-    const blocks: string[] = [];
 
+    let prefs: string | undefined;
     if (personalPreferences) {
       const toneMap: Record<string, string> = {
         friendly: '友好自然',
@@ -1615,61 +1625,69 @@ export class MarkdownMemoryStore {
       if (personalPreferences.instructions.trim()) {
         prefLines.push(`补充回复要求：${personalPreferences.instructions.trim()}`);
       }
-      blocks.push('## 回复偏好（设置）\n' + prefLines.map((l) => `- ${l}`).join('\n'));
+      prefs = '## 回复偏好（设置）\n' + prefLines.map((l) => `- ${l}`).join('\n');
     }
 
     const userDoc = this.readDoc('USER.md');
     const userSections = parseH2Document(userDoc.content, '').sections;
-    const entryMeta = this.readState().entryMeta;
     const populatedUser: string[] = [];
     for (const sec of USER_PROFILE_SECTIONS) {
       const items = cleanSectionLines(userSections.get(sec) ?? []);
       if (items.length > 0) {
-        const renderedItems = items.map((line) => {
-          if (sec === '近期关注') {
-            const meta = entryMeta[entryMetaKey('USER.md', sec, line)];
-            const touchedAt = meta?.lastTouchedAt ?? userDoc.updatedAt;
-            const ageDays = Math.floor((now - touchedAt) / DAY_MS);
-            if (ageDays >= USER_FOCUS_WARN_DAYS) {
-              return `- ${line}（记录于 ${formatLocalDateFromMs(touchedAt)}，可能已变化）`;
-            }
-          }
-          return `- ${line}`;
-        });
-        populatedUser.push(`### ${sec}\n${renderedItems.join('\n')}`);
+        populatedUser.push(`### ${sec}\n${items.map((line) => `- ${line}`).join('\n')}`);
       }
     }
-    if (populatedUser.length > 0) {
-      blocks.push(
-        `## 用户画像（USER.md，历史记录；当前 ${today} · ${platform}，若与本轮对话或实时环境冲突以当前事实为准）\n${populatedUser.join('\n')}`,
-      );
-    }
+    const user =
+      populatedUser.length > 0
+        ? `## 用户画像（USER.md，历史记录；若与本轮对话或实时环境冲突以当前事实为准）\n${populatedUser.join('\n')}`
+        : undefined;
 
-    const rules = this.listRules();
-    if (rules.length > 0) {
-      blocks.push(
-        `## 长期铁律（RULES.md，共 ${rules.length}/${MAX_RULES} 条，每轮必须遵守）\n` +
-          rules.map((rule, idx) => `- [memory:RULES.md#${idx + 1}] ${rule}`).join('\n'),
-      );
-    }
+    const rulesList = this.listRules();
+    const rules =
+      rulesList.length > 0
+        ? `## 长期铁律（RULES.md，共 ${rulesList.length}/${MAX_RULES} 条，必须遵守）\n` +
+          rulesList.map((rule, idx) => `- [memory:RULES.md#${idx + 1}] ${rule}`).join('\n')
+        : undefined;
 
-    const topics = this.listTopicSummaries().sort((a, b) => b.updatedAt - a.updatedAt);
-    if (topics.length > 0) {
-      // Keep the top-12 active set ordered stably by relPath so updating a topic's
-      // timestamp does not reorder `messages[0]` and bust Router prompt prefix caches.
-      const stableTopTopics = topics
+    const topicList = this.listTopicSummaries().sort((a, b) => b.updatedAt - a.updatedAt);
+    let topics: string | undefined;
+    if (topicList.length > 0) {
+      const stableTopTopics = topicList
         .slice(0, 12)
         .sort((a, b) => a.relPath.localeCompare(b.relPath));
       const compactIndex = stableTopTopics
         .map((doc) => `${doc.title} (${doc.relPath})`)
         .join('、');
-      const countHint = topics.length > 12 ? `，共 ${topics.length} 篇、显示最近活跃前 12 篇` : '';
-      blocks.push(
-        `## 专题记忆目录（需要详情可用 recall_memory 或 recall memory:topics/<slug>.md${countHint}）\n- ${compactIndex}`,
-      );
+      const countHint =
+        topicList.length > 12 ? `，共 ${topicList.length} 篇、显示最近活跃前 12 篇` : '';
+      topics = `## 专题记忆目录（需要详情可用 recall_memory 或 recall memory:topics/<slug>.md${countHint}）\n- ${compactIndex}`;
     }
 
-    return blocks.length > 0 ? blocks.join('\n\n') : undefined;
+    const date = `## 当前环境\n- 当前日期：${today} · 运行平台：${platform}`;
+
+    return {
+      ...(prefs ? { prefs } : {}),
+      ...(user ? { user } : {}),
+      ...(rules ? { rules } : {}),
+      ...(topics ? { topics } : {}),
+      date,
+    };
+  }
+
+  renderRouterStandingBlock(
+    personalPreferences?: {
+      tone: string;
+      detail: string;
+      instructions: string;
+      assistantName?: string;
+    },
+    runtimeHints?: { now?: number; platform?: string },
+  ): string | undefined {
+    const parts = this.renderRouterDynamicBlocks(personalPreferences, runtimeHints);
+    const ordered = [parts.prefs, parts.user, parts.rules, parts.topics, parts.date].filter(
+      (block): block is string => Boolean(block),
+    );
+    return ordered.length > 0 ? ordered.join('\n\n') : undefined;
   }
 
   renderWorkerCoreBlock(runtimeHints?: { platform?: string }): string | undefined {

@@ -91,7 +91,7 @@ import { WatchdogPolicyStore } from './watchdog/policy';
 import { createRouterHost } from './router/routerHost';
 import { TriagePolicyStore } from './router/triagePolicy';
 import { createLineOpener } from './router/workDispatch';
-import type { TickReport } from './router/router';
+import { isExplicitInterruptMessage, type TickReport } from './router/router';
 import { Router } from './router/router';
 import { createFastPath } from './router/triage';
 import { createDecisionGate } from './router/semanticGate';
@@ -1272,9 +1272,10 @@ async function bootstrap(): Promise<void> {
         ...(files.length ? { attachments: files } : {}),
       },
     });
-    // Option A: If Router is mid-generation, preemptively abort it and prune its dead turn,
-    // then immediately run a fresh tick so Router can decide steer/continue/abort/open in 1-2s.
-    if (goalRouter.router.busy || goalRouter.session.busy) {
+    // If Router is mid-generation, only preemptively abort on explicit stop/cancel utterances.
+    // Ordinary follow-ups stay queued and run seamlessly right after the active reply settles
+    // via `Router.tick()`'s `rerunRequested`, avoiding jarring mid-sentence wipes.
+    if ((goalRouter.router.busy || goalRouter.session.busy) && isExplicitInterruptMessage(text)) {
       void goalRouter
         .interrupt('user_new_message', { requeue: true })
         .catch(() => undefined)
@@ -2702,17 +2703,25 @@ if (!hasLock) {
           db.prepare("SELECT COUNT(*) AS n FROM event WHERE triage = 'dropped'").get() as { n: number }
         ).n;
 
-        // ⑤ 工作台的规矩进 Router 的上下文：执行体的提示词里有，调度的人也得有。
+        // ⑤ 工作台的规矩通过 Layer 2 增量同步进入 Router 的上下文：执行体的提示词里有，调度的人也得有。
         db.exec('DELETE FROM event;');
         const facts = new FactService(db);
         facts.write({ scopeType: 'global', subject: '交付', object: '每个交付必须带 README' });
         threads.enqueueEvent({ source: 'im', kind: 'user_message', payload: { text: '在吗' } });
         const withRules: string[] = [];
+        const { RouterContextDeltaTracker } = await import('./router/routerContextDelta');
+        const probeDelta = new RouterContextDeltaTracker();
         const rulesRouter = new Router({
           threads,
           prefilter: createFastPath({ policy: () => store.get() }),
-          rules: () => facts.current([{ type: 'global' }], 12).map((fact) => fact.statement),
-          deliver: (text) => withRules.push(text),
+          deliver: (text) => {
+            const ruleStatements = facts.current([{ type: 'global' }], 12).map((fact) => fact.statement);
+            const delta = probeDelta.prepare('empty', {
+              facts: ruleStatements.map((statement) => `- ${statement}`).join('\n'),
+            });
+            withRules.push([delta.prefix, text].filter(Boolean).join('\n\n'));
+            delta.commit();
+          },
         });
         await rulesRouter.tick();
 

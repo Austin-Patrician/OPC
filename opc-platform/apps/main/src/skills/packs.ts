@@ -429,6 +429,7 @@ export class SkillPackService {
   private readonly manifests: SkillPackManifest[];
   private readonly listeners = new Set<(catalog: SkillPackCatalogView) => void>();
   private envState: SkillPackEnvState = 'uninstalled';
+  private envProbed = false;
   private coreReady = false;
   private pptReady = false;
   private pptAttempted = false;
@@ -554,6 +555,7 @@ export class SkillPackService {
       this.installedPackages = {};
       this.pythonVersion = undefined;
     }
+    this.envProbed = true;
     await this.syncManagedSkills();
     return this.list({ includeDiskUsage: false });
   }
@@ -562,6 +564,7 @@ export class SkillPackService {
     const python = this.venvPythonPath();
     if (!fs.existsSync(python)) {
       this.envState = 'uninstalled';
+      this.envProbed = true;
       this.coreReady = false;
       this.pptReady = false;
       this.installedPackages = {};
@@ -605,6 +608,7 @@ export class SkillPackService {
 
       this.coreReady = coreMissing.length === 0;
       this.pptReady = this.coreReady && pptMissing.length === 0;
+      this.envProbed = true;
 
       if (!this.coreReady) {
         this.envState = 'error';
@@ -624,6 +628,7 @@ export class SkillPackService {
       return true;
     } catch (error) {
       this.envState = 'error';
+      this.envProbed = true;
       this.coreReady = false;
       this.pptReady = false;
       this.envError = error instanceof Error ? error.message : String(error);
@@ -880,6 +885,7 @@ export class SkillPackService {
       report('sync', 100, '办公技能环境已就绪');
     } catch (error) {
       this.envState = fs.existsSync(this.venvPythonPath()) || previousState === 'error' ? 'error' : 'uninstalled';
+      this.envProbed = true;
       this.coreReady = false;
       this.pptReady = false;
       this.envError = error instanceof Error ? error.message : String(error);
@@ -994,6 +1000,7 @@ export class SkillPackService {
     fs.rmSync(this.officeVenvDir, { recursive: true, force: true });
     fs.rmSync(this.managedSkillsDir, { recursive: true, force: true });
     this.envState = 'uninstalled';
+    this.envProbed = true;
     this.coreReady = false;
     this.pptReady = false;
     this.pptAttempted = false;
@@ -1137,12 +1144,32 @@ export class SkillPackService {
     return roots;
   }
 
-  /** Active managed skill summaries exposed to Router for delegation decisions. */
+  /**
+   * Active managed skill summaries exposed to Router for delegation decisions.
+   * Before the async Python import probe finishes on cold boot, falls back to
+   * already-synced on-disk pack state so Router's Layer 0 `worker-capabilities`
+   * section stays byte-identical across `boot:skill-packs-ready`.
+   */
   enabledSummaries(): Array<{ id: string; name: string; title: string; summary: string }> {
-    if (!this.coreReady) return [];
     const settings = this.readSettings();
+    if (this.envProbed) {
+      if (!this.coreReady) return [];
+      return this.manifests
+        .filter((manifest) => settings.enabled[manifest.id] === true && this.isPackTierReady(manifest))
+        .map((manifest) => ({
+          id: manifest.id,
+          name: manifest.name,
+          title: manifest.title,
+          summary: manifest.description,
+        }));
+    }
+    if (!fs.existsSync(this.venvPythonPath())) return [];
     return this.manifests
-      .filter((manifest) => settings.enabled[manifest.id] === true && this.isPackTierReady(manifest))
+      .filter(
+        (manifest) =>
+          settings.enabled[manifest.id] === true &&
+          fs.existsSync(path.join(this.managedSkillsDir, manifest.id, 'SKILL.md')),
+      )
       .map((manifest) => ({
         id: manifest.id,
         name: manifest.name,

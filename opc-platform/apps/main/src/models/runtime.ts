@@ -65,6 +65,34 @@ interface BuiltinChatLike {
   maxTokens?: number;
   cost?: BuiltinCostLike;
   compat?: Record<string, unknown>;
+  thinkingLevelMap?: Record<string, string | null>;
+}
+
+const INTRINSIC_COMPAT_KEYS = [
+  'cacheControlFormat',
+  'requiresReasoningContentOnAssistantMessages',
+  'requiresToolResultName',
+  'requiresAssistantAfterToolResult',
+] as const;
+
+/**
+ * Extracts only model-intrinsic, transport-safe compat fields from another provider's
+ * built-in entry so third-party relays inherit protocol requirements (e.g. Claude
+ * `cacheControlFormat`, DeepSeek `requiresReasoningContentOnAssistantMessages`) without
+ * leaking host-specific routing or unsupported extension flags.
+ */
+function extractIntrinsicCompat(
+  compat: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!compat) return undefined;
+  const out: Record<string, unknown> = {};
+  for (const key of INTRINSIC_COMPAT_KEYS) {
+    if (compat[key] !== undefined) out[key] = compat[key];
+  }
+  if (compat.supportsReasoningEffort === false) {
+    out.supportsReasoningEffort = false;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 const CLAUDE_MODEL_ID_PATTERN = /(?:^|\/)claude-/i;
@@ -113,8 +141,18 @@ export function resolveModelCompat(input: {
   isCustom: boolean;
   hasBuiltinProvider: boolean;
   builtinCompat?: Record<string, unknown>;
+  intrinsicCompat?: Record<string, unknown>;
 }): Record<string, unknown> | undefined {
-  const merged: Record<string, unknown> = input.builtinCompat ? { ...input.builtinCompat } : {};
+  const merged: Record<string, unknown> = {
+    ...(input.intrinsicCompat ?? {}),
+    ...(input.builtinCompat ?? {}),
+  };
+  const genericRelay = isGenericOpenAIRelay(
+    input.baseUrl,
+    input.isCustom,
+    input.hasBuiltinProvider,
+  );
+
   if (input.modelApi === 'openai-completions') {
     if (merged.cacheControlFormat === undefined && CLAUDE_MODEL_ID_PATTERN.test(input.modelId)) {
       merged.cacheControlFormat = 'anthropic';
@@ -125,12 +163,30 @@ export function resolveModelCompat(input: {
     ) {
       merged.requiresReasoningContentOnAssistantMessages = true;
     }
-    if (isGenericOpenAIRelay(input.baseUrl, input.isCustom, input.hasBuiltinProvider)) {
+    if (genericRelay) {
       if (merged.sendSessionAffinityHeaders === undefined) {
         merged.sendSessionAffinityHeaders = true;
       }
       if (merged.promptCacheKeyMode === undefined) {
         merged.promptCacheKeyMode = 'enabled';
+      }
+      if (merged.supportsLongCacheRetention === undefined) {
+        merged.supportsLongCacheRetention = false;
+      }
+    }
+  } else if (input.modelApi === 'openai-responses') {
+    if (genericRelay) {
+      if (merged.promptCacheKeyMode === undefined) {
+        merged.promptCacheKeyMode = 'enabled';
+      }
+      if (merged.supportsLongCacheRetention === undefined) {
+        merged.supportsLongCacheRetention = false;
+      }
+    }
+  } else if (input.modelApi === 'anthropic-messages') {
+    if (input.isCustom || !input.hasBuiltinProvider) {
+      if (merged.supportsLongCacheRetention === undefined) {
+        merged.supportsLongCacheRetention = false;
       }
     }
   }
@@ -440,7 +496,10 @@ export class ModelRuntime {
               config.api,
             );
             const builtin = builtinModel;
-            const known = globalCapabilities?.get(normalizeModelId(model.id));
+            const normalizedKey = normalizeModelId(model.id);
+            const known =
+              globalCapabilities?.get(`${modelApi}::${normalizedKey}`) ??
+              globalCapabilities?.get(normalizedKey);
             const vision = model.vision ?? builtin?.input?.includes('image') ?? known?.vision ?? false;
             const reasoning = model.reasoning ?? builtin?.reasoning ?? known?.reasoning ?? false;
             const fallbackCost = hasPositiveBuiltinCost(builtin?.cost)
@@ -456,7 +515,10 @@ export class ModelRuntime {
               isCustom: Boolean(config.isCustom),
               hasBuiltinProvider,
               builtinCompat: builtin?.compat,
+              intrinsicCompat: known?.compat,
             });
+            const resolvedThinkingLevelMap =
+              builtin?.thinkingLevelMap ?? known?.thinkingLevelMap;
             return {
               id: model.id,
               name: model.name,
@@ -475,6 +537,7 @@ export class ModelRuntime {
                 builtinMaxTokens: builtin?.maxTokens ?? known?.maxTokens,
               }),
               ...(resolvedCompat ? { compat: resolvedCompat } : {}),
+              ...(resolvedThinkingLevelMap ? { thinkingLevelMap: resolvedThinkingLevelMap } : {}),
             };
           })
       : [];
@@ -659,16 +722,49 @@ function findBuiltinLike(models: readonly BuiltinChatLike[], modelId: string) {
   return normalized ? models.find((model) => normalizeModelId(model.id) === normalized) : undefined;
 }
 
-/** id → capability & optional catalog price, across every built-in provider, built once per process. */
-let globalCapabilities:
-  | Map<string, { vision: boolean; reasoning: boolean; maxTokens?: number; cost?: BuiltinCostLike }>
-  | null = null;
+interface GlobalCapabilityEntry {
+  vision: boolean;
+  reasoning: boolean;
+  maxTokens?: number;
+  cost?: BuiltinCostLike;
+  compat?: Record<string, unknown>;
+  thinkingLevelMap?: Record<string, string | null>;
+}
 
-async function globalBuiltinCapabilities(): Promise<
-  Map<string, { vision: boolean; reasoning: boolean; maxTokens?: number; cost?: BuiltinCostLike }>
-> {
+/**
+ * id (and `api::id`) → capability, pricing, thinkingLevelMap & intrinsic compat
+ * across every built-in provider, built once per process.
+ */
+let globalCapabilities: Map<string, GlobalCapabilityEntry> | null = null;
+
+async function globalBuiltinCapabilities(): Promise<Map<string, GlobalCapabilityEntry>> {
   if (globalCapabilities) return globalCapabilities;
-  const map = new Map<string, { vision: boolean; reasoning: boolean; maxTokens?: number; cost?: BuiltinCostLike }>();
+  const map = new Map<string, GlobalCapabilityEntry>();
+  const upsert = (key: string, model: BuiltinChatLike) => {
+    const existing = map.get(key);
+    const cost = hasPositiveBuiltinCost(model.cost) ? model.cost : undefined;
+    const maxTokens =
+      typeof model.maxTokens === 'number' && model.maxTokens > 0 ? model.maxTokens : undefined;
+    const compat = extractIntrinsicCompat(model.compat);
+    const thinkingLevelMap = model.thinkingLevelMap;
+    if (!existing) {
+      map.set(key, {
+        vision: model.input?.includes('image') === true,
+        reasoning: model.reasoning === true,
+        ...(maxTokens ? { maxTokens } : {}),
+        ...(cost ? { cost } : {}),
+        ...(compat ? { compat } : {}),
+        ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+      });
+    } else {
+      if (!existing.cost && cost) existing.cost = cost;
+      if (!existing.maxTokens && maxTokens) existing.maxTokens = maxTokens;
+      if (!existing.compat && compat) existing.compat = compat;
+      if (!existing.thinkingLevelMap && thinkingLevelMap) {
+        existing.thinkingLevelMap = thinkingLevelMap;
+      }
+    }
+  };
   try {
     const { builtinProviders, getBuiltinModels } = await import('@earendil-works/pi-ai/providers/all');
     for (const provider of builtinProviders()) {
@@ -676,20 +772,9 @@ async function globalBuiltinCapabilities(): Promise<
       for (const model of models) {
         const key = normalizeModelId(model.id);
         if (!key) continue;
-        const existing = map.get(key);
-        const cost = hasPositiveBuiltinCost(model.cost) ? model.cost : undefined;
-        const maxTokens =
-          typeof model.maxTokens === 'number' && model.maxTokens > 0 ? model.maxTokens : undefined;
-        if (!existing) {
-          map.set(key, {
-            vision: model.input?.includes('image') === true,
-            reasoning: model.reasoning === true,
-            ...(maxTokens ? { maxTokens } : {}),
-            ...(cost ? { cost } : {}),
-          });
-        } else {
-          if (!existing.cost && cost) existing.cost = cost;
-          if (!existing.maxTokens && maxTokens) existing.maxTokens = maxTokens;
+        upsert(key, model);
+        if (model.api) {
+          upsert(`${model.api}::${key}`, model);
         }
       }
     }

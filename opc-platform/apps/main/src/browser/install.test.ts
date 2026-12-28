@@ -28,10 +28,9 @@ describe('browser settings normalization', () => {
     ]);
   });
 
-  it('向后兼容旧版配置并补齐真实浏览器默认字段（managed / headed / pinTab / human）', () => {
+  it('向后兼容旧版配置并补齐真实浏览器默认字段（managed / headed / pinTab / instant / allowAllDomains）', () => {
     const normalized = normalizeBrowserSettings({
       enabled: true,
-      allowAllDomains: true,
     });
     expect(normalized).toMatchObject({
       enabled: true,
@@ -40,8 +39,17 @@ describe('browser settings normalization', () => {
       cdpEndpoint: '9222',
       pinTab: true,
       headed: true,
-      inputMode: 'human',
+      inputMode: 'instant',
       allowAllDomains: true,
+    });
+
+    const explicitRestricted = normalizeBrowserSettings({
+      allowAllDomains: false,
+      inputMode: 'human',
+    });
+    expect(explicitRestricted).toMatchObject({
+      allowAllDomains: false,
+      inputMode: 'human',
     });
 
     const attachNormalized = normalizeBrowserSettings({
@@ -62,6 +70,33 @@ describe('browser settings normalization', () => {
       inputMode: 'instant',
       executablePath: 'C:\\Chrome\\chrome.exe',
     });
+  });
+
+  it('优先解析原生 agent-browser 二进制文件，跳过 .cmd / node.js shim 包装层', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'opc-browser-native-'));
+    cleanupDirs.push(dir);
+    const db = openCompanyDatabase(path.join(dir, 'company.db'));
+    try {
+      const runtimeRoot = path.join(dir, 'browser', 'runtime', AGENT_BROWSER_VERSION);
+      const shimDir = path.join(runtimeRoot, 'node_modules', '.bin');
+      const nativeDir = path.join(runtimeRoot, 'node_modules', 'agent-browser', 'bin');
+      mkdirSync(shimDir, { recursive: true });
+      mkdirSync(nativeDir, { recursive: true });
+      writeFileSync(
+        path.join(shimDir, process.platform === 'win32' ? 'agent-browser.cmd' : 'agent-browser'),
+        'echo shim',
+      );
+      const ext = process.platform === 'win32' ? '.exe' : '';
+      const osKey = process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux';
+      const archKey = process.arch === 'arm64' ? 'arm64' : 'x64';
+      const nativeFile = path.join(nativeDir, `agent-browser-${osKey}-${archKey}${ext}`);
+      writeFileSync(nativeFile, 'native-bin');
+
+      const service = new BrowserInstallService(db, dir);
+      expect(service.binaryPath()).toBe(nativeFile);
+    } finally {
+      db.close();
+    }
   });
 
   it('本机已检测到正版 Chrome/Edge 时，install() 自动跳过 180MB Chrome for Testing 下载', async () => {

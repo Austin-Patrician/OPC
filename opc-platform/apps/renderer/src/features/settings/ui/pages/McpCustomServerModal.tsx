@@ -46,7 +46,6 @@ export function McpCustomServerModal({
   const [transport, setTransport] = useState<'http' | 'stdio'>('http');
   const [target, setTarget] = useState('');
   const [description, setDescription] = useState('');
-  const [exposure, setExposure] = useState<'deferred' | 'direct' | 'hidden'>('deferred');
   const [autoApprove, setAutoApprove] = useState(false);
   const [authMode, setAuthMode] = useState<'oauth' | 'secret' | 'none'>('oauth');
   const [headers, setHeaders] = useState<KvPair[]>([]);
@@ -122,7 +121,6 @@ export function McpCustomServerModal({
       name: name.trim(),
       transport,
       target: target.trim(),
-      exposure,
       autoApprove,
       ...(description.trim() ? { description: description.trim() } : {}),
       ...(transport === 'http' ? { authMode } : {}),
@@ -235,32 +233,13 @@ export function McpCustomServerModal({
                 />
               </label>
 
-              <label className="block text-xs text-ink-tertiary sm:col-span-2">
+              <label className="block text-xs text-ink-tertiary sm:col-span-3">
                 {t('settings.mcp.descriptionField')}
                 <input
                   value={description}
                   onChange={(event) => setDescription(event.target.value)}
                   placeholder={t('settings.mcp.descriptionPlaceholder')}
                   className="mt-1 h-8 w-full rounded-lg border border-line bg-surface px-2.5 text-sm text-ink outline-none focus:border-accent"
-                />
-              </label>
-
-              <label className="block text-xs text-ink-tertiary">
-                {t('settings.mcp.exposureField')}
-                <Select
-                  ariaLabel={t('settings.mcp.exposureField')}
-                  value={exposure}
-                  onValueChange={(value) =>
-                    setExposure(
-                      value === 'direct' || value === 'hidden' ? value : 'deferred',
-                    )
-                  }
-                  className="mt-1"
-                  options={[
-                    { value: 'deferred', label: t('settings.mcp.exposure.deferred') },
-                    { value: 'direct', label: t('settings.mcp.exposure.direct') },
-                    { value: 'hidden', label: t('settings.mcp.exposure.hidden') },
-                  ]}
                 />
               </label>
             </div>

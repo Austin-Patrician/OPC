@@ -31,7 +31,6 @@ import type {
 import type { Context } from '@earendil-works/chord/context';
 import { AgentDoc, AssistantEntry, configure, createRegistry, defineExtension, section } from '@earendil-works/pi-durable';
 import type { Conversation, Extension, Harness, Registry } from '@earendil-works/pi-durable';
-import { createFamilyAwareToolSearchExtension } from './toolSearchFamily';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -48,7 +47,7 @@ import { TaskRepository, taskWorkspaceRelPath, type CreateTaskDraft } from '../d
 import { ThreadRepository } from '../data/threadRepository';
 import type { AppPaths } from '../env';
 import type { McpServerConfig } from '../mcp/contract';
-import { exposureOf, isEnabled as isMcpServerEnabled, mcpToolName } from '../mcp/contract';
+import { isEnabled as isMcpServerEnabled, mcpToolPolicyKey } from '../mcp/contract';
 import { mountMcp, type McpMount } from '../mcp/extension';
 import { peekSharedMcpConnection, sharedMcpConnection } from '../mcp/connection';
 import { toView as toMcpServerView } from '../mcp/settings';
@@ -76,7 +75,6 @@ import {
 } from './conversationContext';
 import {
   buildWorkerCompactionSettings,
-  capWorkerThinkingLevel,
   createWorkerContextHygieneExtension,
 } from './contextHygiene';
 import { createWorkerImageProcessor } from './imageProcessor';
@@ -214,6 +212,19 @@ const SUBAGENT_STRIPPED_TOOLS = [
   'escalate',
   'hand_back',
   'browser_request_takeover',
+  'browser_click',
+  'browser_fill',
+  'browser_type',
+  'browser_press',
+  'browser_select',
+  'browser_batch',
+  'browser_download',
+  'browser_upload',
+  'browser_mouse',
+  'browser_dialog',
+  'browser_find',
+  'browser_navigate',
+  'browser_frame',
   'generate_image',
   'generate_video',
   'text_to_speech',
@@ -278,10 +289,6 @@ interface EmployeeHarness {
   lastUsedAt: number;
   /** Becomes true when `harness.closed` settles (explicit close or storage fault). */
   sessionClosed: boolean;
-  /** Live reader of currently installed deferred tool names for Turn-0 pre-activation. */
-  deferredToolNames: () => string[];
-  /** On-demand await for background-connecting MCP servers on this harness. */
-  ensureMcpReady?: (queryOrServer?: string) => Promise<boolean>;
   bootMs?: number;
   mcpMountMs?: number;
 }
@@ -1254,7 +1261,6 @@ export class WorkService {
     updatedOutputs?: TaskContract['outputs'];
     acceptance?: TaskContract['acceptance'];
     attachments?: ChatAttachmentRef[];
-    toolHints?: string[];
   }): Promise<
     | { ok: true; threadId: string; taskId: string | null; workerId?: string; mode: 'append' | 'pivot' | 'steered' }
     | { ok: false; reason: string }
@@ -1381,7 +1387,6 @@ export class WorkService {
       outputs: nextOutputs,
       ...(mergedAttachments.length > 0 ? { attachments: mergedAttachments } : {}),
       ...(input.acceptance ? { acceptance: input.acceptance } : {}),
-      ...(input.toolHints && input.toolHints.length > 0 ? { toolHints: input.toolHints } : {}),
     };
 
     const created = this.createTask({
@@ -2587,7 +2592,6 @@ export class WorkService {
           name: tool.name,
           description: tool.description,
           extension: extension.name,
-          deferred: tool.deferred === true,
         })),
       });
     }
@@ -2607,9 +2611,9 @@ export class WorkService {
   routerCapabilities = async (): Promise<RouterWorkerCapability[]> => {
     const templates = this.threads.listTemplateWorkers();
     const targetWorkers = templates.length > 0 ? templates : this.threads.listAllWorkers();
-    const configuredMcp = [...(this.deps.mcp?.() ?? [])].filter(
-      (config) => isMcpServerEnabled(config) && exposureOf(config) !== 'hidden',
-    );
+    const configuredMcp = [...(this.deps.mcp?.() ?? [])]
+      .filter((config) => isMcpServerEnabled(config))
+      .sort((left, right) => left.name.localeCompare(right.name));
     const now = Date.now();
     const fingerprint = [
       targetWorkers.map((w) => `${w.id}:${w.name}:${w.status}:${w.template}:${w.policyJson ?? ''}`).join(','),
@@ -2681,7 +2685,7 @@ export class WorkService {
               const connected = peekSharedMcpConnection(config);
               const visibleToolCount = connected
                 ? connected.tools.filter((tool) =>
-                    isToolEnabled(workerPolicy, mcpToolName(config.name, tool.name)),
+                    isToolEnabled(workerPolicy, mcpToolPolicyKey(config.name, tool.name)),
                   ).length
                 : 0;
               // If the server connected with tools, but worker policy denied all of them, omit it for this worker.
@@ -2752,7 +2756,7 @@ export class WorkService {
   private async mcpMountFor(
     scopeKey: string,
     fallbackOwnerId?: string,
-    options?: { nonBlocking?: boolean; eagerServers?: ReadonlySet<string> },
+    options?: { nonBlocking?: boolean; policy?: ToolPolicy },
   ): Promise<McpMount | null> {
     const servers = [...(this.deps.mcp?.() ?? [])];
     if (servers.length === 0) return null;
@@ -2760,6 +2764,7 @@ export class WorkService {
     const cached = this.mcpMounts.get(scopeKey);
     if (cached) return cached;
 
+    const policy = options?.policy ?? EMPTY_TOOL_POLICY;
     const fallbackTask = () => {
       const active = this.activeTasksByHarness.get(scopeKey);
       if (active && active.size === 1) return active.values().next().value;
@@ -2770,7 +2775,8 @@ export class WorkService {
       userDataDir: this.deps.paths.userData,
       scopeKey,
       ...(options?.nonBlocking ? { nonBlocking: true } : {}),
-      ...(options?.eagerServers ? { eagerServers: options.eagerServers } : {}),
+      isToolAllowed: (server, toolName) =>
+        isToolEnabled(policy, mcpToolPolicyKey(server, toolName)),
       connectServer: (config) => sharedMcpConnection(config),
       // Connections are process-wide shared via `sharedMcpConnection`; evicting one worker
       // must only unsubscribe its mount listeners, never tear down shared MCP servers.
@@ -2822,7 +2828,7 @@ export class WorkService {
 
   private async buildToolSlots(
     subject: RegistrySubject,
-    options: { connectMcp?: boolean; nonBlockingMcp?: boolean; eagerMcpServers?: ReadonlySet<string> } = {},
+    options: { connectMcp?: boolean; nonBlockingMcp?: boolean } = {},
   ): Promise<{ slots: ToolSlot[]; mcpMount: McpMount | null }> {
     const personId = subject.ownerId ?? subject.id;
     const scopeKey = subject.id;
@@ -2873,7 +2879,6 @@ export class WorkService {
         ? {
             extension: createAssistantToolsExtension(this.deps.assistantTools, {
               filterUnavailableSearch: true,
-              deferCrawl: true,
             }),
           }
         : { reason: 'assistant-tools-unavailable' }),
@@ -2885,7 +2890,7 @@ export class WorkService {
       essential: false,
       available: githubReady,
       ...(githubReady && this.deps.channelStore
-        ? { extension: createGitHubToolsExtension(this.deps.channelStore, { deferred: true }) }
+        ? { extension: createGitHubToolsExtension(this.deps.channelStore) }
         : { reason: 'github-unavailable' }),
     });
 
@@ -3160,14 +3165,14 @@ export class WorkService {
       }
     }
 
-    // 外部能力（MCP）：和别的扩展**一样是一个槽**，所以它能被按执行体关掉，
-    // 也能用 `mcp__github__*` 这样一条规则关掉一个服务器的全部工具。
+    // 外部能力（MCP）：统一挂载固定静态 3 工具网关（mcp_discover / mcp_call / mcp_read_resource），
+    // 并支持按执行体策略禁用整个 `opc.mcp` 或用 `mcp:github:*` 细粒度禁用单服务工具。
     const mcp =
       options.connectMcp === false
         ? null
         : await this.mcpMountFor(scopeKey, personId, {
             ...(options.nonBlockingMcp ? { nonBlocking: true } : {}),
-            ...(options.eagerMcpServers ? { eagerServers: options.eagerMcpServers } : {}),
+            policy,
           });
     slots.push(
       mcp?.extension
@@ -3284,7 +3289,7 @@ export class WorkService {
    */
   private async buildRegistryWithMeta(
     subject: RegistrySubject,
-    options?: { connectMcp?: boolean; nonBlockingMcp?: boolean; eagerMcpServers?: ReadonlySet<string> },
+    options?: { connectMcp?: boolean; nonBlockingMcp?: boolean },
   ): Promise<{ registry: Registry; mcpMount: McpMount | null }> {
     const { slots, mcpMount } = await this.buildToolSlots(subject, options);
     const policy = subject.policy ?? EMPTY_TOOL_POLICY;
@@ -3307,38 +3312,39 @@ export class WorkService {
     // 上下文卫生：限制单次请求内联历史图片数量与字节预算，防止多轮大图滚雪球拖垮延迟。
     registry.install(createWorkerContextHygieneExtension());
 
-    /*
-     * 外部能力（MCP）走槽位装（见 `buildToolSlots`），所以策略对它一样生效。
-     *
-     * 这里只做一件额外的事：把"服务器换了工具"的热更新指向**这一个**注册表——
-     * 注册表会重建（换栈、改配置），而挂载是复用的（不再二次调用 `mcpMountFor`）。
-     */
-    if (mcpMount) {
-      mcpMount.refreshTarget = (extension) => registry.install(filterExtensionTools(extension, policy));
-    }
-
     const hasManagedPacks = (this.deps.skillPacks?.enabledSummaries().length ?? 0) > 0;
+    const canonicalizeExtension = (extension: Extension, applyPolicy: boolean): Extension => {
+      const filtered = applyPolicy ? filterExtensionTools(extension, policy) : extension;
+      if (!filtered.tools || filtered.tools.length <= 1) return filtered;
+      return {
+        ...filtered,
+        tools: [...filtered.tools].sort((left, right) => left.name.localeCompare(right.name)),
+      };
+    };
     const install = (slot: ToolSlot) => {
       if (!slot.available || !slot.extension) return;
       const forceGlobalSkills = slot.name === 'opc.skills' && hasManagedPacks;
       if (!slot.essential && !forceGlobalSkills && !isExtensionEnabled(policy, slot.name)) return;
-      registry.install(forceGlobalSkills ? slot.extension : filterExtensionTools(slot.extension, policy));
+      registry.install(canonicalizeExtension(slot.extension, !forceGlobalSkills));
     };
 
-    // Coding tools first; the sandbox is installed after them so it sees every
-    // call, and `beforeTool` is the single choke point for path policy.
+    // Coding tools first (sorted deterministically for byte-identical Layer 0 KV prefix);
+    // the sandbox is installed right after so `beforeTool` is the single choke point for path policy.
     const personId = subject.ownerId ?? subject.id;
     const fallbackTask = () => {
       const active = this.activeTasksByHarness.get(scopeKey);
       if (active && active.size === 1) return active.values().next().value;
       return currentTaskIdFor(scopeKey, personId);
     };
-    for (const slot of slots) if (slot.essential) install(slot);
+    const essentialSlots = slots
+      .filter((slot) => slot.essential)
+      .sort((left, right) => left.name.localeCompare(right.name));
+    for (const slot of essentialSlots) install(slot);
     registry.install(
       createSandboxExtension({
         scopeKey,
         readOnlyRoots: () => this.runtime.sandboxRoots(),
-        windowsShellMode: () => this.deps.shellExecution?.get().windowsMode ?? 'ask',
+        windowsShellMode: () => this.deps.shellExecution?.get().windowsMode ?? 'safe-auto',
         authorizeShell: ({ conversationId, tool, command, cwd, signal }) => {
           const taskId = resolveTaskIdForConversation(scopeKey, conversationId, fallbackTask);
           if (!taskId) return true;
@@ -3352,49 +3358,17 @@ export class WorkService {
         },
       }),
     );
-    for (const slot of slots) if (!slot.essential) install(slot);
-
-    // Deferred tools are deliberately kept out of the model's initial tool list,
-    // but they still need one universal discovery entry point. Include background-connecting
-    // MCP mounts (`mcpMount?.extension`) so tool_search stays available and awaits them on demand.
-    const hasDeferredTools =
-      Boolean(mcpMount?.extension && isExtensionEnabled(policy, 'opc.mcp')) ||
-      slots.some((slot) => {
-        if (!slot.available || !slot.extension) return false;
-        if (!slot.essential && !isExtensionEnabled(policy, slot.name)) return false;
-        return (slot.extension.tools ?? []).some(
-          (tool) => tool.deferred === true && isToolEnabled(policy, tool.name),
-        );
-      });
-    // `tool_search` is itself a model-facing capability, so the worker policy
-    // must be able to turn it off just like any other tool.  Without this
-    // guard, disabling the last deferred tool (or explicitly denying
-    // `tool_search`) would still leave a misleading empty discovery tool in
-    // the model's menu.
-    if (
-      hasDeferredTools &&
-      isExtensionEnabled(policy, 'tool-search') &&
-      isToolEnabled(policy, 'tool_search')
-    ) {
-      registry.install(
-        createFamilyAwareToolSearchExtension(
-          mcpMount?.ensureReady
-            ? {
-                ensureDeferredReady: async (query) => {
-                  await mcpMount.ensureReady?.(query);
-                },
-              }
-            : undefined,
-        ),
-      );
-    }
+    const optionalSlots = slots
+      .filter((slot) => !slot.essential)
+      .sort((left, right) => left.name.localeCompare(right.name));
+    for (const slot of optionalSlots) install(slot);
 
     return { registry, mcpMount };
   }
 
   private async buildRegistry(
     subject: RegistrySubject,
-    options?: { connectMcp?: boolean; nonBlockingMcp?: boolean; eagerMcpServers?: ReadonlySet<string> },
+    options?: { connectMcp?: boolean; nonBlockingMcp?: boolean },
   ): Promise<Registry> {
     return (await this.buildRegistryWithMeta(subject, options)).registry;
   }
@@ -3822,12 +3796,9 @@ export class WorkService {
         ownership: { kind: 'task', taskId: api.taskId },
       });
       // 子会话**继承父的 agent**（同一套工具、同一个模型），这里改：
-      // 模型（执行体可能 pinned 了自己的）、思考档位（同 Worker 受 `capWorkerThinkingLevel` 封顶）、
+      // 模型（执行体可能 pinned 了自己的）、思考档位（严格遵循设置页配置）、
       // 工作目录（临时目录）以及裁剪非调研类工具（避免子代理工具菜单臃肿）。
-      const subagentThinking = capWorkerThinkingLevel(
-        this.deps.modelConfig!.getThinking() ?? 'medium',
-        { uncap: process.env.OPC_WORKER_THINKING_UNCAP === '1' },
-      );
+      const subagentThinking = this.deps.modelConfig!.getThinking() || 'medium';
       await configure(tx, created.id, {
         model: { provider: model.providerId, modelId: model.modelId },
         thinkingLevel: subagentThinking as never,
@@ -4280,7 +4251,7 @@ export class WorkService {
       const storagePath = path.join(this.deps.paths.agentsDir, `${cacheKey}.sqlite`);
 
       const registryStartedAt = Date.now();
-      const { registry, mcpMount } = await this.buildRegistryWithMeta(subject, {
+      const { registry } = await this.buildRegistryWithMeta(subject, {
         nonBlockingMcp: true,
       });
       const mcpMountMs = Date.now() - registryStartedAt;
@@ -4324,13 +4295,6 @@ export class WorkService {
         ownerId: subject.ownerId ?? identity.ownerId,
         lastUsedAt: Date.now(),
         sessionClosed: false,
-        deferredToolNames: () =>
-          registry
-            .snapshot()
-            .tools()
-            .filter(({ tool }) => tool.deferred === true)
-            .map(({ tool }) => tool.name),
-        ...(mcpMount?.ensureReady ? { ensureMcpReady: mcpMount.ensureReady } : {}),
         bootMs,
         mcpMountMs,
       };

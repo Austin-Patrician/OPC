@@ -1,25 +1,18 @@
-import { describe, expect, it, vi } from 'vitest';
-import type { ToolHookCall } from '@earendil-works/pi-durable';
+import { describe, expect, it } from 'vitest';
 import {
-  approvalHook,
-  driveApproval,
-  driveApprovalAsync,
+  authorizeMcpToolCall,
   registerApprovalBridge,
   summarizeMcpApprovalArgs,
   type ApprovalBridge,
+  type GatedMcpToolMeta,
 } from './approval';
 
-/**
- * 动作级审批（M3）。
- *
- * 服务器会自己声明 `destructiveHint` / `openWorldHint`——这里是"要不要停一下"的判据。
- * 锁三件事：**没有放行条就拦、有就放行、拦下时必须去问人**。
- *
- * 第三条是最要紧的：模型被拦之后最常见的反应是换个做法继续，而不是回头报告"我被拦了"。
- * 那条话如果只写在工具返回里，你就永远看不到自己被拦住过。
- */
-const call = (name: string, args: Record<string, unknown> = {}): ToolHookCall =>
-  ({ id: 'c1', name, arguments: args }) as ToolHookCall;
+const fsWriteMeta: GatedMcpToolMeta = {
+  serverName: 'fs',
+  serviceTitle: 'fs',
+  toolName: 'write_file',
+  risk: ['destructive'],
+};
 
 function bridge(overrides: Partial<ApprovalBridge> = {}) {
   const asked: Parameters<ApprovalBridge['ask']>[0][] = [];
@@ -33,54 +26,56 @@ function bridge(overrides: Partial<ApprovalBridge> = {}) {
   return { value, asked, undo };
 }
 
-describe('拦截', () => {
-  it('没有放行条：拦下来，并且**去问人**', () => {
+describe('MCP 静态网关动作级审批', () => {
+  it('没有放行条：拦下来，并且推送结构化审批请求（permitKey=mcp:<server>:<tool>）', async () => {
     const { asked, undo } = bridge();
-    const hook = approvalHook(new Map([['mcp__fs__write', '[fs] write_file']]))!;
-    const result = driveApproval(hook, call('mcp__fs__write'), 'conv-1');
+    const decision = await authorizeMcpToolCall({
+      conversationId: 'conv-1',
+      meta: fsWriteMeta,
+      arguments: { path: 'a.txt' },
+    });
 
-    expect(result?.block).toContain('需要用户确认');
-    expect(asked).toEqual([{ taskId: 'task-1', tool: 'mcp__fs__write', title: '[fs] write_file' }]);
+    expect(decision.allowed).toBe(false);
+    if (!decision.allowed) expect(decision.message).toContain('需要用户确认');
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({
+      taskId: 'task-1',
+      tool: 'mcp:fs:write_file',
+      title: 'fs · write_file',
+      mcp: {
+        serverName: 'fs',
+        serviceTitle: 'fs',
+        toolName: 'write_file',
+        risk: ['destructive'],
+      },
+    });
     undo();
   });
 
-  it('结构化 MCP 元数据会自动提取并脱敏参数摘要透传给审批卡', () => {
+  it('结构化 MCP 元数据会自动提取并脱敏参数摘要透传给审批卡', async () => {
     const { asked, undo } = bridge();
-    const hook = approvalHook(
-      new Map([
-        [
-          'mcp__luckin__createOrder',
-          {
-            serverName: 'luckin',
-            connectorId: 'luckin',
-            serviceTitle: '瑞幸咖啡',
-            toolName: 'createOrder',
-            toolDescription: '创建瑞幸待支付订单',
-            risk: ['guard'],
-          },
-        ],
-      ]),
-    )!;
-    const result = driveApproval(
-      hook,
-      call('mcp__luckin__createOrder', {
+    const decision = await authorizeMcpToolCall({
+      conversationId: 'conv-1',
+      meta: {
+        serverName: 'luckin',
+        connectorId: 'luckin',
+        serviceTitle: '瑞幸咖啡',
+        toolName: 'createOrder',
+        toolDescription: '创建瑞幸待支付订单',
+        risk: ['guard'],
+      },
+      arguments: {
         deptId: 388900,
         productList: [{ skuCode: 'SP2077-00193', amount: 1 }],
         remark: '自提，冰饮，少甜',
         accessToken: 'secret-value-should-be-redacted',
-      }),
-      'conv-1',
-    );
-
-    expect(result?.block).toContain('瑞幸咖啡 · createOrder');
-    expect(asked).toHaveLength(1);
-    expect(asked[0]?.mcp).toMatchObject({
-      serverName: 'luckin',
-      connectorId: 'luckin',
-      serviceTitle: '瑞幸咖啡',
-      toolName: 'createOrder',
-      risk: ['guard'],
+      },
     });
+
+    expect(decision.allowed).toBe(false);
+    if (!decision.allowed) expect(decision.message).toContain('瑞幸咖啡 · createOrder');
+    expect(asked).toHaveLength(1);
+    expect(asked[0]?.tool).toBe('mcp:luckin:createOrder');
     expect(asked[0]?.mcp?.args).toEqual(
       expect.arrayContaining([
         { key: 'deptId', value: '388900' },
@@ -96,54 +91,64 @@ describe('拦截', () => {
     undo();
   });
 
-  it('有放行条就放行，不重复问', () => {
-    const { asked, undo } = bridge({ hasPermit: () => true });
-    const hook = approvalHook(new Map([['mcp__fs__write', '[fs] write_file']]))!;
+  it('有放行条就放行，不重复问', async () => {
+    const { asked, undo } = bridge({
+      hasPermit: (_taskId, tool) => tool === 'mcp:fs:write_file',
+    });
+    const decision = await authorizeMcpToolCall({
+      conversationId: 'conv-1',
+      meta: fsWriteMeta,
+      arguments: {},
+    });
 
-    expect(driveApproval(hook, call('mcp__fs__write'), 'conv-1')).toBeUndefined();
+    expect(decision).toEqual({ allowed: true });
     expect(asked).toHaveLength(0);
     undo();
   });
 
   it('supports async requestApproval fast-path allowing or denying in-place without extra LLM rounds', async () => {
-    const allowBridge = bridge({
-      requestApproval: async () => true,
+    const allowBridge = bridge({ requestApproval: async () => true });
+    const allowed = await authorizeMcpToolCall({
+      conversationId: 'conv-1',
+      meta: fsWriteMeta,
+      arguments: {},
     });
-    const hook = approvalHook(new Map([['mcp__fs__write', '[fs] write_file']]))!;
-    const allowed = await driveApprovalAsync(hook, call('mcp__fs__write'), 'conv-1');
-    expect(allowed).toBeUndefined();
+    expect(allowed).toEqual({ allowed: true });
     expect(allowBridge.asked).toHaveLength(0);
     allowBridge.undo();
 
-    const denyBridge = bridge({
-      requestApproval: async () => false,
+    const denyBridge = bridge({ requestApproval: async () => false });
+    const denied = await authorizeMcpToolCall({
+      conversationId: 'conv-1',
+      meta: fsWriteMeta,
+      arguments: {},
     });
-    const denied = await driveApprovalAsync(hook, call('mcp__fs__write'), 'conv-1');
-    expect(denied?.block).toContain('用户拒绝执行');
+    expect(denied.allowed).toBe(false);
+    if (!denied.allowed) expect(denied.message).toContain('用户拒绝执行');
     denyBridge.undo();
   });
 
-  it('不需要审批的工具、不在任务里的会话，都不拦', () => {
+  it('不在任务里的会话或撤销桥后都不拦', async () => {
     const { undo } = bridge();
-    const hook = approvalHook(new Map([['mcp__fs__write', '[fs] write_file']]))!;
+    expect(
+      await authorizeMcpToolCall({
+        conversationId: 'another-conversation',
+        meta: fsWriteMeta,
+        arguments: {},
+      }),
+    ).toEqual({ allowed: true });
 
-    expect(driveApproval(hook, call('mcp__read__search'), 'conv-1')).toBeUndefined();
-    expect(driveApproval(hook, call('mcp__fs__write'), 'another-conversation')).toBeUndefined();
     undo();
+    expect(
+      await authorizeMcpToolCall({
+        conversationId: 'conv-1',
+        meta: fsWriteMeta,
+        arguments: {},
+      }),
+    ).toEqual({ allowed: true });
   });
 
-  it('没有要拦的工具就不装 hook：空表上跑一个每次调用都问的监听没有意义', () => {
-    expect(approvalHook(new Map())).toBeNull();
-  });
-
-  it('撤销桥之后不再拦：那条会话已经不是这件活了', () => {
-    const { undo } = bridge();
-    const hook = approvalHook(new Map([['mcp__fs__write', '[fs] write_file']]))!;
-    undo();
-    expect(driveApproval(hook, call('mcp__fs__write'), 'conv-1')).toBeUndefined();
-  });
-
-  it('并发 Worker 使用相同 conversationId 时，按 scopeKey 隔离审批桥', () => {
+  it('并发 Worker 使用相同 conversationId 时，按 scopeKey 隔离审批桥', async () => {
     const askedA: string[] = [];
     const askedB: string[] = [];
     const undoA = registerApprovalBridge(
@@ -157,11 +162,21 @@ describe('拦截', () => {
       'worker-b',
     );
 
-    const hookA = approvalHook(new Map([['mcp__fs__write', '[fs] write_file']]), 'worker-a')!;
-    const hookB = approvalHook(new Map([['mcp__fs__write', '[fs] write_file']]), 'worker-b')!;
+    const resA = await authorizeMcpToolCall({
+      conversationId: '14',
+      scopeKey: 'worker-a',
+      meta: fsWriteMeta,
+      arguments: {},
+    });
+    const resB = await authorizeMcpToolCall({
+      conversationId: '14',
+      scopeKey: 'worker-b',
+      meta: fsWriteMeta,
+      arguments: {},
+    });
 
-    expect(driveApproval(hookA, call('mcp__fs__write'), '14')?.block).toContain('需要用户确认');
-    expect(driveApproval(hookB, call('mcp__fs__write'), '14')).toBeUndefined();
+    expect(resA.allowed).toBe(false);
+    expect(resB).toEqual({ allowed: true });
     expect(askedA).toEqual(['task-a']);
     expect(askedB).toEqual([]);
 
@@ -199,22 +214,17 @@ describe('放行条', () => {
       'task-t',
     );
 
-    repository.grantMcpPermit(task.id, 'mcp__fs__write');
-    expect(repository.hasMcpPermit(task.id, 'mcp__fs__write')).toBe(true);
-    // 另一件活、另一个工具都不算。
-    expect(repository.hasMcpPermit('task-other', 'mcp__fs__write')).toBe(false);
-    expect(repository.hasMcpPermit(task.id, 'mcp__fs__delete')).toBe(false);
+    repository.grantMcpPermit(task.id, 'mcp:fs:write_file');
+    expect(repository.hasMcpPermit(task.id, 'mcp:fs:write_file')).toBe(true);
+    expect(repository.hasMcpPermit('task-other', 'mcp:fs:write_file')).toBe(false);
+    expect(repository.hasMcpPermit(task.id, 'mcp:fs:delete')).toBe(false);
 
-    // 过期就不算。
-    repository.grantMcpPermit(task.id, 'mcp__fs__delete', -1);
-    expect(repository.hasMcpPermit(task.id, 'mcp__fs__delete')).toBe(false);
+    repository.grantMcpPermit(task.id, 'mcp:fs:delete', -1);
+    expect(repository.hasMcpPermit(task.id, 'mcp:fs:delete')).toBe(false);
 
     repository.clearMcpPermits(task.id);
-    expect(repository.hasMcpPermit(task.id, 'mcp__fs__write')).toBe(false);
+    expect(repository.hasMcpPermit(task.id, 'mcp:fs:write_file')).toBe(false);
     db.close();
     rmSync(dir, { recursive: true, force: true });
   });
 });
-
-// `vi` 留着不引警告
-void vi;

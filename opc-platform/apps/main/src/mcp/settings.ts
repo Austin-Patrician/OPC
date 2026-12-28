@@ -7,7 +7,6 @@ import {
   type McpConnectorPreset,
 } from '@opc/shared/mcpCatalog';
 import {
-  exposureOf,
   extractSecretPlaceholders,
   isEnabled,
   isHttpServer,
@@ -15,7 +14,6 @@ import {
   redactServerTarget,
   resolveHttpAuthMode,
   toolRiskFlags,
-  type McpExposure,
   type McpHttpServer,
   type McpServerConfig,
   type McpStdioServer,
@@ -53,7 +51,6 @@ export interface McpServerView {
   target: string;
   enabled: boolean;
   autoApprove: boolean;
-  exposure: McpExposure;
   description?: string;
   connectorId?: string;
   tools?: number;
@@ -163,7 +160,6 @@ export function toView(
     target: redactServerTarget(config),
     enabled: isEnabled(config),
     autoApprove: config.autoApprove === true,
-    exposure: exposureOf(config),
     ...(config.description ? { description: config.description } : {}),
     ...(connectorId ? { connectorId } : {}),
     ...(auth ? { auth } : {}),
@@ -284,7 +280,6 @@ export function buildPresetServerConfig(preset: McpConnectorPreset): McpServerCo
       ...(preset.stdio.env ? { env: { ...preset.stdio.env } } : {}),
       ...(preset.stdio.timeoutSeconds ? { timeoutSeconds: preset.stdio.timeoutSeconds } : {}),
       description: preset.agentDescription,
-      exposure: preset.exposure ?? 'deferred',
       connectorId: preset.id,
     };
     return stdioConfig;
@@ -310,7 +305,6 @@ export function buildPresetServerConfig(preset: McpConnectorPreset): McpServerCo
     name: preset.serverName,
     url: preset.url,
     description: preset.agentDescription,
-    exposure: preset.exposure ?? 'deferred',
     connectorId: preset.id,
     authMode: preset.auth.kind,
     ...(Object.keys(headers).length > 0 ? { headers } : {}),
@@ -562,7 +556,6 @@ export function toEntry(config: McpServerConfig): Record<string, unknown> {
   const common = {
     ...(config.enabled === false ? { enabled: false } : {}),
     ...(config.autoApprove === true ? { autoApprove: true } : {}),
-    ...(config.exposure ? { exposure: config.exposure } : {}),
     ...(config.timeoutSeconds ? { timeoutSeconds: config.timeoutSeconds } : {}),
     ...(config.description ? { description: config.description } : {}),
     ...(config.connectorId ? { connectorId: config.connectorId } : {}),

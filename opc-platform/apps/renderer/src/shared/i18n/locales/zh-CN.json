@@ -908,6 +908,8 @@
       "addModel": "+ 自定义模型",
       "addModelPlaceholder": "模型 id，例如 vendor/model-1",
       "modelIdRequired": "模型 ID 不能为空",
+      "contextEditHint": "支持输入 token 数或缩写（如 128K、256K、1M、262144）",
+      "contextInvalid": "「{{id}}」的上下文窗口无效，请输入 1024 ~ 10M 之间的值（如 128K、256K、1M 或 262144）",
       "descAll": "pi 内置 {{providers}} 个 Provider、约 {{models}} 个模型；这里全部可接入，价格直接取自 pi 目录并可就地修改。",
       "providersDescAll": "{{count}} 个 Provider，按默认 / 官方 / 订阅 / 云平台 / 网关 / 国内 / 其他分组。",
       "counts": "{{chat}} 文本 · {{image}} 图像 · {{classifier}} 分类",
@@ -1150,7 +1152,7 @@
     "fontHint": "使用系统已安装字体，不依赖网络。",
     "pricing": {
       "title": "计费单价",
-      "hint": "USD / 1M tokens，缓存读写单独计价；「用官方价格」会写入含上下文分档的完整价格。",
+      "hint": "上下文支持直接修改（如 128K / 256K / 1M），用于精确计算压缩阈值；单价单位 USD / 1M tokens，缓存读写单独计价，「用官方价格」会写入含上下文分档的完整价格。",
       "useOfficial": "用官方价格",
       "editHint": "点击编辑单价（USD / 1M tokens）",
       "input": "输入",
@@ -1560,7 +1562,8 @@
       "shellDesc": "控制执行体在任务工作区内运行终端命令（bash / PowerShell / Python 脚本）的授权方式。",
       "shellWindowsNote": "当前系统为 Windows，暂不具备内核级容器沙箱；文件读写仍严格限制在任务工作区内（用户上传的附件会自动复制到工作区 inputs/ 目录）。",
       "shellModeLabel": "Windows 命令授权模式",
-      "shellModeHint": "按任务审批：首次执行命令弹出确认卡片；自动执行：免审批直接在工作区运行；禁用：阻止所有终端命令。",
+      "shellModeHint": "安全自动（推荐）：工作区内只读与本地脚本自动放行，高危/越界命令弹窗确认；按任务审批：首次执行命令弹窗；自动执行：全部免审批；禁用：阻止所有终端命令。",
+      "shellModeSafeAuto": "安全自动",
       "shellModeAsk": "按任务审批",
       "shellModeAuto": "自动执行",
       "shellModeDisabled": "禁用",
@@ -2168,14 +2171,8 @@
       "transport": "协议传输",
       "command": "启动命令",
       "url": "远端地址",
-      "descriptionField": "用途简介（一句话，便于模型按需发现）",
+      "descriptionField": "用途简介（一句话，便于模型识别该服务用途）",
       "descriptionPlaceholder": "例如：查询和整理我的个人笔记或出行路线",
-      "exposureField": "工具暴露方式",
-      "exposure": {
-        "deferred": "按需搜索加载（推荐）",
-        "direct": "始终直接暴露",
-        "hidden": "已注册但隐藏"
-      },
       "save": "保存配置",
       "saved": "已经记下了。下一次干活就生效，不用重启。",
       "removed": "{{name}} 已经移除，关联授权与加密密钥也已清理。",
@@ -2636,7 +2633,6 @@
       "tasks": "{{count}} 个任务定义",
       "sections": "{{count}} 段提示词"
     },
-    "deferred": "按需加载",
     "templates": {
       "research": "调研",
       "code": "编码",

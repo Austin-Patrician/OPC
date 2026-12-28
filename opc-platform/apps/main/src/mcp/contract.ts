@@ -6,13 +6,14 @@ import {
 } from '@opc/shared/mcpCatalog';
 
 /**
- * MCP 的服务器配置与命名规则。
+ * MCP 服务器配置与策略命名规范。
  *
  * 形状兼容 pi / Cursor / Claude Code 的 `mcp.json`（含标准 `oauth` / `headers` / `env` 段），
- * 并在此基础上扩展 `enabled` / `exposure` / `timeoutSeconds` / `connectorId` / `authMode`。
+ * 并在此基础上扩展 `enabled` / `autoApprove` / `timeoutSeconds` / `connectorId` / `authMode`。
+ * 运行时通过固定静态 3 工具网关（`mcp_discover` / `mcp_call` / `mcp_read_resource`）访问，
+ * 避免动态工具注入破坏 KV 提示词缓存。
  */
 
-export type McpExposure = 'deferred' | 'direct' | 'hidden';
 export type McpAuthMode = 'oauth' | 'secret' | 'none';
 
 export interface McpOAuthConfig {
@@ -27,20 +28,13 @@ export interface McpOAuthConfig {
 }
 
 interface Common {
-  /** 服务器名。工具名是 `mcp__<server>__<tool>`，所以它只能用字母、数字、`_`、`-`。 */
+  /** 服务器名，仅允许字母、数字、`_`、`-`。 */
   name: string;
   enabled?: boolean;
   /** 跳过高影响工具的逐次审批。默认 false，保持安全。 */
   autoApprove?: boolean;
-  /**
-   * 工具怎么到模型面前：
-   * - `deferred`（默认）：先 `tool_search` 搜到，再调用。几百个工具也不占上下文；
-   * - `direct`：像内置工具一样直接摆出来。只适合小而常用的几件；
-   * - `hidden`：注册了但拿不到。先关掉一个服务器而不删配置用它。
-   */
-  exposure?: McpExposure;
   timeoutSeconds?: number;
-  /** 一句话说明它提供什么。`tool_search` 和提示词都用它。 */
+  /** 一句话说明它提供什么，写入静态 `mcp_servers` 目录。 */
   description?: string;
   /** 关联官方连接器目录 ID（便于图标、文档与交易安全护栏匹配）。 */
   connectorId?: string;
@@ -70,10 +64,10 @@ export const isHttpServer = (server: McpServerConfig): server is McpHttpServer =
 
 export const isEnabled = (server: McpServerConfig): boolean => server.enabled !== false;
 
-export const exposureOf = (server: McpServerConfig): McpExposure => server.exposure ?? 'deferred';
-
-/** 工具名前缀。命名法照抄 pi：`mcp__<server>__<tool>`。 */
-export const MCP_PREFIX = 'mcp__';
+/** Canonical tool policy / approval permit identifier for an MCP tool: `mcp:<server>:<tool>`. */
+export function mcpToolPolicyKey(server: string, tool: string): string {
+  return `mcp:${server}:${tool}`;
+}
 
 /** 占位符格式：`${SECRET_KEY}`，仅允许大写/小写字母、数字和下划线。 */
 export const MCP_SECRET_PLACEHOLDER_RE = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
@@ -162,44 +156,6 @@ export function redactServerTarget(config: McpServerConfig): string {
   } catch {
     return url.replace(MCP_SECRET_PLACEHOLDER_RE, '***');
   }
-}
-
-/**
- * 一个 MCP 工具在我们这里的名字。
- *
- * 只留字母、数字、`_`：工具名会进 JSON Schema 的 key、进轨迹、进日志，一处允许奇怪字符，
- * 四面都要处理。撞名由 `uniqueToolNames` 兜。
- */
-export function mcpToolName(server: string, tool: string): string {
-  return `${MCP_PREFIX}${sanitize(server)}__${sanitize(tool)}`;
-}
-
-function sanitize(value: string): string {
-  return value.replace(/[^A-Za-z0-9_]/g, '_');
-}
-
-/**
- * 撞名时后面加一个短哈希。
- *
- * 不这么做，"两个工具都叫 search"会在注册表里静默覆盖掉一个——而模型看到的是它少的
- * 那一半能力，没人会收到错误。
- */
-export function uniqueToolNames(entries: readonly { server: string; tool: string }[]): string[] {
-  const seen = new Map<string, number>();
-  return entries.map((entry) => {
-    const base = mcpToolName(entry.server, entry.tool);
-    const count = seen.get(base) ?? 0;
-    seen.set(base, count + 1);
-    return count === 0 ? base : `${base}_${shortHash(`${entry.server}/${entry.tool}/${count}`)}`;
-  });
-}
-
-function shortHash(value: string): string {
-  let hash = 0;
-  for (let index = 0; index < value.length; index += 1) {
-    hash = (hash * 31 + value.charCodeAt(index)) | 0;
-  }
-  return Math.abs(hash).toString(36).slice(0, 4);
 }
 
 /**

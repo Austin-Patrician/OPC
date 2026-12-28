@@ -101,7 +101,7 @@ export interface McpApprovalMetadata {
   connectorId?: string;
   /** Human-readable service name (e.g. `瑞幸咖啡`, `Notion`, or custom server name). */
   serviceTitle: string;
-  /** Raw MCP tool name without `mcp__<server>__` prefix. */
+  /** Raw MCP tool name on the target server (e.g. `createOrder`, `search_code`). */
   toolName: string;
   /** Optional MCP server-provided human title for the tool. */
   toolTitle?: string;
@@ -1513,8 +1513,6 @@ export interface TaskContract {
   objective: string;
   deliverable: string;
   outputs: TaskOutputSpec[];
-  /** Optional deferred capability families or MCP servers (`mcp:<name>`) to pre-activate before Turn 1. */
-  toolHints?: string[];
   attachments?: ChatAttachmentRef[];
   acceptance?: {
     command: string[];
@@ -2243,7 +2241,7 @@ export interface RouterContextStats {
   compacting: boolean;
 }
 
-export type WindowsShellMode = 'ask' | 'auto' | 'disabled';
+export type WindowsShellMode = 'safe-auto' | 'ask' | 'auto' | 'disabled';
 
 export interface ShellExecutionSettings {
   windowsMode: WindowsShellMode;

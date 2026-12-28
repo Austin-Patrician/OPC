@@ -146,10 +146,6 @@ export function McpServerManageDialog({
             </div>
             <div className="mt-1 flex flex-wrap items-center gap-1.5">
               {authBadge}
-              <StatusBadge
-                tone={server.exposure === 'direct' ? 'blue' : 'gray'}
-                label={t(`settings.mcp.exposure.${server.exposure}`)}
-              />
             </div>
           </div>
         </div>

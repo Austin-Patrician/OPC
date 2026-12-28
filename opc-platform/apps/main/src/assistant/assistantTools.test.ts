@@ -202,16 +202,16 @@ describe('assistant tools', () => {
     expect(tavilyRead.results[0].raw_content.length).toBeLessThan(10_000);
   });
 
-  it('omits unavailable search/crawl tools and defers crawl tools when Worker options are enabled', () => {
+  it('omits unavailable search/crawl tools and mounts enabled crawl tools statically without deferred flags', () => {
     const { db } = database();
     const service = new AssistantToolsService(db, { fetch: vi.fn() } as unknown as NetworkClient);
 
-    const noKeyExt = createAssistantToolsExtension(service, { filterUnavailableSearch: true, deferCrawl: true });
+    const noKeyExt = createAssistantToolsExtension(service, { filterUnavailableSearch: true });
     const noKeyNames = (noKeyExt.tools ?? []).map((t) => t.name);
     expect(noKeyNames).toEqual(['current_time', 'weather', 'calculate']);
 
     service.updateSettings({ enabled: { exa: true, firecrawl: true }, keys: { exa: 'k1', firecrawl: 'k2' } });
-    const configuredExt = createAssistantToolsExtension(service, { filterUnavailableSearch: true, deferCrawl: true });
+    const configuredExt = createAssistantToolsExtension(service, { filterUnavailableSearch: true });
     const tools = configuredExt.tools ?? [];
     expect(tools.map((t) => t.name)).toEqual([
       'current_time',
@@ -222,8 +222,6 @@ describe('assistant tools', () => {
       'web_crawl_status',
       'calculate',
     ]);
-    expect(tools.find((t) => t.name === 'web_crawl')?.deferred).toBe(true);
-    expect(tools.find((t) => t.name === 'web_crawl_status')?.deferred).toBe(true);
-    expect(tools.find((t) => t.name === 'web_search')?.deferred).toBeUndefined();
+    expect(tools.every((t) => t.deferred !== true)).toBe(true);
   });
 });

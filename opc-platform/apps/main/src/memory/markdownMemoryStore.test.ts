@@ -221,10 +221,18 @@ describe('MarkdownMemoryStore', () => {
     const latestPath = path.join(rootDir, 'topics', 'z-latest-memory.md');
     fs.utimesSync(latestPath, new Date(now), new Date(now));
 
+    const parts = store.renderRouterDynamicBlocks(undefined, { now, platform: 'win32' });
+    // USER.md block stays clean without rolling date/age annotations so calendar rollovers
+    // only trigger a 1-line date delta instead of invalidating the full user profile block.
+    expect(parts.user).toContain('- 推进旧版原型验证');
+    expect(parts.user).toContain('- 打磨记忆稳定性');
+    expect(parts.user).not.toContain('可能已变化');
+    expect(parts.date).toContain('2026-12-14');
+    expect(parts.date).toContain('Windows');
+    expect(parts.topics).toContain('topics/z-latest-memory.md');
+    expect(parts.topics).toContain('共 13 篇');
+
     const block = store.renderRouterStandingBlock(undefined, { now, platform: 'win32' })!;
-    expect(block).toContain('推进旧版原型验证（记录于 2026-11-24，可能已变化）');
-    expect(block).toContain('- 打磨记忆稳定性');
-    expect(block).not.toContain('打磨记忆稳定性（记录于');
     expect(block).toContain('Windows');
     expect(block).toContain('topics/z-latest-memory.md');
     expect(block).toContain('共 13 篇');

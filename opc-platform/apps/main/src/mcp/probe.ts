@@ -97,7 +97,6 @@ export async function probeMcp(): Promise<McpProbeResult> {
       command: process.execPath,
       args: [fixture],
       env: { ELECTRON_RUN_AS_NODE: '1' },
-      exposure: 'deferred',
       timeoutSeconds: 20,
     };
 
@@ -105,16 +104,32 @@ export async function probeMcp(): Promise<McpProbeResult> {
     try {
       const names = (mount.extension?.tools ?? []).map((tool) => tool.name);
       result.tools = names;
-      const echo = mount.extension?.tools?.find((tool) => tool.name === 'mcp__fixture__echo');
-      if (!echo) throw new Error(`没挂上 echo 工具（拿到：${names.join('、') || '空'}）`);
+      const discover = mount.extension?.tools?.find((tool) => tool.name === 'mcp_discover');
+      const call = mount.extension?.tools?.find((tool) => tool.name === 'mcp_call');
+      if (!discover || !call) {
+        throw new Error(`没挂上 MCP 网关工具（拿到：${names.join('、') || '空'}）`);
+      }
 
-      const called = await echo.execute({ text: '你好' }, {} as never, {} as never);
+      const discovered = await discover.execute({ server: 'fixture' }, {} as never, {} as never);
+      const discoveredText =
+        (discovered.output ?? [])
+          .map((block) => ('text' in block && typeof block.text === 'string' ? block.text : ''))
+          .join('\n') || '';
+      if (!discoveredText.includes('echo')) {
+        throw new Error(`mcp_discover 未发现 echo 工具：${discoveredText}`);
+      }
+
+      const called = await call.execute(
+        { server: 'fixture', tool: 'echo', arguments: { text: '你好' } },
+        {} as never,
+        {} as never,
+      );
       result.answer =
         (called.output ?? [])
           .map((block) => ('text' in block && typeof block.text === 'string' ? block.text : ''))
           .join('\n') || '';
 
-      result.ok = result.answer.includes('你好') && names.includes('mcp__fixture__echo');
+      result.ok = result.answer.includes('你好') && names.includes('mcp_call');
       return result;
     } finally {
       await mount.close();

@@ -3,7 +3,6 @@ import os from 'node:os';
 import path from 'node:path';
 import type {
   McpAuthMode,
-  McpExposure,
   McpOAuthConfig,
   McpServerConfig,
 } from './contract';
@@ -165,7 +164,6 @@ export function normalize(name: string, value: unknown): McpServerConfig | null 
     name,
     ...(entry.enabled === false ? { enabled: false } : {}),
     ...(entry.autoApprove === true ? { autoApprove: true } : {}),
-    ...(isExposure(entry.exposure) ? { exposure: entry.exposure } : {}),
     ...(timeout !== undefined ? { timeoutSeconds: timeout } : {}),
     ...(typeof entry.description === 'string' ? { description: entry.description } : {}),
     ...(typeof entry.connectorId === 'string' && entry.connectorId.trim()
@@ -272,10 +270,6 @@ function isValidAuthMetadataUrl(value: string): boolean {
   } catch {
     return false;
   }
-}
-
-function isExposure(value: unknown): value is McpExposure {
-  return value === 'deferred' || value === 'direct' || value === 'hidden';
 }
 
 function isAuthMode(value: unknown): value is McpAuthMode {

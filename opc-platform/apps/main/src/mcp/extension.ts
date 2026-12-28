@@ -1,8 +1,14 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { defineExtension, defineTool, section, type Extension, type ToolExecutionResult } from '@earendil-works/pi-durable';
-import type { ContentBlock } from '@earendil-works/pi-mcp';
+import {
+  defineExtension,
+  defineTool,
+  section,
+  type Extension,
+  type ToolExecutionResult,
+} from '@earendil-works/pi-durable';
+import type { ContentBlock, Tool as McpRemoteTool } from '@earendil-works/pi-mcp';
 import type { ChatContentBlock, QrCodeChatBlock } from '@opc/shared/domain';
 import {
   findMcpConnectorById,
@@ -10,27 +16,25 @@ import {
   findMcpConnectorByUrl,
 } from '@opc/shared/mcpCatalog';
 import {
-  exposureOf,
   isEnabled,
   isHttpServer,
   toolRiskFlags,
   truncateMiddle,
-  uniqueToolNames,
   type McpServerConfig,
 } from './contract';
-import { approvalHook, type GatedMcpToolMeta } from './approval';
+import { authorizeMcpToolCall, type GatedMcpToolMeta } from './approval';
 import { McpAuthStore, authFile, getMcpReauthState } from './auth';
 import { peekSharedMcpConnection, sharedMcpConnection, type McpConnection } from './connection';
 import { readApprovalPolicy, toolApproval } from './policy';
 
 /**
- * MCP 挂进执行体的方式。
+ * 规范化 MCP 静态网关扩展（Layer 0 严格不可变）：
  *
- * 形状照抄 pi 内置 MCP（`pi.dev/docs/latest/mcp`）：`mcp__<server>__<tool>`，默认
- * `deferred`（`tool_search` 搜到才进上下文），一个服务器可以整体 `hidden`。
- *
- * 这里只做"把服务器的工具变成我们的工具"，不发明协议：连接、目录、调用、资源都在
- * `@earendil-works/pi-mcp` 里，那是官方独立客户端。
+ * - `params.tools[]` 始终只注册固定的 3 个工具：`mcp_call`、`mcp_discover`、`mcp_read_resource`
+ *   （按字母序稳定排列，零 `deferred`、零动态注入、零 `refreshTarget` 改写注册表）；
+ * - `section('mcp_servers')` 只渲染按名称排序的静态服务目录（名称 + 一句话描述），
+ *   绝不写入连接态、工具数、报错或待授权提示，保证 KV 提示词缓存跨轮次、跨任务 100% 稳定；
+ * - 后台静默连接与 `tools/list_changed` 仅更新连接对象的内存态，由网关在调用时透明等待与路由。
  */
 
 export interface McpServerStatus {
@@ -41,9 +45,20 @@ export interface McpServerStatus {
   error?: string;
 }
 
+export interface McpMount {
+  /** 没有任何已启用服务器时为 null（不必往注册表里装一个空扩展）。 */
+  extension: Extension | null;
+  servers: McpServerStatus[];
+  close: () => Promise<void>;
+}
+
 const WECHAT_PAY_LINK_RE = /weixin:\/\/wxpay\/[^\s`"'<>）)】\\]+/i;
 const ALIPAY_LINK_RE = /alipays:\/\/[^\s`"'<>）)】\\]+/i;
 const LUCKIN_QR_LINK_RE = /https:\/\/open\.lkcoffee\.com\/transfer\/qrcode\?[^\s`"'<>）)】\\]+/i;
+
+const GENERIC_CONNECT_WAIT_MS = 12_000;
+const MAX_DISCOVER_SCHEMA_CHARS = 1_200;
+const MAX_DISCOVER_OUTPUT_CHARS = 18_000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -140,7 +155,6 @@ export function extractPaymentQrBlock(
     };
   }
 
-  // Fallback: scan plain-text MCP tool output for known payment QR URLs.
   const combined = rawTexts.join('\n');
   if (!combined) return null;
   const wechat = WECHAT_PAY_LINK_RE.exec(combined)?.[0];
@@ -160,24 +174,7 @@ export function extractPaymentQrBlock(
   };
 }
 
-export interface McpMount {
-  /** 没有任何可用服务器时为 null（不必往注册表里装一个空扩展）。 */
-  extension: Extension | null;
-  servers: McpServerStatus[];
-  /**
-   * 服务器换了工具时，把重新造好的扩展交给这里去**就地替换**。
-   */
-  refreshTarget?: (extension: Extension) => void;
-  /**
-   * Awaits any matching background-connecting MCP servers (when mounted with `nonBlocking: true`)
-   * and hot-refreshes `refreshTarget` so `tool_search` immediately sees their tools.
-   * Returns `true` if one or more servers became newly live.
-   */
-  ensureReady?: (queryOrServer?: string) => Promise<boolean>;
-  close: () => Promise<void>;
-}
-
-/** 全文落到哪里。和 pi 一样：超过上限就把全文存盘，模型拿路径。 */
+/** 全文落到哪里。超过上限就把全文存盘，模型拿路径。 */
 const SPILL_DIR = path.join(os.tmpdir(), 'opc-mcp');
 
 function spillToFile(text: string): string {
@@ -187,7 +184,7 @@ function spillToFile(text: string): string {
   return file;
 }
 
-/** 判断一个 HTTP 服务器是否明确要求 OAuth（且尚未登录），避免建任务时无效握手报错。 */
+/** 判断一个 HTTP 服务器是否明确要求 OAuth（且尚未登录）。 */
 function requiresPendingOAuthLogin(config: McpServerConfig, userDataDir?: string): boolean {
   if (!userDataDir || !isHttpServer(config)) return false;
   const preset = findMcpConnectorById(config.connectorId) ?? findMcpConnectorByUrl(config.url);
@@ -198,61 +195,111 @@ function requiresPendingOAuthLogin(config: McpServerConfig, userDataDir?: string
   return getMcpReauthState(config.name).needsReauth;
 }
 
+function presetForConfig(config: McpServerConfig) {
+  return (
+    findMcpConnectorById(config.connectorId) ??
+    findMcpConnectorByServerName(config.name) ??
+    (isHttpServer(config) ? findMcpConnectorByUrl(config.url) : undefined)
+  );
+}
+
 function matchesServerQuery(config: McpServerConfig, query: string): boolean {
   const normalized = query.trim().toLowerCase();
   if (!normalized) return false;
-  const preset =
-    findMcpConnectorById(config.connectorId) ??
-    findMcpConnectorByServerName(config.name) ??
-    (isHttpServer(config) ? findMcpConnectorByUrl(config.url) : undefined);
+  const preset = presetForConfig(config);
   const haystack = [
     config.name,
     config.description ?? '',
     config.connectorId ?? '',
     preset?.id ?? '',
     preset?.nameZh ?? '',
+    preset?.nameEn ?? '',
   ]
     .join(' ')
     .toLowerCase();
+  if (haystack.includes(normalized)) return true;
+  const tokens = normalized.split(/[\s_/,:.-]+/).filter((token) => token.length >= 2);
+  return tokens.some((token) => haystack.includes(token));
+}
+
+function matchesToolQuery(server: string, tool: McpRemoteTool, query: string): boolean {
+  const normalized = query.trim().toLowerCase();
+  if (!normalized) return true;
+  const haystack = [server, tool.name, tool.title ?? '', tool.description ?? '']
+    .join(' ')
+    .toLowerCase();
+  if (haystack.includes(normalized)) return true;
   const tokens = normalized.split(/[\s_/,:.-]+/).filter((token) => token.length >= 2);
   if (tokens.length === 0) return haystack.includes(normalized);
   return tokens.some((token) => haystack.includes(token));
 }
 
-const GENERIC_ENSURE_READY_TIMEOUT_MS = 10_000;
+function compactToolSchema(schema: unknown): string {
+  if (!isRecord(schema)) return '{}';
+  const cleaned: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(schema)) {
+    if (key === '$schema' || key === 'additionalProperties') continue;
+    cleaned[key] = val;
+  }
+  const serialized = JSON.stringify(cleaned);
+  if (!serialized) return '{}';
+  return serialized.length > MAX_DISCOVER_SCHEMA_CHARS
+    ? `${serialized.slice(0, MAX_DISCOVER_SCHEMA_CHARS - 1)}…`
+    : serialized;
+}
+
+function missingRequiredArgs(schema: unknown, args: Record<string, unknown>): string[] {
+  if (!isRecord(schema) || !Array.isArray(schema.required)) return [];
+  const missing: string[] = [];
+  for (const key of schema.required) {
+    if (typeof key !== 'string') continue;
+    if (args[key] === undefined) missing.push(key);
+  }
+  return missing;
+}
 
 /**
- * 挂载。并行连接所有就绪服务器（每台各有超时）；
- * 尚未完成 OAuth 授权或连接失败的服务器不会阻塞其它服务器，并在提示词中友好说明。
- * 当 `nonBlocking: true` 时，仅复用已热连或 `eagerServers` 命中的服务器，
- * 其余冷服务器在后台异步连接并在就绪后通过 `refreshTarget` 热更新（或由 `ensureReady` 按需等待）。
+ * 挂载 MCP 静态网关。
+ *
+ * 当 `nonBlocking: true` 时仅同步复用已热连的共享连接，其余冷服务器在后台并行连接，
+ * 绝不阻塞 Worker 启动；调用 `mcp_discover` / `mcp_call` / `mcp_read_resource` 时透明等待目标服务就绪。
  */
 export async function mountMcp(input: {
   servers: readonly McpServerConfig[];
   connect?: (config: McpServerConfig) => Promise<McpConnection>;
-  /** Per-mount connection factory for isolated runtimes such as desktop sessions. */
+  /** Per-mount connection factory for isolated runtimes. */
   connectServer?: (config: McpServerConfig) => Promise<McpConnection>;
   shouldCloseConnection?: (config: McpServerConfig) => boolean;
   autoApproveServers?: readonly string[];
   userDataDir?: string;
   /** Isolates approval bridge lookups per worker/runtime SQLite file. */
   scopeKey?: string;
-  /** Do not block mountMcp on cold servers not listed in `eagerServers`. */
+  /** Do not block mountMcp on cold servers; connect them in the background. */
   nonBlocking?: boolean;
-  /** Servers that should still be awaited upfront even when `nonBlocking` is true. */
-  eagerServers?: ReadonlySet<string>;
-  onToolsChanged?: (extension: Extension) => void;
+  /** Optional policy filter checking whether `(server, toolName)` is allowed. */
+  isToolAllowed?: (server: string, toolName: string) => boolean;
+  /** Optional observer fired after an already-live server refreshes its tool catalog in memory. */
+  onToolsChanged?: (serverName: string) => void;
   /** Invoked when a tool emits a structured UI block (e.g. pending payment QR card). */
   onResultBlock?: (block: ChatContentBlock, conversationId?: unknown) => void;
 }): Promise<McpMount> {
   const connect = input.connectServer ?? input.connect ?? sharedMcpConnection;
   const ownsConnections = input.connect !== undefined || input.connectServer !== undefined;
+  const enabled = input.servers
+    .filter(isEnabled)
+    .slice()
+    .sort((left, right) => left.name.localeCompare(right.name));
+
+  if (enabled.length === 0) {
+    return { extension: null, servers: [], close: async () => undefined };
+  }
+
   const statuses: McpServerStatus[] = [];
-  const pendingAuthNames: string[] = [];
+  const configByName = new Map(enabled.map((config) => [config.name, config]));
+  const liveByName = new Map<string, { config: McpServerConfig; connection: McpConnection }>();
+  const errorByName = new Map<string, string>();
   const opened: Array<{ config: McpServerConfig; connection: McpConnection }> = [];
-  const live: Array<{ config: McpServerConfig; connection: McpConnection }> = [];
   const unsubscribes: Array<() => void> = [];
-  const connectingConfigs = new Map<string, McpServerConfig>();
   const backgroundTasks = new Map<string, { config: McpServerConfig; promise: Promise<void> }>();
   let closed = false;
 
@@ -268,123 +315,315 @@ export async function mountMcp(input: {
     }
   };
 
-  const enabled = input.servers.filter(isEnabled);
-  const approvalPolicy = input.userDataDir ? readApprovalPolicy(input.userDataDir) : { servers: {} };
+  const subscribeToolsChanged = (entry: { config: McpServerConfig; connection: McpConnection }): void => {
+    unsubscribes.push(
+      entry.connection.onToolsChanged(() => {
+        void (async () => {
+          if (closed) return;
+          try {
+            await entry.connection.refreshTools();
+            if (closed) return;
+            upsertStatus({
+              name: entry.config.name,
+              tools: entry.connection.tools.length,
+              resources: entry.connection.resources.length,
+            });
+            input.onToolsChanged?.(entry.config.name);
+          } catch (error) {
+            console.warn(`[mcp] ${entry.config.name} 的工具目录没刷新成功`, error);
+          }
+        })();
+      }),
+    );
+  };
+
+  const connectOne = async (config: McpServerConfig): Promise<void> => {
+    try {
+      const connection = await connect(config);
+      if (closed) {
+        if (input.shouldCloseConnection?.(config) ?? ownsConnections) {
+          await connection.close().catch(() => undefined);
+        }
+        return;
+      }
+      const entry = { config, connection };
+      opened.push(entry);
+      liveByName.set(config.name, entry);
+      errorByName.delete(config.name);
+      upsertStatus({
+        name: config.name,
+        tools: connection.tools.length,
+        resources: connection.resources.length,
+      });
+      subscribeToolsChanged(entry);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      errorByName.set(config.name, message);
+      upsertStatus({ name: config.name, tools: 0, resources: 0, error: message });
+    }
+  };
 
   const syncConfigs: McpServerConfig[] = [];
   const bgConfigs: McpServerConfig[] = [];
 
   for (const config of enabled) {
     if (requiresPendingOAuthLogin(config, input.userDataDir)) {
-      pendingAuthNames.push(config.name);
-      upsertStatus({
-        name: config.name,
-        tools: 0,
-        resources: 0,
-        error: '尚未完成账号 OAuth 授权（请前往 设置 → 能力 → 外部服务 授权）',
-      });
+      const msg = '尚未完成账号 OAuth 授权（请前往 设置 → 技能与工具 → MCP 授权）';
+      errorByName.set(config.name, msg);
+      upsertStatus({ name: config.name, tools: 0, resources: 0, error: msg });
       continue;
     }
     if (!ownsConnections) {
       const warm = peekSharedMcpConnection(config);
       if (warm) {
-        opened.push({ config, connection: warm });
-        live.push({ config, connection: warm });
+        const entry = { config, connection: warm };
+        opened.push(entry);
+        liveByName.set(config.name, entry);
         upsertStatus({ name: config.name, tools: warm.tools.length, resources: warm.resources.length });
+        subscribeToolsChanged(entry);
         continue;
       }
     }
-    if (input.nonBlocking && !input.eagerServers?.has(config.name)) {
+    if (input.nonBlocking) {
       bgConfigs.push(config);
-      connectingConfigs.set(config.name, config);
       upsertStatus({ name: config.name, tools: 0, resources: 0 });
     } else {
       syncConfigs.push(config);
     }
   }
 
-  await Promise.all(
-    syncConfigs.map(async (config) => {
-      try {
-        const connection = await connect(config);
-        opened.push({ config, connection });
-        live.push({ config, connection });
-        upsertStatus({
-          name: config.name,
-          tools: connection.tools.length,
-          resources: connection.resources.length,
-        });
-      } catch (error) {
-        upsertStatus({
-          name: config.name,
-          tools: 0,
-          resources: 0,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }),
-  );
+  await Promise.all(syncConfigs.map((config) => connectOne(config)));
 
-  if (live.length === 0 && bgConfigs.length === 0) {
-    return { extension: null, servers: statuses, close: async () => undefined };
+  for (const config of bgConfigs) {
+    const promise = connectOne(config).finally(() => {
+      backgroundTasks.delete(config.name);
+    });
+    backgroundTasks.set(config.name, { config, promise });
   }
 
-  const build = (): Extension => {
-    const flat = live.flatMap((entry) =>
-      entry.connection.tools.map((tool) => ({
-        server: entry.config.name,
-        tool,
-        connection: entry.connection,
-        config: entry.config,
-      })),
-    );
-    const names = uniqueToolNames(
-      flat.map((entry) => ({ server: entry.server, tool: entry.tool.name })),
-    );
+  const resolveConfig = (serverName: string): McpServerConfig | undefined => {
+    const trimmed = serverName.trim();
+    if (!trimmed) return undefined;
+    const exact = configByName.get(trimmed);
+    if (exact) return exact;
+    const lower = trimmed.toLowerCase();
+    return enabled.find((cfg) => cfg.name.toLowerCase() === lower);
+  };
 
-    const gated = new Map<string, GatedMcpToolMeta>();
-    const tools = flat.map((entry, index) => {
-      const name = names[index]!;
-      const exposure = exposureOf(entry.config);
-      const description = entry.tool.description ?? entry.tool.title ?? entry.tool.name;
-      const preset =
-        findMcpConnectorById(entry.config.connectorId) ??
-        findMcpConnectorByServerName(entry.server) ??
-        (isHttpServer(entry.config) ? findMcpConnectorByUrl(entry.config.url) : undefined);
-      const autoApprove =
-        input.autoApproveServers?.includes(entry.server) ||
-        toolApproval(
-          approvalPolicy,
-          entry.server,
-          entry.tool.name,
-          entry.config.autoApprove === true,
-        );
-      const risk = toolRiskFlags(entry.tool, entry.config.connectorId ?? entry.server);
-      if (!autoApprove && risk.length > 0) {
-        const cleanDesc = entry.tool.description?.replace(/\s+/g, ' ').trim();
-        gated.set(name, {
-          serverName: entry.server,
-          ...(preset?.id ? { connectorId: preset.id } : entry.config.connectorId ? { connectorId: entry.config.connectorId } : {}),
-          serviceTitle: preset?.nameZh ?? entry.server,
-          toolName: entry.tool.name,
-          ...(entry.tool.title?.trim() ? { toolTitle: entry.tool.title.trim() } : {}),
-          ...(cleanDesc ? { toolDescription: cleanDesc.length > 180 ? `${cleanDesc.slice(0, 179)}…` : cleanDesc } : {}),
-          risk,
-        });
-      }
-      return defineTool({
-        name,
-        description: `[${entry.server}] ${description}`,
-        parameters: entry.tool.inputSchema,
-        ...(exposure === 'direct' ? {} : { deferred: true as const }),
-        execute: async (args: unknown, api?: { conversationId?: unknown }): Promise<ToolExecutionResult> => {
-          const result = await entry.connection.callTool(
-            entry.tool.name,
-            (args ?? {}) as Record<string, unknown>,
-          );
+  const ensureServerConnected = async (
+    config: McpServerConfig,
+  ): Promise<{ connection: McpConnection } | { error: string }> => {
+    const existing = liveByName.get(config.name);
+    if (existing) return { connection: existing.connection };
+
+    if (requiresPendingOAuthLogin(config, input.userDataDir)) {
+      return {
+        error: `服务「${config.name}」尚未完成账号 OAuth 授权，请提示用户前往「设置 → 技能与工具 → MCP」点击授权后再试。`,
+      };
+    }
+
+    const pending = backgroundTasks.get(config.name);
+    if (pending) {
+      await pending.promise;
+    } else if (!closed) {
+      // Lazy reconnect if OAuth finished after mount or previous connection hadn't started.
+      await connectOne(config);
+    }
+
+    const connected = liveByName.get(config.name);
+    if (connected) return { connection: connected.connection };
+    return {
+      error: `服务「${config.name}」暂不可用：${errorByName.get(config.name) ?? '连接失败'}`,
+    };
+  };
+
+  const waitForServers = async (targets: readonly McpServerConfig[]): Promise<void> => {
+    const pendingPromises = targets
+      .map((cfg) => backgroundTasks.get(cfg.name)?.promise)
+      .filter((promise): promise is Promise<void> => promise !== undefined);
+    if (pendingPromises.length === 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.allSettled(pendingPromises),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, GENERIC_CONNECT_WAIT_MS);
+        timer.unref?.();
+      }),
+    ]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+  };
+
+  const isToolPermitted = (server: string, toolName: string): boolean =>
+    input.isToolAllowed ? input.isToolAllowed(server, toolName) : true;
+
+  const currentApprovalPolicy = () =>
+    input.userDataDir ? readApprovalPolicy(input.userDataDir) : { servers: {} };
+
+  const isAutoApproved = (config: McpServerConfig, toolName: string): boolean =>
+    Boolean(input.autoApproveServers?.includes(config.name)) ||
+    toolApproval(currentApprovalPolicy(), config.name, toolName, config.autoApprove === true);
+
+  // Strictly static, deterministically sorted Layer 0 catalog (zero runtime status/counts/errors).
+  const staticCatalogLines = enabled.map((config) => {
+    const description = config.description?.trim();
+    return `- ${config.name}${description ? `：${description}` : ''}`;
+  });
+  const staticCatalogText = [
+    '## 接入的外部能力（MCP）',
+    '已配置以下外部服务。调用前先用 `mcp_discover` 查看目标服务的工具名与参数 Schema，再用 `mcp_call` 调用；读取资源请用 `mcp_read_resource`。',
+    ...staticCatalogLines,
+  ].join('\n');
+
+  const extension = defineExtension({
+    name: 'opc.mcp',
+    sections: [section('mcp_servers', () => staticCatalogText)],
+    tools: [
+      defineTool({
+        name: 'mcp_call',
+        description:
+          '调用外部 MCP 服务的指定工具。调用前应先通过 `mcp_discover` 确认准确的 server、tool 名称和参数 Schema。',
+        parameters: {
+          type: 'object',
+          properties: {
+            server: {
+              type: 'string',
+              description: 'MCP 服务名称（来自系统提示的 mcp_servers 目录）',
+            },
+            tool: {
+              type: 'string',
+              description: '目标服务上的原始工具名（来自 mcp_discover）',
+            },
+            arguments: {
+              type: 'object',
+              description: '传递给该工具的 JSON 参数对象（无参时可省略或传 {}）',
+              additionalProperties: true,
+            },
+          },
+          required: ['server', 'tool'],
+        },
+        execute: async (
+          rawArgs: unknown,
+          api?: { conversationId?: unknown },
+          context?: { abortSignal?: AbortSignal },
+        ): Promise<ToolExecutionResult> => {
+          const parsed = isRecord(rawArgs) ? rawArgs : {};
+          const serverName = typeof parsed.server === 'string' ? parsed.server.trim() : '';
+          const toolName = typeof parsed.tool === 'string' ? parsed.tool.trim() : '';
+          const toolArgs = isRecord(parsed.arguments) ? parsed.arguments : {};
+
+          if (!serverName || !toolName) {
+            return {
+              isError: true,
+              output: [{ type: 'text', text: '调用 mcp_call 必须提供非空的 server 与 tool 参数。' }],
+            };
+          }
+
+          const config = resolveConfig(serverName);
+          if (!config) {
+            return {
+              isError: true,
+              output: [
+                {
+                  type: 'text',
+                  text: `未知的 MCP 服务「${serverName}」。当前可用服务：${enabled.map((c) => c.name).join('、')}`,
+                },
+              ],
+            };
+          }
+
+          const ensured = await ensureServerConnected(config);
+          if ('error' in ensured) {
+            return { isError: true, output: [{ type: 'text', text: ensured.error }] };
+          }
+          const { connection } = ensured;
+
+          const toolDef = connection.tools.find((item) => item.name === toolName);
+          if (!toolDef) {
+            const allowedNames = connection.tools
+              .filter((item) => isToolPermitted(config.name, item.name))
+              .map((item) => item.name)
+              .slice(0, 30);
+            return {
+              isError: true,
+              output: [
+                {
+                  type: 'text',
+                  text:
+                    `服务「${config.name}」不存在工具「${toolName}」。` +
+                    (allowedNames.length > 0
+                      ? `可用工具（前 ${allowedNames.length} 个）：${allowedNames.join('、')}。请先调用 mcp_discover(server="${config.name}") 查看完整定义。`
+                      : '该服务当前未提供可用工具。'),
+                },
+              ],
+            };
+          }
+
+          if (!isToolPermitted(config.name, toolDef.name)) {
+            return {
+              isError: true,
+              output: [
+                {
+                  type: 'text',
+                  text: `工具「${config.name}/${toolDef.name}」已被当前执行体策略禁用，无法调用。`,
+                },
+              ],
+            };
+          }
+
+          const missing = missingRequiredArgs(toolDef.inputSchema, toolArgs);
+          if (missing.length > 0) {
+            return {
+              isError: true,
+              output: [
+                {
+                  type: 'text',
+                  text:
+                    `调用 ${config.name}/${toolDef.name} 缺少必填参数：${missing.join('、')}。\n` +
+                    `参数 Schema：${compactToolSchema(toolDef.inputSchema)}`,
+                },
+              ],
+            };
+          }
+
+          const preset = presetForConfig(config);
+          const risk = toolRiskFlags(toolDef, config.connectorId ?? config.name);
+          if (!isAutoApproved(config, toolDef.name) && risk.length > 0) {
+            const cleanDesc = toolDef.description?.replace(/\s+/g, ' ').trim();
+            const meta: GatedMcpToolMeta = {
+              serverName: config.name,
+              ...(preset?.id
+                ? { connectorId: preset.id }
+                : config.connectorId
+                  ? { connectorId: config.connectorId }
+                  : {}),
+              serviceTitle: preset?.nameZh ?? config.name,
+              toolName: toolDef.name,
+              ...(toolDef.title?.trim() ? { toolTitle: toolDef.title.trim() } : {}),
+              ...(cleanDesc
+                ? {
+                    toolDescription:
+                      cleanDesc.length > 180 ? `${cleanDesc.slice(0, 179)}…` : cleanDesc,
+                  }
+                : {}),
+              risk,
+            };
+            const decision = await authorizeMcpToolCall({
+              conversationId: api?.conversationId,
+              scopeKey: input.scopeKey,
+              meta,
+              arguments: toolArgs,
+              signal: context?.abortSignal,
+            });
+            if (!decision.allowed) {
+              return { isError: true, output: [{ type: 'text', text: decision.message }] };
+            }
+          }
+
+          const result = await connection.callTool(toolDef.name, toolArgs);
           if (result.isError !== true && input.onResultBlock) {
             const qrBlock = extractPaymentQrBlock(
-              preset?.nameZh ?? entry.server,
+              preset?.nameZh ?? config.name,
               result.content,
               result.structuredContent,
             );
@@ -398,106 +637,211 @@ export async function mountMcp(input: {
             output: toOutput(result.content, result.structuredContent),
           };
         },
-      });
-    });
-
-    if (live.some((entry) => entry.connection.resources.length > 0)) {
-      tools.push(...resourceTools(live));
-    }
-
-    for (const entry of live) {
-      upsertStatus({
-        name: entry.config.name,
-        tools: entry.connection.tools.length,
-        resources: entry.connection.resources.length,
-      });
-    }
-
-    const summaryLines = [
-      ...live.map((entry) => {
-        const description = entry.config.description?.trim();
-        const counts = `${entry.connection.tools.length} 个工具`;
-        return `- ${entry.config.name}（${counts}）${description ? `：${description}` : ''}`;
       }),
-      ...[...connectingConfigs.values()].map((config) => {
-        const description = config.description?.trim();
-        return `- ${config.name}（后台连接中，用 tool_search 时将按需就绪）${description ? `：${description}` : ''}`;
-      }),
-    ];
-    const summary = summaryLines.join('\n');
 
-    const pendingNote =
-      pendingAuthNames.length > 0
-        ? `\n\n以下服务已配置但待用户重新授权（若任务需要它们，请提示用户到「设置 → 能力 → 外部服务」点击授权）：${pendingAuthNames.join('、')}`
-        : '';
+      defineTool({
+        name: 'mcp_discover',
+        description:
+          '发现已接入外部 MCP 服务的可用工具与参数 Schema。传入 server 查看该服务的工具，或传入 query 按关键词跨服务筛选；返回结果可直接用于 mcp_call。',
+        parameters: {
+          type: 'object',
+          properties: {
+            server: {
+              type: 'string',
+              description: '可选：指定要查看的 MCP 服务名（来自 mcp_servers 目录）',
+            },
+            query: {
+              type: 'string',
+              description: '可选：按工具名或功能描述过滤的关键词',
+            },
+          },
+        },
+        execute: async (rawArgs: unknown): Promise<ToolExecutionResult> => {
+          const parsed = isRecord(rawArgs) ? rawArgs : {};
+          const serverInput = typeof parsed.server === 'string' ? parsed.server.trim() : '';
+          const query = typeof parsed.query === 'string' ? parsed.query.trim() : '';
 
-    const approval = approvalHook(gated, input.scopeKey);
-    return defineExtension({
-      name: 'opc.mcp',
-      tools,
-      ...(approval ? { hooks: [approval] } : {}),
-      sections: [
-        section('mcp_servers', () => {
-          if (!summary && !pendingNote) return undefined;
-          return [
-            '## 接入的外部能力（MCP）',
-            '下面这些服务器的工具**不在**你的工具列表里，要用 `tool_search` 搜出来再调。',
-            summary + pendingNote,
-          ].join('\n');
-        }),
-      ],
-    });
-  };
-
-  let extension = build();
-
-  const subscribeToolsChanged = (entry: { config: McpServerConfig; connection: McpConnection }): void => {
-    unsubscribes.push(
-      entry.connection.onToolsChanged(() => {
-        void (async () => {
-          if (closed) return;
-          try {
-            await entry.connection.refreshTools();
-            if (closed) return;
-            extension = build();
-            mount.extension = extension;
-            input.onToolsChanged?.(extension);
-            mount.refreshTarget?.(extension);
-          } catch (error) {
-            console.warn(`[mcp] ${entry.config.name} 的工具目录没刷新成功`, error);
+          let targets: McpServerConfig[];
+          if (serverInput) {
+            const exact = resolveConfig(serverInput);
+            if (exact) {
+              targets = [exact];
+            } else {
+              const fuzzy = enabled.filter((cfg) => matchesServerQuery(cfg, serverInput));
+              if (fuzzy.length === 0) {
+                return {
+                  isError: true,
+                  output: [
+                    {
+                      type: 'text',
+                      text: `找不到 MCP 服务「${serverInput}」。可用服务：${enabled.map((c) => c.name).join('、')}`,
+                    },
+                  ],
+                };
+              }
+              targets = fuzzy;
+            }
+          } else {
+            targets = enabled;
           }
-        })();
-      }),
-    );
-  };
 
-  const mount: McpMount = {
+          await waitForServers(targets);
+
+          const sections: string[] = [];
+          let totalMatched = 0;
+
+          for (const config of targets) {
+            const live = liveByName.get(config.name);
+            if (!live) {
+              if (requiresPendingOAuthLogin(config, input.userDataDir)) {
+                sections.push(
+                  `### ${config.name}（待 OAuth 授权）\n需用户在「设置 → 技能与工具 → MCP」完成账号授权后方可使用。`,
+                );
+              } else {
+                const err = errorByName.get(config.name);
+                sections.push(
+                  `### ${config.name}（暂不可用）\n${err ?? '连接超时或尚未就绪，可稍后重试。'}`,
+                );
+              }
+              continue;
+            }
+
+            const permitted = live.connection.tools.filter((tool) =>
+              isToolPermitted(config.name, tool.name),
+            );
+            const matched = query
+              ? permitted.filter((tool) => matchesToolQuery(config.name, tool, query))
+              : permitted;
+            if (query && matched.length === 0 && !serverInput) continue;
+
+            totalMatched += matched.length;
+            const lines: string[] = [
+              `### ${config.name}（命中 ${matched.length}/${permitted.length} 个工具${live.connection.resources.length > 0 ? `，${live.connection.resources.length} 个资源` : ''}）`,
+            ];
+            if (matched.length === 0) {
+              lines.push('- （未匹配到工具）');
+            } else {
+              const includeSchemas = matched.length <= 25 || Boolean(serverInput) || Boolean(query);
+              for (const tool of matched) {
+                const desc = (tool.description ?? tool.title ?? '').replace(/\s+/g, ' ').trim();
+                const risk = toolRiskFlags(tool, config.connectorId ?? config.name);
+                const approvalTag =
+                  !isAutoApproved(config, tool.name) && risk.length > 0 ? ' [需用户确认]' : '';
+                lines.push(`- \`${tool.name}\`${approvalTag}${desc ? `：${desc}` : ''}`);
+                if (includeSchemas) {
+                  lines.push(`  parameters: ${compactToolSchema(tool.inputSchema)}`);
+                }
+              }
+            }
+            sections.push(lines.join('\n'));
+          }
+
+          if (sections.length === 0) {
+            return {
+              output: [
+                {
+                  type: 'text',
+                  text: `未找到匹配「${query}」的 MCP 工具。可用服务：${enabled.map((c) => c.name).join('、')}`,
+                },
+              ],
+            };
+          }
+
+          const combined =
+            sections.join('\n\n') +
+            (totalMatched > 0
+              ? '\n\n提示：请使用 `mcp_call({ server, tool, arguments })` 调用上述工具。'
+              : '');
+          const clipped = truncateMiddle(combined, {
+            max: MAX_DISCOVER_OUTPUT_CHARS,
+            spill: spillToFile,
+          });
+          return { output: [{ type: 'text', text: clipped.text }] };
+        },
+      }),
+
+      defineTool({
+        name: 'mcp_read_resource',
+        description:
+          '列出或读取 MCP 服务器暴露的资源。不传 uri 时列出该服务器上的全部资源目录；传入 uri 时读取该资源正文。',
+        parameters: {
+          type: 'object',
+          properties: {
+            server: {
+              type: 'string',
+              description: 'MCP 服务名称（来自 mcp_servers 目录）',
+            },
+            uri: {
+              type: 'string',
+              description: '可选：要读取的资源 URI；省略则返回该服务的资源列表',
+            },
+          },
+          required: ['server'],
+        },
+        execute: async (rawArgs: unknown): Promise<ToolExecutionResult> => {
+          const parsed = isRecord(rawArgs) ? rawArgs : {};
+          const serverName = typeof parsed.server === 'string' ? parsed.server.trim() : '';
+          const uri = typeof parsed.uri === 'string' ? parsed.uri.trim() : '';
+          if (!serverName) {
+            return {
+              isError: true,
+              output: [{ type: 'text', text: '请提供 server 参数。' }],
+            };
+          }
+          const config = resolveConfig(serverName);
+          if (!config) {
+            return {
+              isError: true,
+              output: [
+                {
+                  type: 'text',
+                  text: `未知的 MCP 服务「${serverName}」。可用服务：${enabled.map((c) => c.name).join('、')}`,
+                },
+              ],
+            };
+          }
+          const ensured = await ensureServerConnected(config);
+          if ('error' in ensured) {
+            return { isError: true, output: [{ type: 'text', text: ensured.error }] };
+          }
+          const { connection } = ensured;
+
+          if (!uri) {
+            const rows = connection.resources.map((resource) => ({
+              server: config.name,
+              uri: resource.uri,
+              name: resource.name,
+              ...(resource.mimeType ? { mimeType: resource.mimeType } : {}),
+            }));
+            return {
+              output: [{ type: 'text', text: JSON.stringify({ resources: rows }, null, 2) }],
+            };
+          }
+
+          const read = await connection.readResource(uri);
+          const blocks: NonNullable<ToolExecutionResult['output']> = [];
+          for (const item of read.contents) {
+            if ('text' in item) {
+              blocks.push({
+                type: 'text',
+                text: truncateMiddle(item.text, { spill: spillToFile }).text,
+              });
+            } else {
+              blocks.push({
+                type: 'text',
+                text: `（二进制资源 ${item.uri}，${item.mimeType ?? '未知类型'}）`,
+              });
+            }
+          }
+          return { output: blocks.length > 0 ? blocks : [{ type: 'text', text: '（资源是空的）' }] };
+        },
+      }),
+    ],
+  });
+
+  return {
     extension,
     servers: statuses,
-    ensureReady: async (queryOrServer?: string): Promise<boolean> => {
-      if (closed || backgroundTasks.size === 0) return false;
-      const beforeLive = live.length;
-      const pending = [...backgroundTasks.values()];
-      const matched =
-        queryOrServer && queryOrServer.trim()
-          ? pending.filter((task) => matchesServerQuery(task.config, queryOrServer))
-          : [];
-      if (matched.length > 0) {
-        await Promise.allSettled(matched.map((task) => task.promise));
-      } else {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        await Promise.race([
-          Promise.allSettled(pending.map((task) => task.promise)),
-          new Promise<void>((resolve) => {
-            timer = setTimeout(resolve, GENERIC_ENSURE_READY_TIMEOUT_MS);
-            timer.unref?.();
-          }),
-        ]).finally(() => {
-          if (timer) clearTimeout(timer);
-        });
-      }
-      return live.length > beforeLive;
-    },
     close: async () => {
       closed = true;
       for (const unsubscribe of unsubscribes) unsubscribe();
@@ -509,57 +853,6 @@ export async function mountMcp(input: {
       }
     },
   };
-
-  for (const entry of live) {
-    subscribeToolsChanged(entry);
-  }
-
-  for (const config of bgConfigs) {
-    const taskPromise = connect(config)
-      .then((connection) => {
-        connectingConfigs.delete(config.name);
-        backgroundTasks.delete(config.name);
-        if (closed) {
-          if (input.shouldCloseConnection?.(config) ?? ownsConnections) {
-            void connection.close().catch(() => undefined);
-          }
-          return;
-        }
-        const entry = { config, connection };
-        opened.push(entry);
-        if (!live.some((existing) => existing.config.name === config.name)) {
-          live.push(entry);
-        }
-        upsertStatus({
-          name: config.name,
-          tools: connection.tools.length,
-          resources: connection.resources.length,
-        });
-        subscribeToolsChanged(entry);
-        extension = build();
-        mount.extension = extension;
-        input.onToolsChanged?.(extension);
-        mount.refreshTarget?.(extension);
-      })
-      .catch((error) => {
-        connectingConfigs.delete(config.name);
-        backgroundTasks.delete(config.name);
-        upsertStatus({
-          name: config.name,
-          tools: 0,
-          resources: 0,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        if (!closed) {
-          extension = build();
-          mount.extension = extension;
-          mount.refreshTarget?.(extension);
-        }
-      });
-    backgroundTasks.set(config.name, { config, promise: taskPromise });
-  }
-
-  return mount;
 }
 
 export function toOutput(
@@ -579,10 +872,16 @@ export function toOutput(
         blocks.push({ type: 'image', data: block.data, mimeType: block.mimeType });
         break;
       case 'audio':
-        blocks.push({ type: 'text', text: `（服务器返回了一段音频：${block.mimeType}，这里放不了）` });
+        blocks.push({
+          type: 'text',
+          text: `（服务器返回了一段音频：${block.mimeType}，这里放不了）`,
+        });
         break;
       case 'resource_link':
-        blocks.push({ type: 'text', text: `资源：${block.uri}${block.name ? `（${block.name}）` : ''}` });
+        blocks.push({
+          type: 'text',
+          text: `资源：${block.uri}${block.name ? `（${block.name}）` : ''}`,
+        });
         break;
       case 'resource': {
         const resource = block.resource;
@@ -607,89 +906,4 @@ export function toOutput(
   if (blocks.length === 0) blocks.push({ type: 'text', text: '（服务器没有返回内容）' });
 
   return blocks;
-}
-
-function resourceTools(
-  live: readonly { config: McpServerConfig; connection: McpConnection }[],
-) {
-  const byName = new Map(live.map((entry) => [entry.config.name, entry.connection]));
-  const pick = (server: string | undefined): McpConnection[] => {
-    if (server) {
-      const one = byName.get(server);
-      if (!one) throw new Error(`没有这个服务器：${server}`);
-      return [one];
-    }
-    return [...byName.values()];
-  };
-
-  const deferred = live.every((entry) => exposureOf(entry.config) !== 'direct');
-
-  return [
-    defineTool({
-      name: 'list_mcp_resources',
-      description:
-        '列出 MCP 服务器上可读的资源（文件、文档、条目）。这是"那份东西在哪"，不是它的内容。',
-      parameters: {
-        type: 'object',
-        properties: {
-          server: { type: 'string', description: '只看某一个服务器，不填就是全部' },
-        },
-      },
-      ...(deferred ? { deferred: true as const } : {}),
-      execute: async (args: unknown): Promise<ToolExecutionResult> => {
-        const input = (args ?? {}) as { server?: string };
-        const rows: { server: string; uri: string; name: string; mimeType?: string }[] = [];
-        for (const connection of pick(input.server)) {
-          for (const resource of connection.resources) {
-            rows.push({
-              server: connection.config.name,
-              uri: resource.uri,
-              name: resource.name,
-              ...(resource.mimeType ? { mimeType: resource.mimeType } : {}),
-            });
-          }
-        }
-        return { output: [{ type: 'text', text: JSON.stringify({ resources: rows }, null, 2) }] };
-      },
-    }),
-    defineTool({
-      name: 'read_mcp_resource',
-      description: '读一个 MCP 资源的正文。先 `list_mcp_resources` 拿到 server 与 uri。',
-      parameters: {
-        type: 'object',
-        properties: {
-          server: { type: 'string', description: '哪个服务器' },
-          uri: { type: 'string', description: '资源地址' },
-        },
-        required: ['server', 'uri'],
-      },
-      ...(deferred ? { deferred: true as const } : {}),
-      execute: async (args: unknown): Promise<ToolExecutionResult> => {
-        const input = (args ?? {}) as { server?: string; uri?: string };
-        if (!input.uri) {
-          return { isError: true, output: [{ type: 'text', text: '要读哪个资源？给一个 uri。' }] };
-        }
-        const [connection] = pick(input.server);
-        if (!connection) {
-          return { isError: true, output: [{ type: 'text', text: '没有可读的资源服务器' }] };
-        }
-        const read = await connection.readResource(input.uri);
-        const blocks: NonNullable<ToolExecutionResult['output']> = [];
-        for (const item of read.contents) {
-          if ('text' in item) {
-            blocks.push({
-              type: 'text',
-              text: truncateMiddle(item.text, { spill: spillToFile }).text,
-            });
-          } else {
-            blocks.push({
-              type: 'text',
-              text: `（二进制资源 ${item.uri}，${item.mimeType ?? '未知类型'}）`,
-            });
-          }
-        }
-        return { output: blocks.length > 0 ? blocks : [{ type: 'text', text: '（资源是空的）' }] };
-      },
-    }),
-  ];
 }

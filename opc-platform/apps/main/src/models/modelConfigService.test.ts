@@ -445,7 +445,7 @@ describe('ModelConfigService.setDefault', () => {
 });
 
 describe('ModelConfigService router thinking', () => {
-  it('没单独配时默认使用 low（全局更低时跟随全局）', () => {
+  it('没单独配时默认使用 low（全局为 off/minimal 时跟随全局）', () => {
     service.setThinking('high');
     expect(service.getRouterThinking()).toBe('low');
 
@@ -470,7 +470,7 @@ describe('ModelConfigService router thinking', () => {
     expect(service.getRouterThinking()).toBe('low');
   });
 
-  it('null = 清掉覆盖：Router 回到低思考默认，全局回到系统默认', () => {
+  it('null = 清掉覆盖：Router 回到极速默认，全局回到系统默认', () => {
     service.setThinking('high');
     service.setRouterThinking('high');
     expect(service.setRouterThinking(null)).toBe('low');
@@ -1149,16 +1149,18 @@ describe('ModelConfigService compaction & live Models', () => {
     expect(service.getCompaction().safetyMarginPercent).toBe(15);
 
     // 模拟老版本 JSON（不含 safetyMarginPercent）
-    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('compaction', ?)")
-      .run(
-        JSON.stringify({
-          enabled: true,
-          reserveTokens: 20_000,
-          keepRecentTokens: 24_000,
-          backgroundTokens: 40_000,
-        }),
-      );
-    expect(service.getCompaction()).toEqual({
+    db.prepare(
+      "INSERT OR REPLACE INTO app_setting (key, value, updated_at) VALUES ('compaction', ?, 1)",
+    ).run(
+      JSON.stringify({
+        enabled: true,
+        reserveTokens: 20_000,
+        keepRecentTokens: 24_000,
+        backgroundTokens: 40_000,
+      }),
+    );
+    const reloaded = new ModelConfigService(db);
+    expect(reloaded.getCompaction()).toEqual({
       enabled: true,
       reserveTokens: 20_000,
       keepRecentTokens: 24_000,
@@ -1183,28 +1185,53 @@ describe('ModelConfigService compaction & live Models', () => {
   });
 
   it('ensureLiveModels 在 contextWindow 为 0 时兜底 128K，并在 setModelContext 后自动刷新快照', async () => {
-    service.saveProvider({
+    const credentials = new FileCredentialStore(path.join(dir, 'live-relay-credentials.json'));
+    await credentials.modify('live-relay', async () => ({
+      type: 'api_key',
+      key: 'live-relay-test-key',
+    }));
+    const svc = new ModelConfigService(db, credentials);
+    svc.saveProvider({
       id: 'live-relay',
       name: 'Live Relay',
       baseUrl: 'https://live-relay.test/v1',
       api: 'openai-completions',
       isCustom: true,
     });
-    service.addModel('live-relay', {
+    svc.addModel('live-relay', {
       id: 'custom-m1',
       name: 'Custom M1',
       capability: 'chat',
     });
 
-    const initialModels = await service.ensureLiveModels();
+    const initialModels = await svc.ensureLiveModels();
     expect(initialModels.getModel('live-relay', 'custom-m1')?.contextWindow).toBe(128_000);
 
-    service.setModelContext('live-relay', 'custom-m1', 272_000);
-    const updatedModels = await service.ensureLiveModels();
+    svc.setModelContext('live-relay', 'custom-m1', 272_000);
+    const updatedModels = await svc.ensureLiveModels();
     expect(updatedModels.getModel('live-relay', 'custom-m1')?.contextWindow).toBe(272_000);
-    expect(service.getLiveModelsSync().getModel('live-relay', 'custom-m1')?.contextWindow).toBe(
+    expect(svc.getLiveModelsSync().getModel('live-relay', 'custom-m1')?.contextWindow).toBe(
       272_000,
     );
+
+    // Also supports materializing a model id not yet present in provider.models and clamping bounds.
+    svc.setModelContext('live-relay', 'catalog-only-m2', 262_144);
+    expect(
+      svc
+        .listProviders()
+        .find((entry) => entry.id === 'live-relay')
+        ?.models.find((m) => m.id === 'catalog-only-m2')?.contextWindow,
+    ).toBe(262_144);
+    const materializedLive = await svc.ensureLiveModels();
+    expect(materializedLive.getModel('live-relay', 'catalog-only-m2')?.contextWindow).toBe(262_144);
+
+    svc.setModelContext('live-relay', 'catalog-only-m2', 500);
+    expect(
+      svc
+        .listProviders()
+        .find((entry) => entry.id === 'live-relay')
+        ?.models.find((m) => m.id === 'catalog-only-m2')?.contextWindow,
+    ).toBe(1_024);
   });
 
   it('persists a stable deviceId UUID, materializes OAuth catalog providers, and reflects OAuth credentials in hasKey', async () => {

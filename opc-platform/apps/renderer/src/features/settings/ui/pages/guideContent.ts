@@ -538,7 +538,7 @@ const ZH_CONTENT: GuideLocaleContent = {
         {
           name: '标准 MCP 协议与加密凭据库',
           tag: 'Streamable HTTP / stdio',
-          detail: '支持按需延迟加载（deferred）、自定义 Headers/Env、高级 OAuth 参数、mcp.json 一键导入，敏感 Key 加密存在独立文件绝不明文落盘。',
+          detail: '支持统一静态网关按需发现与调用（mcp_discover / mcp_call / mcp_read_resource，零提示词缓存抖动）、自定义 Headers/Env、高级 OAuth 参数、mcp.json 一键导入，敏感 Key 加密存在独立文件绝不明文落盘。',
         },
         {
           name: '高风险审批与交易护栏',
@@ -561,7 +561,7 @@ const ZH_CONTENT: GuideLocaleContent = {
           detail: '点右上角「自定义 MCP」，可通过表单或直接粘贴标准 mcpServers JSON 导入任意 Streamable HTTP / stdio 服务。',
         },
       ],
-      keywords: ['mcp', 'oauth', 'dcr', 'stdio', 'http', '高德', '滴答清单', '飞常准', '麦当劳', '滴滴', 'notion', '扩展', 'extension', 'deferred'],
+      keywords: ['mcp', 'oauth', 'dcr', 'stdio', 'http', '高德', '滴答清单', '飞常准', '麦当劳', '滴滴', 'notion', '扩展', 'extension'],
       targets: [
         { label: 'MCP 服务', to: '/settings?page=mcp' },
         { label: '扩展与工具目录', to: '/settings?page=capabilitiesExtensions' },

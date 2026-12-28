@@ -367,4 +367,38 @@ describe('SkillPackService', () => {
     expect(catalog.packs.find((p) => p.id === 'office-excel')).toMatchObject({ enabled: false, ready: false });
     expect(existsSync(service.managedSkillsDir)).toBe(false);
   });
+
+  it('returns already-synced enabledSummaries before initialize() completes to keep cold-boot Router prefix stable', async () => {
+    const { exec } = createFakeExec();
+    const { service } = createService(exec);
+    await service.setEnabled('office-pdf', true);
+    await service.setEnabled('office-excel', true);
+    const expected = service.enabledSummaries();
+    expect(expected.map((s) => s.id)).toEqual(['office-pdf', 'office-excel']);
+
+    // Simulate app restart with a fresh SkillPackService before async initialize() runs.
+    const { exec: freshExec } = createFakeExec();
+    // Pretend packages are already installed inside the existing venv when initialize() probes.
+    const probedExec: ExecFn = async (file, args, opts) => {
+      if (args[0] === '-c' && args.length === 2) {
+        return {
+          stdout: JSON.stringify({
+            pythonVersion: '3.12.3',
+            versions: { pypdf: '5.0.0', openpyxl: '3.1.5', 'python-docx': '1.1.2' },
+            coreMissing: [],
+            pptMissing: ['python-pptx: missing'],
+          }),
+          stderr: '',
+        };
+      }
+      return freshExec(file, args, opts);
+    };
+    const { service: restarted } = createService(probedExec);
+
+    // Before initialize(): reads synced on-disk pack state, matching post-initialize byte-for-byte.
+    expect(restarted.enabledSummaries()).toEqual(expected);
+
+    await restarted.initialize();
+    expect(restarted.enabledSummaries()).toEqual(expected);
+  });
 });

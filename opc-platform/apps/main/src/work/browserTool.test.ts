@@ -809,4 +809,132 @@ describe('browserTool 人机接管与高效工具集', () => {
     });
     expect(screenshot).toHaveBeenCalledTimes(2);
   });
+
+  it('动作即观测(commandWithObserve)、SPA DOM 变更不误触发假空转、公开内容页页眉登录不误报，且支持 wait 结构化参数与新原子工具', async () => {
+    const { broker, command, batch, screenshot } = makeBrokerStub();
+    const requestTakeover = vi.fn(async () => ({ completed: true, note: 'ok' }));
+
+    let clickStep = 0;
+    const commandWithObserve = vi.fn(async (_input: unknown, cmd: string, args: readonly string[]) => {
+      if (cmd === 'open') {
+        return {
+          ok: true,
+          text: `当前页面 URL：${args[0]}\n\n当前页面交互快照：\n@e1 tab "概览"\n@e2 tab "详情"`,
+          details: {
+            url: args[0],
+            snapshotText: '@e1 tab "概览"\n@e2 tab "详情"',
+          },
+        };
+      }
+      if (cmd === 'click') {
+        clickStep += 1;
+        // Same URL SPA, but DOM changes on every click
+        const snap =
+          clickStep === 1
+            ? '@e1 tab "概览"\n@e2 tab "详情" [selected]\n@e3 button "展开参数"'
+            : '@e1 tab "概览"\n@e2 tab "详情" [selected]\n@e4 heading "规格参数"';
+        return {
+          ok: true,
+          text: `当前页面 URL：https://www.xiaohongshu.com/spa\n\n当前页面交互快照：\n${snap}`,
+          details: {
+            url: 'https://www.xiaohongshu.com/spa',
+            snapshotText: snap,
+          },
+        };
+      }
+      return {
+        ok: true,
+        text: `done ${cmd} ${args.join(' ')}`,
+        details: { url: 'https://www.xiaohongshu.com/spa', snapshotText: '@e1 button "ok"' },
+      };
+    });
+    (broker as unknown as { commandWithObserve: typeof commandWithObserve }).commandWithObserve = commandWithObserve;
+
+    const ext = createBrowserToolExtension({
+      broker,
+      taskId: () => 't-fast-1',
+      threadId: () => 'th-fast-1',
+      workerId: 'w-fast',
+      userId: 'user',
+      workspace: () => dir,
+      requestTakeover,
+    });
+
+    // 1. browser_open uses commandWithObserve (1 call returns URL + snapshot)
+    const openRes = await getTool(ext, 'browser_open').execute({ url: 'https://www.xiaohongshu.com/spa' });
+    expect(openRes.isError).toBeUndefined();
+    expect(commandWithObserve).toHaveBeenCalledWith(expect.anything(), 'open', ['https://www.xiaohongshu.com/spa'], {
+      allowUnlisted: false,
+    });
+    expect((openRes.output?.[0] as { text: string }).text).toContain('@e2 tab "详情"');
+
+    // 2. Consecutive SPA clicks with real DOM changes on same URL must NOT trigger false stall screenshot
+    const clickTool = getTool(ext, 'browser_click');
+    const c1 = await clickTool.execute({ ref: '@e2' });
+    const c2 = await clickTool.execute({ ref: '@e3' });
+    expect(c1.isError).toBeUndefined();
+    expect(c2.isError).toBeUndefined();
+    expect(screenshot).not.toHaveBeenCalled();
+
+    // 3. Public content-rich page (>=25 refs) with header login box does NOT trigger false auth takeover
+    const publicRichSnap = [
+      ...Array.from({ length: 26 }, (_, i) => `@e${i + 1} link "文章 ${i + 1}"`),
+      '@e30 textbox "手机号"',
+      '@e31 button "登录"',
+    ].join('\n');
+    command.mockResolvedValueOnce({ ok: true, text: publicRichSnap });
+    command.mockResolvedValueOnce({ ok: true, text: 'https://www.xiaohongshu.com/explore' });
+    const richRes = await getTool(ext, 'browser_snapshot').execute({ delta: true, depth: 4, selector: '#app' });
+    expect(richRes.isError).toBeUndefined();
+    expect(requestTakeover).not.toHaveBeenCalled();
+    expect(command).toHaveBeenCalledWith(expect.anything(), 'snapshot', ['-i', '-c', '-d', '4', '-s', '#app', '--delta']);
+
+    // 4. Structured browser_wait args (--text / --load / selector --state / legacy flag split)
+    command.mockClear();
+    await getTool(ext, 'browser_wait').execute({ text: '加载完成' });
+    expect(command).toHaveBeenCalledWith(expect.anything(), 'wait', ['--text', '加载完成']);
+    await getTool(ext, 'browser_wait').execute({ load: 'networkidle' });
+    expect(command).toHaveBeenCalledWith(expect.anything(), 'wait', ['--load', 'networkidle']);
+    await getTool(ext, 'browser_wait').execute({ selector: '#spinner', state: 'hidden' });
+    expect(command).toHaveBeenCalledWith(expect.anything(), 'wait', ['#spinner', '--state', 'hidden']);
+    await getTool(ext, 'browser_wait').execute({ value: '--text "Ready"' });
+    expect(command).toHaveBeenCalledWith(expect.anything(), 'wait', ['--text', 'Ready']);
+
+    // 5. New atomic tools: navigate, dialog, frame, find, mouse
+    await getTool(ext, 'browser_navigate').execute({ action: 'back' });
+    expect(commandWithObserve).toHaveBeenCalledWith(expect.anything(), 'back', []);
+
+    await getTool(ext, 'browser_dialog').execute({ action: 'accept', text: 'confirmed' });
+    expect(command).toHaveBeenCalledWith(expect.anything(), 'dialog', ['accept', 'confirmed']);
+
+    await getTool(ext, 'browser_frame').execute({ target: 'iframe#pay' });
+    expect(commandWithObserve).toHaveBeenCalledWith(expect.anything(), 'frame', ['iframe#pay']);
+
+    await getTool(ext, 'browser_find').execute({
+      locator: 'role',
+      value: 'button',
+      action: 'click',
+      name: 'Next',
+      exact: true,
+    });
+    expect(command).toHaveBeenCalledWith(expect.anything(), 'find', [
+      'role',
+      'button',
+      'click',
+      '--name',
+      'Next',
+      '--exact',
+    ]);
+
+    await getTool(ext, 'browser_mouse').execute({ action: 'click', x: 320, y: 240 });
+    expect(batch).toHaveBeenCalledWith(
+      expect.anything(),
+      [
+        ['mouse', 'move', '320', '240'],
+        ['mouse', 'down', 'left'],
+        ['mouse', 'up', 'left'],
+      ],
+      { bail: true, observeAfter: false },
+    );
+  });
 });

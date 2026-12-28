@@ -236,34 +236,18 @@ describe('RouterSession 死分支裁剪、完成折叠与上下文体检', () =>
     expect(env.onTurnCalls).toEqual([{ ok: false, error: expect.stringContaining('provider_error') }]);
   });
 
-  it('collapseThreadTurns 将已结束工作线的轮次折叠为 1 行摘要，并在低于 minUsageRatio 水位时跳过以保护前缀缓存', async () => {
+  it('activeBaselineKey 在同一纪元下保持稳定，供 Layer 2 增量同步判断基准', async () => {
     const env = fakeSession();
+    const before = await env.session.activeBaselineKey();
+    expect(before).toBe('1:0');
+
     const running = env.session.deliver('处理 th-99');
     await new Promise((resolve) => setImmediate(resolve));
-    env.session.noteThreadTouched('th-99');
     env.finishOk();
     await running;
 
-    // 低水位时传 minUsageRatio: 0.35 应跳过原地改写，保留前缀缓存
-    const skipped = await env.session.collapseThreadTurns('th-99', '产出 report.md', {
-      minUsageRatio: 0.35,
-    });
-    expect(skipped).toBe(0);
-    expect(
-      env.submitted.some(
-        (item) => (item as { entry?: { data?: { reason?: string } } }).entry?.data?.reason === 'thread_collapse',
-      ),
-    ).toBe(false);
-
-    // 不设门槛（或水位达标）时正常折叠
-    const collapsed = await env.session.collapseThreadTurns('th-99', '产出 report.md');
-    expect(collapsed).toBe(2);
-
-    const pruneWrite = env.submitted.find(
-      (item) => (item as { entry?: { kind?: string; data?: { reason?: string } } }).entry?.data?.reason === 'thread_collapse',
-    ) as { entry: { edits: Array<{ target: number; action: string }> } } | undefined;
-    expect(pruneWrite?.entry.edits[0]?.action).toBe('replace');
-    expect(pruneWrite?.entry.edits[1]?.action).toBe('omit');
+    const afterTurn1 = await env.session.activeBaselineKey();
+    expect(afterTurn1).toBe(before);
   });
 
   it('支持手动 compactNow 与 resetTopic 清理焦点', async () => {
@@ -278,8 +262,8 @@ describe('RouterSession 死分支裁剪、完成折叠与上下文体检', () =>
   });
 });
 
-describe('Router 工具带与动态 PromptSection（防每轮重复注入）', () => {
-  it('将 rules、standing 与 active-lines-board 挂载为动态 PromptSection，并支持 continue_line 与 abort_line', async () => {
+describe('Router 静态系统前缀与控制工具带', () => {
+  it('Layer 0 仅保留纯静态 router-role（无动态 rules/standing/board 系统段），并支持 continue_line 与 abort_line', async () => {
     const continued = vi.fn(async () => ({ ok: true as const, threadId: 'th-1', taskId: 'task-2', mode: 'append' as const }));
     const aborted = vi.fn(async () => ({ ok: true, abortedTasks: 1 }));
     const opened: unknown[] = [];
@@ -300,18 +284,13 @@ describe('Router 工具带与动态 PromptSection（防每轮重复注入）', (
       remember: async () => ({ ok: true, id: 'mem-1' }),
       forget: async () => ({ ok: true }),
       recallMemory: async () => ({ ok: true, items: [] }),
-      rulesSection: () => '## 工作台的规矩\n- 交付带 README',
-      standingSection: () => '## 用户常驻偏好\n- 结论先行',
-      activeLinesBoard: () => '## 当前工作线看板\n- th-1 · 「写网页」 · 状态=done',
     });
 
     const sectionKeys = (extension.sections ?? []).map((s) => s.key);
-    expect(sectionKeys).toContain('workspace-rules');
-    expect(sectionKeys).toContain('user-standing');
-    expect(sectionKeys).toContain('active-lines-board');
-
-    const boardText = await extension.sections?.find((s) => s.key === 'active-lines-board')?.render({} as never, {} as never);
-    expect(boardText).toContain('th-1');
+    expect(sectionKeys).toEqual(['router-role']);
+    expect(sectionKeys).not.toContain('workspace-rules');
+    expect(sectionKeys).not.toContain('user-standing');
+    expect(sectionKeys).not.toContain('active-lines-board');
 
     const registry = createRegistry();
     registry.install(extension);

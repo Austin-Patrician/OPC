@@ -437,58 +437,6 @@ describe('Router 的工具带', () => {
     expect(store.size).toBe(0);
   });
 
-  it('open_line_of_work 与 continue_line 将 tool_hints 正确映射并透传为 contract.toolHints / toolHints', async () => {
-    const openedContracts: unknown[] = [];
-    const continuedInputs: unknown[] = [];
-    const registry = createRegistry();
-    registry.install(
-      createRouterTools({
-        openLine: (input) => {
-          openedContracts.push(input.contract);
-          return { ok: true, threadId: 'th-hints', workerId: 'w-hints', taskId: 'task-hints' };
-        },
-        continueLine: async (input) => {
-          continuedInputs.push(input);
-          return { ok: true, threadId: input.threadId, taskId: 'task-cont', workerId: 'w-hints', mode: input.mode };
-        },
-        reply: () => undefined,
-        recall: () => '',
-        lines: () => [],
-        steerLine: async () => ({ ok: true, live: 0, queued: 0 }),
-        askUser: () => ({ ok: true }),
-        closeLine: () => ({ ok: true }),
-        remember: async () => ({ ok: true }),
-        forget: async () => ({ ok: true }),
-        recallMemory: async () => ({ ok: true, items: [] }),
-      }),
-    );
-
-    await run(registry, 'open_line_of_work', {
-      title: '排查 PR',
-      contract: {
-        objective: '检查 PR #12 改动',
-        deliverable: '评审结论',
-        tool_hints: ['github', 'mcp:notion'],
-      },
-    });
-    expect(openedContracts[0]).toMatchObject({
-      objective: '检查 PR #12 改动',
-      toolHints: ['github', 'mcp:notion'],
-    });
-    expect((openedContracts[0] as Record<string, unknown>).tool_hints).toBeUndefined();
-
-    await run(registry, 'continue_line', {
-      thread_id: 'th-hints',
-      instruction: '再查一下飞书文档',
-      mode: 'append',
-      tool_hints: ['mcp:feishu'],
-    });
-    expect(continuedInputs[0]).toMatchObject({
-      threadId: 'th-hints',
-      toolHints: ['mcp:feishu'],
-    });
-  });
-
   it('react_to_message 支持默认伴随回复与 end_turn=true 纯表情收尾终止控制', async () => {
     const calls: Array<{ emoji: string; eventId?: string; endTurn?: boolean }> = [];
     const registry = createRegistry();
@@ -546,5 +494,19 @@ describe('Router 的工具带', () => {
       { emoji: '🙏', eventId: 'evt-9', endTurn: true },
       { emoji: 'invalid' },
     ]);
+  });
+
+  it('全部已启用的 Router 工具均静态排序挂载，零 deferred 与零运行时工具表漂移', () => {
+    const { registry } = host();
+    const tools = registry.snapshot().tools().map((entry) => entry.tool);
+    const names = tools.map((tool) => tool.name);
+
+    expect(tools.every((tool) => tool.deferred !== true)).toBe(true);
+    expect(names).toEqual([...names].sort((a, b) => a.localeCompare(b)));
+    expect(names).toContain('open_line_of_work');
+    expect(names).toContain('reply_to_user');
+    expect(names).toContain('create_schedule');
+    expect(names).toContain('recall');
+    expect(names).toContain('remember');
   });
 });

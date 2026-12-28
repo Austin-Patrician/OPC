@@ -1,7 +1,7 @@
 import { memo } from 'react';
 import { ChevronRight, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { ChatContentBlock, McpApprovalArgItem, McpApprovalMetadata } from '@opc/shared/domain';
+import type { ChatContentBlock, McpApprovalArgItem } from '@opc/shared/domain';
 import {
   findMcpConnectorById,
   findMcpConnectorByServerName,
@@ -68,26 +68,6 @@ const ACTION_LABEL_ZH: ReadonlyArray<readonly [RegExp, string]> = [
   [/update|edit|modify|patch|set|write/i, '修改内容'],
 ];
 
-function parseLegacyMcpTool(tool: string): { serverName: string; toolName: string } | null {
-  const match = /^mcp__([A-Za-z0-9_-]+)__(.+)$/.exec(tool);
-  if (!match) return null;
-  return { serverName: match[1]!, toolName: match[2]! };
-}
-
-function resolveMcpMeta(block: ApprovalBlock): McpApprovalMetadata | null {
-  if (block.mcp) return block.mcp;
-  const legacy = parseLegacyMcpTool(block.tool);
-  if (!legacy) return null;
-  const preset = findMcpConnectorByServerName(legacy.serverName);
-  return {
-    serverName: legacy.serverName,
-    ...(preset ? { connectorId: preset.id } : {}),
-    serviceTitle: preset?.nameZh ?? legacy.serverName,
-    toolName: legacy.toolName,
-    risk: preset?.approvalToolPatterns?.length ? ['guard'] : ['openWorld'],
-  };
-}
-
 function formatActionLabel(toolName: string, toolTitle: string | undefined, isZh: boolean): string {
   const trimmedTitle = toolTitle?.trim();
   if (trimmedTitle && trimmedTitle.toLowerCase() !== toolName.toLowerCase()) {
@@ -119,10 +99,10 @@ function selectDisplayArgs(args: readonly McpApprovalArgItem[] | undefined): Mcp
 
 /**
  * Checks whether an approval block represents an MCP tool permission request
- * (either via structured `block.mcp` metadata or a legacy `mcp__<server>__<tool>` name).
+ * via structured `block.mcp` metadata.
  */
 export function isMcpApprovalBlock(block: ApprovalBlock): boolean {
-  return Boolean(block.mcp) || block.tool.startsWith('mcp__');
+  return Boolean(block.mcp);
 }
 
 /**
@@ -144,7 +124,7 @@ export const McpApprovalCard = memo(function McpApprovalCard({
   const { t, i18n } = useTranslation();
   const isZh = i18n.language.toLowerCase().startsWith('zh');
 
-  const meta = resolveMcpMeta(block);
+  const meta = block.mcp;
   if (!meta) return null;
 
   const preset =

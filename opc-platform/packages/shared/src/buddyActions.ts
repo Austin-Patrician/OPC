@@ -214,7 +214,7 @@ export function resolveToolActionKind(
   if (
     normalized.startsWith('desktop_') ||
     normalized.startsWith('douyin_') ||
-    normalized.startsWith('mcp__') ||
+    normalized.startsWith('mcp_') ||
     normalized.startsWith('schedule_') ||
     normalized.startsWith('channel_')
   ) {

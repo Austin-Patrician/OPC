@@ -67,9 +67,9 @@ const DEFAULT_TTS_KEY = 'default.tts';
 const DEFAULT_DECISION_KEY = 'default.decision';
 const COMPACTION_KEY = 'compaction';
 const THINKING_KEY = 'default.thinking';
-/** Router 的思考档位单独一档；没配时默认 `'low'`（若全局更低则跟随全局）。 */
+/** Router 的思考档位单独一档；没配时默认 `'low'`（若全局为 `'off'` / `'minimal'` 则跟随全局）。 */
 const ROUTER_THINKING_KEY = 'default.router.thinking';
-const LOW_OR_BELOW_THINKING = new Set(['off', 'minimal']);
+const BELOW_LOW_THINKING = new Set(['off', 'minimal']);
 const WORDLESS_STARTER_REVISION_KEY = 'wordless.starterRevision';
 const AUTH_DEVICE_ID_KEY = 'auth.deviceId';
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -947,14 +947,14 @@ export class ModelConfigService {
 
   private defaultRouterThinking(): string {
     const globalLevel = this.getThinking();
-    return LOW_OR_BELOW_THINKING.has(globalLevel) ? globalLevel : 'low';
+    return BELOW_LOW_THINKING.has(globalLevel) ? globalLevel : 'low';
   }
 
   /**
    * Router 的思考档位。
    *
-   * 没单独配时默认 `'low'`（如果全局已经是 `'off'` 或 `'minimal'` 则取更低值），
-   * 避免日常分诊和闲聊在推理阶段白耗数秒延迟；用户可在设置里显式提高或关闭。
+   * 没单独配时默认 `'low'`（主流推理模型与中转 API 普遍接受的最低安全档位；若全局为 `'off'` / `'minimal'` 则跟随），
+   * 用户可在设置里显式调整任意档位。
    */
   getRouterThinking = (): string => {
     if (this.routerThinkingExplicitCache === undefined) {
@@ -1050,9 +1050,22 @@ export class ModelConfigService {
   setModelContext = (providerId: string, modelId: string, contextWindow: number): ProviderConfig[] => {
     const provider = this.repository.getProvider(providerId);
     if (!provider) throw new Error('未知 provider');
-    const models = provider.models.map((model) =>
-      model.id === modelId ? { ...model, contextWindow: clamp(contextWindow, 1024, 10_000_000) } : model,
-    );
+    const clamped = clamp(Math.round(contextWindow), 1024, 10_000_000);
+    const exists = provider.models.some((model) => model.id === modelId);
+    const models = exists
+      ? provider.models.map((model) =>
+          model.id === modelId ? { ...model, contextWindow: clamped } : model,
+        )
+      : [
+          ...provider.models,
+          {
+            id: modelId,
+            name: modelId,
+            capability: 'chat' as const,
+            api: provider.api,
+            contextWindow: clamped,
+          },
+        ];
     this.repository.saveModels(providerId, models);
     this.invalidateLiveModels();
     return this.listProviders();

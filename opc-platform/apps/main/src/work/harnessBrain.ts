@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import {
   DEFAULT_COMPACTION_SETTINGS,
@@ -5,12 +6,10 @@ import {
   type ChatAttachmentRef,
   type CompactionSettings,
   type ModelRef,
-  type TaskContract,
   type WorkTask,
 } from '@opc/shared/domain';
 import type { Context } from '@earendil-works/chord/context';
 import {
-  AgentDoc,
   type ContextEdit,
   type Conversation,
   type ConversationId,
@@ -31,8 +30,6 @@ import { runtimeIdentityFor, type RuntimeIdentity } from './runtimeIdentity';
 import { registerTraceRecorder, type TraceRecorder } from './trace';
 import { childStatusLabel } from './children';
 import {
-  buildCrossTurnImageEvictionEdits,
-  capWorkerThinkingLevel,
   estimateActiveContextTokens,
   PIVOT_COMPACT_TOKENS,
 } from './contextHygiene';
@@ -54,141 +51,29 @@ export const WORKER_ROLE_SECTION = [
   '1. **按契约交付**：严格按交付契约目标与输出要求完成工作，不要为了满足系统要求创建无关文件；在同一工作区内可增量迭代并保留先前有用产物。',
   '2. **离线自检**：用 `bash` 做离线检查（例如 `node --check server.js`）；**不要**启动长驻服务、不要访问网络——沙箱会阻断出网，系统会在沙箱外运行真实验收。',
   '3. **最短路径直出**：确认无误后立即结束（若要求文本回答，把结论直接写在最终回答里）。声明文件输出时直接写入目标工作区相对路径，大文件/脚本请分步落盘避免单次输出超长截断。已有专用生成工具（`generate_image` / `generate_video` / `text_to_speech`）时，直接一步传入目标工作区相对路径生成；落盘成功后立即结束汇报，不要再 `read` 大图自检，也不要写额外脚本重复核验或格式转换。',
-  '4. **工具边界与止损**：可用工具仅限当前已挂载工具与 `tool_search`；严禁用 `bash` 翻查 OPC 程序目录、数据库或扫描本机端口去寻找工具。若缺少所需能力或同一方向连续失败 2 次，立即如实汇报或改换思路，禁止无意义空转。',
+  '4. **工具边界与止损**：可用工具仅限当前已挂载工具（外部 MCP 服务通过 `mcp_discover` / `mcp_call` / `mcp_read_resource` 调用）；严禁用 `bash` 翻查 OPC 程序目录、数据库或扫描本机端口去寻找工具。若缺少所需能力或同一方向连续失败 2 次，立即如实汇报或改换思路，禁止无意义空转。',
   '5. **合并批量调用、禁止串行空转**：彼此独立的多个文件写入（`write`）、生图（`generate_image`）、检索（`web_search({ queries })` / `web_read({ urls })`）或检查命令务必在同一回合并发调用或合并进单个脚本/批量调用，禁止拆成多轮逐个串行；确需视觉自检多页成品（如 PPT/PDF 预览）时，先用脚本把多页拼成 1 张 1600px 宽的 JPEG 拼图再 `read` 1 次，禁止逐页反复 `read` 多张高分辨率 PNG。',
 ].join('\n');
 
-const SKILL_MANAGEMENT_TOOLS = [
-  'save_skill',
-  'prepare_skill_update',
-  'list_installable_skills',
-  'install_skill',
-] as const;
-
-const MAX_PRELOAD_MCP_SERVER_TOOLS = 16;
-
-function sanitizeMcpToken(raw: string): string {
-  return raw.trim().toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
-}
-
-/**
- * Extracts explicit MCP server hints from `contract.toolHints` (e.g. `mcp:notion`)
- * so background-connecting MCP servers can be awaited on demand before Turn 0.
- */
-export function extractMcpHints(contract: Pick<TaskContract, 'toolHints'> | undefined): string[] {
-  if (!contract?.toolHints?.length) return [];
-  const servers: string[] = [];
-  for (const raw of contract.toolHints) {
-    const trimmed = raw.trim().toLowerCase();
-    if (!trimmed) continue;
-    if (trimmed.startsWith('mcp:')) {
-      const name = trimmed.slice(4).trim();
-      if (name) servers.push(name);
-    } else if (trimmed.startsWith('mcp__')) {
-      const rest = trimmed.slice(5);
-      const sep = rest.indexOf('__');
-      const name = sep > 0 ? rest.slice(0, sep) : rest;
-      if (name) servers.push(name);
-    }
-  }
-  return [...new Set(servers)];
-}
-
-/**
- * Deterministically selects deferred tools to pre-activate at Turn 0 (before the
- * first LLM call) based on Router `contract.toolHints` and unambiguous domain
- * signals, eliminating the cold `tool_search` turn and mid-conversation tool list
- * mutation (which would otherwise bust OpenAI-compatible prefix caches).
- */
-export function resolvePreloadedToolNames(
-  contract: Pick<TaskContract, 'objective' | 'deliverable' | 'toolHints'> | undefined,
-  deferredTools: readonly string[],
-): string[] {
-  if (!contract || deferredTools.length === 0) return [];
-  const deferredSet = new Set(deferredTools);
-  const selected = new Set<string>();
-
-  const addPrefix = (prefix: string) => {
-    for (const name of deferredTools) {
-      if (name.startsWith(prefix)) selected.add(name);
-    }
-  };
-  const addExact = (names: readonly string[]) => {
-    for (const name of names) {
-      if (deferredSet.has(name)) selected.add(name);
-    }
-  };
-
-  for (const rawHint of contract.toolHints ?? []) {
-    const hint = rawHint.trim().toLowerCase();
-    if (!hint) continue;
-    if (deferredSet.has(rawHint.trim())) {
-      selected.add(rawHint.trim());
-      continue;
-    }
-    if (hint === 'browser' || hint.startsWith('browser_')) {
-      addPrefix('browser_');
-    } else if (hint === 'desktop' || hint.startsWith('desktop_')) {
-      addPrefix('desktop_');
-    } else if (hint === 'douyin' || hint.startsWith('douyin_')) {
-      addPrefix('douyin_');
-    } else if (hint === 'github' || hint.startsWith('github_')) {
-      addPrefix('github_');
-    } else if (hint === 'video' || hint === 'generate_video') {
-      addExact(['generate_video']);
-    } else if (hint === 'speech' || hint === 'audio' || hint === 'tts' || hint === 'asr') {
-      addExact(['transcribe_audio', 'text_to_speech']);
-    } else if (hint === 'ocr' || hint === 'ocr_image') {
-      addExact(['ocr_image']);
-    } else if (hint === 'decide' || hint === 'decision') {
-      addExact(['decide']);
-    } else if (hint === 'crawl' || hint === 'web_crawl') {
-      addExact(['web_crawl', 'web_crawl_status']);
-    } else if (hint === 'skills' || hint === 'skill-author' || hint === 'skill-install') {
-      addExact(SKILL_MANAGEMENT_TOOLS);
-    } else if (hint.startsWith('mcp:') || hint.startsWith('mcp__')) {
-      const serverName = hint.startsWith('mcp:')
-        ? sanitizeMcpToken(hint.slice(4))
-        : sanitizeMcpToken(hint.slice(5).split('__')[0] ?? '');
-      if (serverName) {
-        const prefix = `mcp__${serverName}__`;
-        const matches = deferredTools.filter((name) => name.toLowerCase().startsWith(prefix));
-        if (matches.length > 0 && matches.length <= MAX_PRELOAD_MCP_SERVER_TOOLS) {
-          for (const name of matches) selected.add(name);
-        }
-      }
-    }
-  }
-
-  // High-precision deterministic fallback when Router omitted toolHints.
-  const text = `${contract.objective ?? ''}\n${contract.deliverable ?? ''}`;
-  if (/github\.com\/|\bgithub\b|\bPR\s*#\d+|\bPull Request\b|\bActions\s*CI\b/i.test(text)) {
-    addPrefix('github_');
-  }
-  if (/抖音|\bdouyin\b/i.test(text)) {
-    addPrefix('douyin_');
-  }
-  if (/生成视频|制作视频|做个视频|video\s+clip|text-to-video|image-to-video/i.test(text)) {
-    addExact(['generate_video']);
-  }
-  if (/配音|旁白|语音合成|朗读|转写音频|音频转文字|语音转文字/i.test(text)) {
-    addExact(['transcribe_audio', 'text_to_speech']);
-  }
-  if (/安装技能|创建技能|保存技能|更新技能|skill-creator|skill-installer/i.test(text)) {
-    addExact(SKILL_MANAGEMENT_TOOLS);
-  }
-  if (/打开浏览器|真实浏览器|网页里操作|在浏览器中|扫码登录/i.test(text)) {
-    addPrefix('browser_');
-  }
-  if (/桌面应用|操作桌面|电脑应用|微信桌面|飞书客户端/i.test(text)) {
-    addPrefix('desktop_');
-  }
-
-  return [...selected];
-}
-
 function isPerfDebugEnabled(): boolean {
   return process.env.OPC_DEBUG_PERF === '1' || process.env.OPC_DEBUG_CACHE === '1';
+}
+
+function sha16(value: string): string {
+  return createHash('sha256').update(value).digest('hex').slice(0, 16);
+}
+
+function workerStandingContextBlock(task: Pick<WorkTask, 'memoryCore' | 'facts'>): string {
+  const parts: string[] = [];
+  if (task.memoryCore?.trim()) {
+    parts.push(`用户环境、习惯与长期铁律（必须遵守）：\n${task.memoryCore.trim()}`);
+  }
+  if (task.facts && task.facts.length > 0) {
+    parts.push(
+      `工作台的规定（必须遵守，优先级高于你的习惯）：\n${task.facts.map((fact) => `- ${fact.statement}`).join('\n')}`,
+    );
+  }
+  return parts.join('\n\n');
 }
 
 export interface HarnessBrainDeps {
@@ -196,8 +81,6 @@ export interface HarnessBrainDeps {
   harnessFor: (identity: RuntimeIdentity) => Promise<{
     harness: Harness;
     scopeKey?: string;
-    deferredToolNames?: () => string[];
-    ensureMcpReady?: (queryOrServer?: string) => Promise<boolean>;
     bootMs?: number;
     mcpMountMs?: number;
   }>;
@@ -283,6 +166,8 @@ export class HarnessBrain implements TaskBrain {
   private readonly conversations = new Map<string, Conversation>();
   /** Work task id -> durable task id so task completion releases cached handles cleanly. */
   private readonly durableIdByTask = new Map<string, string>();
+  /** Last injected standing memory+facts hash per Worker conversation id (for warm delta sync). */
+  private readonly standingHashByConversation = new Map<string, string>();
   private static readonly MAX_CACHED_CONVERSATIONS = 32;
 
   constructor(private readonly deps: HarnessBrainDeps) {}
@@ -299,6 +184,7 @@ export class HarnessBrain implements TaskBrain {
   clearConversations = (): void => {
     this.conversations.clear();
     this.durableIdByTask.clear();
+    this.standingHashByConversation.clear();
   };
 
   /**
@@ -444,24 +330,7 @@ export class HarnessBrain implements TaskBrain {
     const harnessReadyMs = Date.now() - executeStartedAt;
     const ctx = await this.deps.context();
     const configuredThinking = this.deps.thinking() || 'medium';
-    const cappedThinking = capWorkerThinkingLevel(configuredThinking, {
-      uncap: process.env.OPC_WORKER_THINKING_UNCAP === '1',
-    });
-    const effectiveThinkingLevel = feedback?.truncatedNoTools ? 'low' : cappedThinking;
-
-    const effectiveContract = task.contract ?? {
-      objective: task.brief,
-      deliverable: task.deliverableSpec,
-      outputs: [],
-    };
-    const mcpHints = extractMcpHints(effectiveContract);
-    if (mcpHints.length > 0 && harnessResult.ensureMcpReady) {
-      await harnessResult.ensureMcpReady(mcpHints.join(' ')).catch(() => false);
-    }
-    const preloadedTools = resolvePreloadedToolNames(
-      effectiveContract,
-      harnessResult.deferredToolNames?.() ?? [],
-    );
+    const effectiveThinkingLevel = feedback?.truncatedNoTools ? 'low' : configuredThinking;
 
     const callStartedAt = Date.now();
     let conversation = durableTaskId ? this.conversations.get(durableTaskId) : undefined;
@@ -503,25 +372,6 @@ export class HarnessBrain implements TaskBrain {
         )
         .catch(() => undefined);
     }
-    if (conversation && reusedWarmConversation && preloadedTools.length > 0 && typeof conversation.commit === 'function') {
-      await conversation
-        .commit(async (tx) => {
-          if (typeof (tx as { doc?: unknown }).doc !== 'function') return;
-          const state = await tx.doc(AgentDoc, conversation!.id);
-          if (Array.isArray(state.modelTools)) {
-            const next = [...state.modelTools];
-            for (const name of preloadedTools) {
-              if (!next.includes(name)) next.push(name);
-            }
-            state.modelTools = next;
-            return;
-          }
-          const remove = (state.modelTools?.remove ?? []).filter((name) => !preloadedTools.includes(name));
-          const add = [...new Set([...(state.modelTools?.add ?? []), ...preloadedTools])];
-          state.modelTools = { ...(remove.length > 0 ? { remove } : {}), add };
-        }, ctx)
-        .catch(() => undefined);
-    }
     if (!conversation) {
       const persistent = Boolean(task.workerId && this.deps.onWorkerConversation);
       conversation = await harness.createConversation(
@@ -539,15 +389,6 @@ export class HarnessBrain implements TaskBrain {
             thinkingLevel: effectiveThinkingLevel as never,
             cwd: workspaceDir,
           },
-          ...(preloadedTools.length > 0
-            ? {
-                init: async (tx, convId) => {
-                  if (typeof (tx as { doc?: unknown }).doc !== 'function') return;
-                  const state = await tx.doc(AgentDoc, convId);
-                  state.modelTools = { add: [...preloadedTools] };
-                },
-              }
-            : {}),
         },
         ctx,
       );
@@ -569,32 +410,12 @@ export class HarnessBrain implements TaskBrain {
     }
 
     // Record pre-turn checkpoint entry id so a future pivot can cleanly prune this turn.
-    // On warm reuse, also evict previous turns' inline tool images and compact oversized pivots.
+    // Historical entries stay strictly append-only (tool image pruning runs non-destructively
+    // per request in `opc.context-hygiene` so warm KV prefixes are never invalidated).
     if (typeof conversation.context === 'function') {
       let checkpointView = await conversation.context(ctx).catch(() => undefined);
       if (reusedWarmConversation && checkpointView) {
         let contextMutated = false;
-        const evictEdits = buildCrossTurnImageEvictionEdits(checkpointView);
-        if (evictEdits.length > 0 && typeof conversation.submit === 'function') {
-          const eviction = await conversation
-            .submit(
-              {
-                type: 'write',
-                entry: {
-                  kind: 'opc.image_evict',
-                  data: { reason: task.turnMode ?? 'reuse', count: evictEdits.length, at: Date.now() },
-                  edits: evictEdits,
-                },
-              } as never,
-              ctx,
-            )
-            .catch(() => undefined);
-          if (eviction && typeof eviction.wait === 'function') {
-            await eviction.wait(ctx).catch(() => undefined);
-          }
-          contextMutated = true;
-          log(`已从热上下文卸载上一轮 ${evictEdits.length} 张历史图片以降低请求体积`);
-        }
 
         if (!feedback && typeof conversation.compact === 'function') {
           const compaction = this.deps.compaction?.() ?? DEFAULT_COMPACTION_SETTINGS;
@@ -619,7 +440,9 @@ export class HarnessBrain implements TaskBrain {
               : '保留关键结论、当前工作区产物路径和未完成事项，压缩冗长的历史工具输出。';
             try {
               const compactTaskId = await conversation.compact(instructions, ctx);
-              if (compactTaskId && typeof harness.waitForTask === 'function') {
+              // Block Turn 0 ONLY for explicit `pivot` (discarding an aborted route);
+              // routine `append` compaction runs asynchronously in pi-durable without stalling Turn 0 for up to 45s.
+              if (shouldCompactPivot && compactTaskId && typeof harness.waitForTask === 'function') {
                 let timer: ReturnType<typeof setTimeout> | undefined;
                 await Promise.race([
                   harness.waitForTask(compactTaskId, ctx).catch(() => undefined),
@@ -629,12 +452,12 @@ export class HarnessBrain implements TaskBrain {
                 ]).finally(() => {
                   if (timer !== undefined) clearTimeout(timer);
                 });
+                contextMutated = true;
               }
-              contextMutated = true;
               log(
                 shouldCompactPivot
                   ? `转向（pivot）前已自动压缩旧上下文（约 ${estTokens} tokens）`
-                  : `上下文已达 ${estTokens} tokens，续跑前已自动压缩历史消息`,
+                  : `上下文已达 ${estTokens} tokens，已异步启动后台压缩（不阻塞本轮续跑）`,
               );
             } catch {
               // Best-effort compaction must never block task execution.
@@ -717,9 +540,6 @@ export class HarnessBrain implements TaskBrain {
         ? `复用热上下文继续 pi 循环（${task.turnMode ?? 'append'}）：${model.providerId}/${model.modelId}（工作区 ${workspaceDir}）`
         : `交给 pi 循环：${model.providerId}/${model.modelId}（工作区 ${workspaceDir}）`,
     );
-    if (!feedback?.truncatedNoTools && cappedThinking !== configuredThinking.trim().toLowerCase()) {
-      log(`全局思考强度为 ${configuredThinking}，Worker 执行循环自动限制为 ${cappedThinking} 以控制多轮工具调用耗时`);
-    }
     if (feedback) {
       log(`修复上下文：${feedback.reason}`);
       if (feedback.truncatedNoTools) {
@@ -727,12 +547,26 @@ export class HarnessBrain implements TaskBrain {
       }
     }
 
+    const standingBlock = workerStandingContextBlock(promptTask);
+    const standingHash = standingBlock ? sha16(standingBlock) : '';
+    const convKey = `${scopeKey}:${String(conversation.id)}`;
+    const prevStandingHash = this.standingHashByConversation.get(convKey);
+    const standingChanged =
+      reusedWarmConversation &&
+      Boolean(standingBlock) &&
+      prevStandingHash !== undefined &&
+      prevStandingHash !== standingHash;
+
     const promptContent =
       reusedWarmConversation && feedback
         ? buildRetryFeedbackPrompt(promptTask, feedback)
         : reusedWarmConversation && (task.turnMode === 'append' || task.turnMode === 'pivot') && !feedback
-          ? buildDeltaPrompt(promptTask, missing)
+          ? buildDeltaPrompt(promptTask, missing, standingChanged ? standingBlock : undefined)
           : buildPrompt(promptTask, feedback, missing);
+
+    if (standingHash) {
+      this.standingHashByConversation.set(convKey, standingHash);
+    }
 
     this.live.set(task.id, conversation);
     try {
@@ -767,7 +601,7 @@ export class HarnessBrain implements TaskBrain {
         console.info(
           `[perf:worker] task=${task.id} scope=${scopeKey} ` +
             `harnessMs=${harnessReadyMs} prepMs=${submitStartedAt - executeStartedAt} ` +
-            `llmLoopMs=${Date.now() - submitStartedAt} preloaded=${preloadedTools.length} tools=${recordedTools}`,
+            `llmLoopMs=${Date.now() - submitStartedAt} tools=${recordedTools}`,
         );
       }
       const fallbackCost = calculateTokenCost(delta, this.deps.price(model));
@@ -905,7 +739,20 @@ export function buildPrompt(
   const objectiveText = contract.objective.trim();
   const briefText = task.brief.trim();
   const deliverableText = contract.deliverable.trim();
-  const lines = [
+  const lines: string[] = [];
+
+  // Place cross-task stable user/workspace standing blocks BEFORE task-specific contract
+  // details so Turn-0 messages maximize shared prefix caching across tasks.
+  if (task.memoryCore?.trim()) {
+    lines.push('用户环境、习惯与长期铁律（必须遵守）：', task.memoryCore.trim(), '');
+  }
+  if (task.facts && task.facts.length > 0) {
+    lines.push('工作台的规定（必须遵守，优先级高于你的习惯）：');
+    for (const fact of task.facts) lines.push(`- ${fact.statement}`);
+    lines.push('');
+  }
+
+  lines.push(
     `你要完成下面的交付契约。可以自由选择工具、文件和最终回答来完成，不要为了满足系统要求创建无关文件。`,
     '',
     `任务：${task.title}`,
@@ -915,7 +762,7 @@ export function buildPrompt(
       ? [`交付物：${contract.deliverable}`]
       : []),
     '输出：',
-  ];
+  );
 
   for (const output of contract.outputs) {
     lines.push(
@@ -992,18 +839,9 @@ export function buildPrompt(
     for (const entry of steers) lines.push(`- ${entry.note}`);
   }
 
-  if (task.memoryCore?.trim()) {
-    lines.push('', '用户环境、习惯与长期铁律（必须遵守）：', task.memoryCore.trim());
-  }
-
   if (task.memoryPlaybook && task.memoryPlaybook.length > 0) {
     lines.push('', '历史避坑提醒（动手前务必先核对，避免重复踩坑）：');
     for (const tip of task.memoryPlaybook) lines.push(`- ${tip}`);
-  }
-
-  if (task.facts && task.facts.length > 0) {
-    lines.push('', '工作台的规定（必须遵守，优先级高于你的习惯）：');
-    for (const fact of task.facts) lines.push(`- ${fact.statement}`);
   }
 
   if (task.memoryTopics && task.memoryTopics.length > 0) {
@@ -1084,6 +922,7 @@ export function buildRetryFeedbackPrompt(task: WorkTask, feedback: AcceptanceFee
 export function buildDeltaPrompt(
   task: WorkTask,
   missingAttachments: ReadonlyArray<{ name: string; path: string; reason: string }> = [],
+  standingUpdate?: string,
 ): string {
   const contract = task.contract ?? {
     objective: task.brief,
@@ -1094,12 +933,16 @@ export function buildDeltaPrompt(
     task.turnMode === 'pivot'
       ? '用户调整了方向（已清理上一轮跑偏尝试，请保留工作区中仍有用的部分并按新方向继续）：'
       : '用户基于你当前的工作区和成果提出了增量要求（直接在此基础上修改/追加即可，无需从头推倒）：';
-  const lines = [
+  const lines: string[] = [];
+  if (standingUpdate?.trim()) {
+    lines.push('[上下文更新]', standingUpdate.trim(), '');
+  }
+  lines.push(
     header,
     '',
     `新指令：${contract.objective}`,
     ...(contract.deliverable && contract.deliverable !== contract.objective ? [`期望交付：${contract.deliverable}`] : []),
-  ];
+  );
   if (contract.outputs.length > 0) {
     lines.push('更新后的输出要求：');
     for (const output of contract.outputs) {

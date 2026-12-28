@@ -102,12 +102,24 @@ describe('createSandboxExtension', () => {
       windowsShellMode: () => 'ask',
       authorizeShell: askAuth,
     });
-    expect(askHook(makeCall('3', 'bash', { command: 'python scripts/build.py' }), api, {})?.block).toContain('按任务审批');
+    expect(askHook(makeCall('3', 'bash', { command: 'python scripts/build.py' }), api, {})?.block).toContain('审批');
     expect(askAuth).toHaveBeenCalledTimes(1);
 
     allowed = true;
     expect(askHook(makeCall('4', 'bash', { command: 'python scripts/build.py' }), api, {})).toBeUndefined();
     expect(askAuth).toHaveBeenCalledTimes(2);
+
+    // safe-auto auto-allows safe workspace commands without approval, while prompting on risky/out-of-workspace commands
+    const safeAutoAuth = vi.fn(() => false);
+    const safeAutoHook = hookOf({
+      backend: winBackend,
+      windowsShellMode: () => 'safe-auto',
+      authorizeShell: safeAutoAuth,
+    });
+    expect(safeAutoHook(makeCall('5', 'bash', { command: 'python scripts/build.py inputs/data.csv' }), api, {})).toBeUndefined();
+    expect(safeAutoAuth).not.toHaveBeenCalled();
+    expect(safeAutoHook(makeCall('6', 'bash', { command: 'rm -rf C:\\Windows\\Temp\\x' }), api, {})?.block).toContain('审批');
+    expect(safeAutoAuth).toHaveBeenCalledTimes(1);
   });
 
   it('isolates workspaces by scopeKey when concurrent Workers share the same numeric conversationId', () => {

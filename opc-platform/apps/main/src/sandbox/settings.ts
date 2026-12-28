@@ -9,11 +9,13 @@ import { detectBackend } from './detect';
 const KEY = 'sandbox.shellExecution';
 
 export const DEFAULT_SHELL_EXECUTION_SETTINGS: ShellExecutionSettings = {
-  windowsMode: 'ask',
+  windowsMode: 'safe-auto',
 };
 
 function normalizeMode(value: unknown): WindowsShellMode {
-  return value === 'auto' || value === 'disabled' ? value : 'ask';
+  return value === 'safe-auto' || value === 'ask' || value === 'auto' || value === 'disabled'
+    ? value
+    : 'safe-auto';
 }
 
 /**

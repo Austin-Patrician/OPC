@@ -1,6 +1,48 @@
 import type { CatalogModel, CatalogProvider, ProviderConfig } from '@opc/shared/domain';
 import { WORDLESS_PROVIDER_ID, isLlmProvider } from '@opc/shared/domain';
 
+export const MIN_CONTEXT_WINDOW_TOKENS = 1_024;
+export const MAX_CONTEXT_WINDOW_TOKENS = 10_000_000;
+
+/**
+ * Parses user-entered context window values in either raw tokens (`128000`, `262,144`)
+ * or shorthand (`128K`, `256k`, `1M`, `1.05M`), returning an integer token count within
+ * `[1024, 10_000_000]` or `null` when invalid.
+ */
+export function parseContextWindowInput(raw: string): number | null {
+  const cleaned = raw.trim().replace(/[,\s_]+/g, '');
+  if (!cleaned) return null;
+  const match = /^(\d+(?:\.\d+)?)([kKmM])?$/.exec(cleaned);
+  if (!match) return null;
+  const base = Number(match[1]);
+  if (!Number.isFinite(base) || base <= 0) return null;
+  const suffix = match[2]?.toLowerCase();
+  const multiplier = suffix === 'm' ? 1_000_000 : suffix === 'k' ? 1_000 : 1;
+  const tokens = Math.round(base * multiplier);
+  if (!Number.isFinite(tokens) || tokens < MIN_CONTEXT_WINDOW_TOKENS || tokens > MAX_CONTEXT_WINDOW_TOKENS) {
+    return null;
+  }
+  return tokens;
+}
+
+/**
+ * Losslessly formats a stored context window token count for the inline table input:
+ * round decimal multiples use compact `K`/`M` suffixes (`128K`, `1M`, `1.05M`), while
+ * exact power-of-two values (`131072`, `262144`, `1048576`) stay exact so blur + save
+ * never silently truncates tokens.
+ */
+export function formatContextWindowInput(tokens: number | undefined): string {
+  if (!tokens || !Number.isFinite(tokens) || tokens <= 0) return '';
+  const rounded = Math.round(tokens);
+  if (rounded >= 1_000_000 && rounded % 10_000 === 0) {
+    return `${(rounded / 1_000_000).toFixed(rounded % 1_000_000 === 0 ? 0 : 2).replace(/\.?0+$/, '')}M`;
+  }
+  if (rounded >= 1_000 && rounded % 1_000 === 0) {
+    return `${rounded / 1_000}K`;
+  }
+  return String(rounded);
+}
+
 /** Fallback group for providers pi ships but the design catalogue has no entry for. */
 export const OTHER_GROUP = { id: 'other', label: '其他' };
 
@@ -57,8 +99,22 @@ export function buildLlmProviders(
     const storedById = new Map((stored?.models ?? []).map((model) => [model.id, model]));
     const catalogIds = new Set(entry.models.map((model) => model.id));
     const catalogModels = entry.models.map<CatalogModel>((model) => {
-      const overrideApi = storedById.get(model.id)?.api;
-      return overrideApi && overrideApi !== model.api ? { ...model, api: overrideApi } : model;
+      const storedModel = storedById.get(model.id);
+      if (!storedModel) return model;
+      const overrideApi =
+        storedModel.api && storedModel.api !== model.api ? storedModel.api : undefined;
+      const overrideContext =
+        typeof storedModel.contextWindow === 'number' &&
+        storedModel.contextWindow > 0 &&
+        storedModel.contextWindow !== model.contextWindow
+          ? storedModel.contextWindow
+          : undefined;
+      if (!overrideApi && !overrideContext) return model;
+      return {
+        ...model,
+        ...(overrideApi ? { api: overrideApi } : {}),
+        ...(overrideContext ? { contextWindow: overrideContext } : {}),
+      };
     });
     const extra = (stored?.models ?? [])
       .filter((model) => !catalogIds.has(model.id))

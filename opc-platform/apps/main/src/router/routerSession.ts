@@ -9,6 +9,7 @@ import {
   type RouterContextStats,
 } from "@opc/shared/domain";
 import { diffCostBreakdown, diffTokenDetails } from "../work/usage";
+import { estimateActiveContextTokens } from "../work/contextHygiene";
 
 export const ROUTER_COMPACT_INSTRUCTIONS = [
   "你正在压缩常驻 Personal Agent Router 的控制面上下文。",
@@ -93,13 +94,6 @@ export interface RouterSessionDeps {
   onContextStats?: (stats: RouterContextStats) => void;
 }
 
-interface RecordedTurnRange {
-  threadIds: Set<string>;
-  fromEntryId: EntryId;
-  toEntryId: EntryId;
-  collapsed: boolean;
-}
-
 export class RouterSession {
   private conversation: Conversation | null = null;
   /** Share the first root creation across simultaneous deliveries. */
@@ -115,8 +109,6 @@ export class RouterSession {
     hiddenKey: string;
   } | null = null;
   private activeTurnBaselineId: EntryId | null = null;
-  private activeTurnThreadIds = new Set<string>();
-  private readonly turnRanges: RecordedTurnRange[] = [];
   private prunedCount = 0;
   private compacting = false;
   private aborting = false;
@@ -132,10 +124,19 @@ export class RouterSession {
 
   constructor(private readonly deps: RouterSessionDeps) {}
 
-  /** Records that the current Router turn interacted with a thread (for later collapse). */
-  noteThreadTouched(threadId: string): void {
-    if (threadId) this.activeTurnThreadIds.add(threadId);
-  }
+  /**
+   * Returns a stable key identifying the current conversation baseline epoch
+   * (`"empty"` before the first turn lands, or `"<conversationId>:<headId>"` once
+   * entries exist). Changes automatically after `/reset` or full `compaction`.
+   */
+  activeBaselineKey = async (): Promise<string> => {
+    const conversation = await this.ensure();
+    const context = await this.deps.context();
+    const view = await this.readContext(conversation, context);
+    if (!view || view.entries.length === 0) return "empty";
+    const headId = view.head?.id !== undefined ? String(view.head.id) : "0";
+    return `${String(conversation.id)}:${headId}`;
+  };
 
   /** 有活正在想。tick 看到它为 true 就不必着急。 */
   get busy(): boolean {
@@ -186,7 +187,7 @@ export class RouterSession {
   private async reconfigure(conversation: Conversation): Promise<void> {
     const model = this.deps.model();
     if (!model) return;
-    const thinkingLevel = this.deps.thinking() ?? "medium";
+    const thinkingLevel = this.deps.thinking() ?? "low";
     const cwd = this.deps.cwd();
     const hidden = this.deps.hiddenTools?.() ?? [];
     const hiddenKey = hidden.map((tool) => tool.name).join(",");
@@ -202,14 +203,18 @@ export class RouterSession {
     }
     const context = await this.deps.context();
     try {
+      const modelToolsChange =
+        hidden.length > 0
+          ? { remove: hidden }
+          : this.deps.hiddenTools
+            ? null
+            : undefined;
       await conversation.configure(
         {
           model: { provider: model.providerId, modelId: model.modelId },
           thinkingLevel: thinkingLevel as never,
           cwd,
-          ...(this.deps.hiddenTools
-            ? { modelTools: hidden.length > 0 ? { remove: hidden } : null }
-            : {}),
+          ...(modelToolsChange !== undefined ? { modelTools: modelToolsChange } : {}),
         } as never,
         context as never,
       );
@@ -251,7 +256,6 @@ export class RouterSession {
         ? await usageReader(context as never)
         : null;
       const callStartedAt = Date.now();
-      this.activeTurnThreadIds = new Set<string>();
       // pi-durable already publishes throttled generation partials in pi.live.
       // Watch that document instead of opening a second model request or writing
       // one chat row per token.
@@ -399,7 +403,6 @@ export class RouterSession {
           finalAnswerText = emittedText;
         }
         this.lastError = null;
-        await this.recordCompletedTurnRange(conversation, context);
         this.deps.onTurn?.({
           ok: true,
           ...(extracted?.stopReason ? { stopReason: extracted.stopReason } : {}),
@@ -454,68 +457,6 @@ export class RouterSession {
     }
   };
 
-  /**
-   * Collapses completed/aborted thread turns in Router's active context into a
-   * single concise tombstone so finished threads stop polluting the window.
-   */
-  collapseThreadTurns = async (
-    threadId: string,
-    summary: string,
-    options?: { minUsageRatio?: number },
-  ): Promise<number> => {
-    const conversation = this.conversation;
-    if (!conversation || this.pending > 0) return 0;
-    if (
-      options?.minUsageRatio !== undefined &&
-      this.lastStats.usageRatio < options.minUsageRatio
-    ) {
-      return 0;
-    }
-    const targets = this.turnRanges.filter(
-      (range) => !range.collapsed && range.threadIds.size === 1 && range.threadIds.has(threadId),
-    );
-    if (targets.length === 0) return 0;
-    const context = await this.deps.context();
-    const view = await this.readContext(conversation, context);
-    if (!view) return 0;
-
-    const edits: ContextEdit[] = [];
-    let replacedFirst = false;
-    const cleanSummary = summary.replace(/\s+/g, " ").trim().slice(0, 160);
-    for (const range of targets) {
-      for (const entry of view.entries) {
-        if (Number(entry.id) <= Number(range.fromEntryId) || Number(entry.id) > Number(range.toEntryId)) {
-          continue;
-        }
-        if (entry.kind === "pi.system" || entry.kind === "pi.system_patch" || entry.kind === "pi.compaction" || entry.kind === "pi.reset") {
-          continue;
-        }
-        if (!replacedFirst) {
-          replacedFirst = true;
-          edits.push({
-            target: entry.id,
-            action: "replace",
-            messages: [
-              {
-                role: "user",
-                content: `[已完成工作线 ${threadId} 折叠摘要] ${cleanSummary || "已结束"}`,
-                timestamp: Date.now(),
-              } as never,
-            ],
-          });
-        } else {
-          edits.push({ target: entry.id, action: "omit" });
-        }
-      }
-      range.collapsed = true;
-    }
-
-    if (edits.length === 0) return 0;
-    await this.submitPruneEdits(conversation, context, edits, { reason: "thread_collapse", threadId });
-    await this.refreshStats(conversation, context).catch(() => undefined);
-    return edits.length;
-  };
-
   /** Returns live Router context window health statistics. */
   contextStats = async (): Promise<RouterContextStats> => {
     const conversation = this.conversation;
@@ -561,7 +502,7 @@ export class RouterSession {
       handoff?.trim() || "用户主动清理了当前对话上下文并开启新的焦点。之前的历史记录已归档，如需查证可按需使用 recall 或 recall_memory。",
       context as never,
     );
-    this.turnRanges.length = 0;
+    this.lastConfigured = null;
     await this.refreshStats(conversation, context).catch(() => undefined);
     return { ok: true };
   };
@@ -641,19 +582,6 @@ export class RouterSession {
     return undefined;
   }
 
-  private async recordCompletedTurnRange(conversation: Conversation, context: unknown): Promise<void> {
-    if (this.activeTurnBaselineId === null || this.activeTurnThreadIds.size === 0) return;
-    const endId = await this.tailEntryId(conversation, context);
-    if (endId === null || Number(endId) <= Number(this.activeTurnBaselineId)) return;
-    this.turnRanges.push({
-      threadIds: new Set(this.activeTurnThreadIds),
-      fromEntryId: this.activeTurnBaselineId,
-      toEntryId: endId,
-      collapsed: false,
-    });
-    if (this.turnRanges.length > 60) this.turnRanges.shift();
-  }
-
   private async pruneEntriesAfter(
     conversation: Conversation,
     context: unknown,
@@ -718,7 +646,7 @@ export class RouterSession {
   private async refreshStats(conversation: Conversation, context: unknown): Promise<RouterContextStats> {
     const view = await this.readContext(conversation, context);
     const contextWindow = this.resolveContextWindow();
-    const estimatedTokens = view ? estimateMessagesTokens(view.messages) : 0;
+    const estimatedTokens = view ? estimateActiveContextTokens(view) : 0;
     const stats: RouterContextStats = {
       estimatedTokens,
       contextWindow,
@@ -748,19 +676,6 @@ export class RouterSession {
       // Best-effort telemetry & soft compaction.
     }
   }
-}
-
-/** Rough conservative token estimator (~3 chars per token for mixed CJK/English). */
-export function estimateMessagesTokens(messages: readonly unknown[]): number {
-  let chars = 0;
-  for (const message of messages) {
-    try {
-      chars += JSON.stringify(message).length;
-    } catch {
-      chars += 64;
-    }
-  }
-  return Math.ceil(chars / 3);
 }
 
 /**

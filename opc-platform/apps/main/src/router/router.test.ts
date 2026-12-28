@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openCompanyDatabase, type CompanyDatabase } from '../data/companyDatabase';
 import { ThreadRepository } from '../data/threadRepository';
-import { Router, composeInput, threadKeyOf, type RouterDeps } from './router';
+import { Router, composeInput, isExplicitInterruptMessage, threadKeyOf, type RouterDeps } from './router';
 import { DEFAULT_INLINE_BUDGET, spillText } from './inline';
 import type { SemanticScreenResult, SemanticScreener } from './semanticGate';
 import type { ChatAttachmentRef, WorkReport } from '@opc/shared/domain';
@@ -288,12 +288,26 @@ describe('调度循环', () => {
     expect(composeInput([], [report])).toContain('· report · 任务 task-42 · 完成');
   });
 
-  it('要求 Router 核对执行体汇报，不把工具调用或未变化标题当成效果证据', () => {
-    const text = composeInput([], []);
-    expect(text).toContain('汇报非核验');
-    expect(text).toContain('recall task:<taskId>');
-    expect(text).toContain('标题未变不证按键无效');
-    expect(text).toContain('效果未确认');
+  it('在静态 router-role 系统段中要求 Router 核对执行体汇报，不在每轮 composeInput 中重复拼接', async () => {
+    const { createRouterTools } = await import('./routerTools');
+    const ext = createRouterTools({
+      openLine: () => ({ ok: true, threadId: 't', workerId: 'w', taskId: 'k' }),
+      reply: () => undefined,
+      recall: () => '',
+      lines: () => [],
+      steerLine: async () => ({ ok: true, live: 0, queued: 0 }),
+      askUser: () => ({ ok: true }),
+      closeLine: () => ({ ok: true }),
+      remember: async () => ({ ok: true }),
+      forget: async () => ({ ok: true }),
+      recallMemory: async () => ({ ok: true, items: [] }),
+    });
+    const roleSection = String(await ext.sections?.find((s) => s.key === 'router-role')?.render({} as never, {} as never) ?? '');
+    expect(roleSection).toContain('汇报非核验');
+    expect(roleSection).toContain('recall task:<taskId>');
+    expect(roleSection).toContain('标题未变不证按键无效');
+    expect(roleSection).toContain('效果未确认');
+    expect(composeInput([], [])).toBe('');
   });
 
   it('执行体汇报附带的强类型 result.blocks 原样经 deliver context.resultBlocks 透传（不经文本转义）', async () => {
@@ -460,36 +474,6 @@ describe('语义门（§3.1 Slow Path 的前半）', () => {
   });
 });
 
-/**
- * 常驻层（`07-memory.md` 的 L0）。
- *
- * 它要证明的不是"能放进去"，是**每一轮都在**——不管这一轮的事件是什么。这就是
- * 公理 A4：必须每轮生效的东西不能依赖模型主动去取。
- */
-describe('常驻约束', () => {
-  it('每一轮都在输入里，和这一轮发生了什么无关', async () => {
-    const { router, delivered } = make({ standing: () => ['称呼用「你」', '回答不要客套'] });
-    threads.enqueueEvent({ source: 'im', kind: 'user_message', payload: { text: '这个文件怎么回事' } });
-
-    await router.tick();
-
-    expect(delivered[0]).toContain('用户要求过、一直有效的（2 条');
-    expect(delivered[0]).toContain('称呼用「你」');
-    expect(delivered[0]).toContain('回答不要客套');
-  });
-
-  it('和"工作台的规矩"分开列：一个是人写的，一个是从使用里学的', async () => {
-    const text = composeInput([], [], ['文档放 README 里就够了'], ['回答不要客套']);
-    expect(text).toContain('工作台的规矩（1');
-    expect(text).toContain('用户要求过、一直有效的（1 条');
-  });
-
-  it('没有常驻约束时不留空标题', () => {
-    const text = composeInput([], [], ['文档放 README 里就够了']);
-    expect(text).not.toContain('用户要求过');
-  });
-});
-
 describe('上下文打包（Inline & Spill）', () => {
   it('短内容全放进去，长内容给摘要并留 recall 入口', () => {
     expect(spillText('短', 'recall x', 600)).toBe('短');
@@ -590,10 +574,27 @@ describe('上下文打包（Inline & Spill）', () => {
     expect(text).toContain('recall evt-2');
   });
 
-  it('工作台的规矩每轮都带进来——规矩只有干活的人知道是不够的', () => {
-    const text = composeInput([], [], ['文档放 README 里就够了', '别单开 wiki']);
-    expect(text).toContain('工作台的规矩（2');
-    expect(text).toContain('别单开 wiki');
+  it('支持在输入顶部附加本轮自动召回的相关记忆片段，且不重复拼接静态系统指令', () => {
+    const text = composeInput(
+      [
+        {
+          id: 'evt-mem',
+          source: 'im',
+          kind: 'user_message',
+          payload: { text: '帮我查下部署规范' },
+          threadId: null,
+          triage: 'pending',
+          createdAt: 0,
+          triagedAt: null,
+        },
+      ],
+      [],
+      DEFAULT_INLINE_BUDGET,
+      '## 自动召回的相关避坑与记忆\n- 发布前先跑 typecheck',
+    );
+    expect(text).toContain('自动召回的相关避坑与记忆');
+    expect(text).toContain('发布前先跑 typecheck');
+    expect(text).not.toContain('判断：该新开线');
   });
 
   it('没有 threadKey 的事件永远不并线', () => {
@@ -843,5 +844,19 @@ describe('Router 的负载', () => {
         },
       },
     ]);
+  });
+
+  it('isExplicitInterruptMessage 仅在明确中止词时打断，普通追问与补充平滑排队不清空流式回复', () => {
+    expect(isExplicitInterruptMessage('停')).toBe(true);
+    expect(isExplicitInterruptMessage('停一下！')).toBe(true);
+    expect(isExplicitInterruptMessage('算了，换个方案')).toBe(true);
+    expect(isExplicitInterruptMessage('stop')).toBe(true);
+    expect(isExplicitInterruptMessage('cancel')).toBe(true);
+
+    expect(isExplicitInterruptMessage('顺便帮我看下今天天气')).toBe(false);
+    expect(isExplicitInterruptMessage('好的谢谢')).toBe(false);
+    expect(isExplicitInterruptMessage('帮我查一下什么时候停止服务')).toBe(false);
+    expect(isExplicitInterruptMessage('停电了怎么办')).toBe(false);
+    expect(isExplicitInterruptMessage('取消订单怎么操作')).toBe(false);
   });
 });

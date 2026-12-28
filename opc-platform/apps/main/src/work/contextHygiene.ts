@@ -4,7 +4,6 @@ import {
   hook,
   type CompactionPolicy,
   type CompactionSettings as HarnessCompactionSettings,
-  type ContextEdit,
   type ContextView,
 } from '@earendil-works/pi-durable';
 import {
@@ -44,8 +43,6 @@ interface TextBlockLike {
   type: 'text';
   text: string;
 }
-
-type ToolResultMessageLike = Extract<ContextMessage, { role: 'toolResult' }>;
 
 export interface PruneToolImagesOptions {
   /**
@@ -111,15 +108,6 @@ function makeInlineEvictedPlaceholder(pathHint: string | undefined): TextBlockLi
     text: pathHint
       ? `[历史图片已从上下文卸载（${pathHint}），如需复查请重新 read]`
       : '[历史图片已从上下文卸载，如需复查请重新 read]',
-  };
-}
-
-function makeCrossTurnEvictedPlaceholder(pathHint: string | undefined): TextBlockLike {
-  return {
-    type: 'text',
-    text: pathHint
-      ? `[上一轮任务已查看的图片已卸载（${pathHint}），工作区文件仍保留，如需复查可重新 read]`
-      : '[上一轮任务已查看的图片已卸载，工作区文件仍保留，如需复查可重新 read]',
   };
 }
 
@@ -229,55 +217,6 @@ export function createWorkerContextHygieneExtension(options: PruneToolImagesOpti
   });
 }
 
-/**
- * Builds non-destructive `ContextEdit` replacements to evict active tool-result images
- * from earlier turns before starting a warm reuse / pivot turn. Inspects `view.contributions`
- * so already-evicted entries are never emitted a second time.
- */
-export function buildCrossTurnImageEvictionEdits(view: ContextView): ContextEdit[] {
-  const allMessages = [...view.messages, ...view.contributions.flat()];
-  const callPathById = buildCallPathMap(allMessages);
-  const edits: ContextEdit[] = [];
-
-  for (let i = 0; i < view.entries.length; i += 1) {
-    const entry = view.entries[i];
-    const contributed = view.contributions[i];
-    if (!entry || !contributed || contributed.length === 0) continue;
-
-    let hasActiveToolImage = false;
-    for (const msg of contributed) {
-      if (msg.role === 'toolResult' && Array.isArray(msg.content) && msg.content.some(isImageBlock)) {
-        hasActiveToolImage = true;
-        break;
-      }
-    }
-    if (!hasActiveToolImage) continue;
-
-    const replacedMessages: ContextMessage[] = contributed.map((msg) => {
-      if (msg.role !== 'toolResult' || !Array.isArray(msg.content) || !msg.content.some(isImageBlock)) {
-        return msg;
-      }
-      const toolMsg = msg as ToolResultMessageLike;
-      const pathHint = callPathById.get(toolMsg.toolCallId);
-      const nextContent = toolMsg.content.map((block) =>
-        isImageBlock(block) ? (makeCrossTurnEvictedPlaceholder(pathHint) as never) : block,
-      );
-      return {
-        ...toolMsg,
-        content: nextContent,
-      };
-    });
-
-    edits.push({
-      target: entry.id,
-      action: 'replace',
-      messages: replacedMessages,
-    });
-  }
-
-  return edits;
-}
-
 function estimateSingleMessageTokens(message: ContextMessage): number {
   if (message.role === 'user') {
     if (typeof message.content === 'string') {
@@ -318,7 +257,11 @@ function estimateSingleMessageTokens(message: ContextMessage): number {
 function measuredUsageTokens(message: ContextMessage): number {
   if (message.role !== 'assistant' || !message.usage) return 0;
   const usage = message.usage;
-  const sum = (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.output ?? 0);
+  const sum =
+    (usage.input ?? 0) +
+    (usage.cacheRead ?? 0) +
+    (usage.cacheWrite ?? 0) +
+    (usage.output ?? 0);
   if (sum > 0) return sum;
   return usage.totalTokens ?? 0;
 }
@@ -412,16 +355,4 @@ export function buildRouterCompactionSettings(
   providers: readonly ProviderConfig[],
 ): HarnessCompactionSettings {
   return buildHarnessCompactionSettings(base, providers, resolveRouterCompactionThresholds);
-}
-
-/**
- * Caps Worker execution-loop thinking effort to `medium` by default so routine
- * multi-turn tool calls do not spend tens of seconds generating deep reasoning chains.
- */
-export function capWorkerThinkingLevel(level: string, options: { uncap?: boolean } = {}): string {
-  const normalized = level.trim().toLowerCase() || 'medium';
-  if (!options.uncap && (normalized === 'high' || normalized === 'xhigh' || normalized === 'max')) {
-    return 'medium';
-  }
-  return normalized;
 }

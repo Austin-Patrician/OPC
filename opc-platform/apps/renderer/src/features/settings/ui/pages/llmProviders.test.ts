@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { CatalogModel, CatalogProvider, ModelOption, ProviderConfig } from '@opc/shared/domain';
-import { buildLlmProviders } from './llmProviders';
+import {
+  buildLlmProviders,
+  formatContextWindowInput,
+  parseContextWindowInput,
+} from './llmProviders';
 
 const chatModel = (over: Partial<CatalogModel> = {}): CatalogModel => ({
   id: 'gpt-5.5',
@@ -225,6 +229,27 @@ describe('buildLlmProviders', () => {
     expect(relay?.models.find((model) => model.id === 'claude-sonnet-4-6')?.api).toBe('anthropic-messages');
   });
 
+  it('overlays stored per-model contextWindow overrides onto catalog rows', () => {
+    const wordless = catalogProvider({
+      id: 'wordless',
+      models: [chatModel({ id: 'kimi-k3.2-flash', contextWindow: 128_000 })],
+    });
+    const entries = buildLlmProviders(
+      [wordless],
+      [
+        provider([stored({ id: 'kimi-k3.2-flash', contextWindow: 262_144 })], {
+          id: 'wordless',
+          isCustom: false,
+        }),
+      ],
+      noMeta,
+    );
+
+    expect(
+      entries[0]?.models.find((model) => model.id === 'kimi-k3.2-flash')?.contextWindow,
+    ).toBe(262_144);
+  });
+
   it('propagates supportsOauth from catalog entries and sets false for custom providers', () => {
     const entries = buildLlmProviders(
       [
@@ -238,5 +263,43 @@ describe('buildLlmProviders', () => {
     expect(entries.find((entry) => entry.id === 'openai-codex')?.supportsOauth).toBe(true);
     expect(entries.find((entry) => entry.id === 'deepseek')?.supportsOauth).toBe(false);
     expect(entries.find((entry) => entry.id === 'custom-relay')?.supportsOauth).toBe(false);
+  });
+});
+
+describe('contextWindow input parsing & formatting', () => {
+  it('parses raw token integers and K/M shorthands within bounds', () => {
+    expect(parseContextWindowInput('128K')).toBe(128_000);
+    expect(parseContextWindowInput('256k')).toBe(256_000);
+    expect(parseContextWindowInput('1M')).toBe(1_000_000);
+    expect(parseContextWindowInput('1.05M')).toBe(1_050_000);
+    expect(parseContextWindowInput('262,144')).toBe(262_144);
+    expect(parseContextWindowInput('131072')).toBe(131_072);
+    expect(parseContextWindowInput('1024')).toBe(1_024);
+    expect(parseContextWindowInput('10M')).toBe(10_000_000);
+  });
+
+  it('rejects empty, malformed, or out-of-range context inputs', () => {
+    expect(parseContextWindowInput('')).toBeNull();
+    expect(parseContextWindowInput('   ')).toBeNull();
+    expect(parseContextWindowInput('abc')).toBeNull();
+    expect(parseContextWindowInput('-128K')).toBeNull();
+    expect(parseContextWindowInput('512')).toBeNull();
+    expect(parseContextWindowInput('12M')).toBeNull();
+    expect(parseContextWindowInput('128G')).toBeNull();
+  });
+
+  it('formats round decimal values compactly and keeps non-round exact values lossless', () => {
+    expect(formatContextWindowInput(undefined)).toBe('');
+    expect(formatContextWindowInput(0)).toBe('');
+    expect(formatContextWindowInput(128_000)).toBe('128K');
+    expect(formatContextWindowInput(272_000)).toBe('272K');
+    expect(formatContextWindowInput(1_000_000)).toBe('1M');
+    expect(formatContextWindowInput(1_050_000)).toBe('1.05M');
+    expect(formatContextWindowInput(262_144)).toBe('262144');
+    expect(formatContextWindowInput(1_048_576)).toBe('1048576');
+
+    for (const sample of [1_024, 32_768, 128_000, 131_072, 262_144, 272_000, 1_000_000, 1_048_576, 1_050_000]) {
+      expect(parseContextWindowInput(formatContextWindowInput(sample))).toBe(sample);
+    }
   });
 });

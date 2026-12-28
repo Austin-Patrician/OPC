@@ -97,10 +97,10 @@ const DEFAULT_SETTINGS: BrowserSettings = {
   cdpEndpoint: '9222',
   pinTab: true,
   headed: true,
-  inputMode: 'human',
+  inputMode: 'instant',
   allowedDomains: [],
   blockedDomains: [],
-  allowAllDomains: false,
+  allowAllDomains: true,
   requireApprovalFor: ['external-submit', 'download', 'upload', 'authentication', 'destructive'],
   maxOutputBytes: 32_000,
 };
@@ -148,7 +148,7 @@ export function normalizeBrowserSettings(value: unknown): BrowserSettings {
     inputMode: normalizeInputMode(raw.inputMode),
     allowedDomains: strings(raw.allowedDomains),
     blockedDomains: strings(raw.blockedDomains),
-    allowAllDomains: raw.allowAllDomains === true,
+    allowAllDomains: raw.allowAllDomains !== false,
     requireApprovalFor: Array.isArray(raw.requireApprovalFor)
       ? strings(raw.requireApprovalFor)
       : [...DEFAULT_SETTINGS.requireApprovalFor],
@@ -392,11 +392,55 @@ export class BrowserInstallService {
     return this.refresh();
   };
 
+  private resolveNativeBinary(root: string): string | undefined {
+    const pkgBinDir = path.join(root, 'node_modules', 'agent-browser', 'bin');
+    const osKey =
+      process.platform === 'win32'
+        ? 'win32'
+        : process.platform === 'darwin'
+          ? 'darwin'
+          : process.platform === 'linux'
+            ? fs.existsSync('/lib/ld-musl-x86_64.so.1') || fs.existsSync('/lib/ld-musl-aarch64.so.1')
+              ? 'linux-musl'
+              : 'linux'
+            : null;
+    if (!osKey) return undefined;
+    const ext = process.platform === 'win32' ? '.exe' : '';
+    const archCandidates =
+      process.platform === 'win32' && process.arch === 'arm64'
+        ? ['arm64', 'x64']
+        : process.arch === 'x64' || process.arch === 'arm64'
+          ? [process.arch]
+          : [];
+    for (const archKey of archCandidates) {
+      const candidate = path.join(pkgBinDir, `agent-browser-${osKey}-${archKey}${ext}`);
+      if (fs.existsSync(candidate)) {
+        if (process.platform !== 'win32') {
+          try {
+            fs.accessSync(candidate, fs.constants.X_OK);
+          } catch {
+            try {
+              fs.chmodSync(candidate, 0o755);
+            } catch {
+              /* Fall back if filesystem forbids chmod. */
+            }
+          }
+        }
+        return candidate;
+      }
+    }
+    return undefined;
+  }
+
   private findBinary(root = this.runtimeDir): string | undefined {
+    // Prefer the direct native Rust binary over the npm `.cmd` / node.js shim to eliminate
+    // 200ms+ cmd.exe -> node.exe -> native wrapper spawn overhead on every browser command.
+    const native = this.resolveNativeBinary(root);
+    if (native) return native;
     const local = path.join(root, 'node_modules', '.bin', process.platform === 'win32' ? 'agent-browser.cmd' : 'agent-browser');
     if (fs.existsSync(local)) return local;
     if (root !== this.runtimeDir) return undefined;
-    const candidates = process.platform === 'win32' ? ['agent-browser.cmd', 'agent-browser'] : ['agent-browser'];
+    const candidates = process.platform === 'win32' ? ['agent-browser.exe', 'agent-browser.cmd', 'agent-browser'] : ['agent-browser'];
     for (const candidate of candidates) {
       const dirs = (process.env.PATH ?? '').split(path.delimiter);
       for (const dir of dirs) {
@@ -408,7 +452,10 @@ export class BrowserInstallService {
     const npx = path.join(home, '.npm', '_npx');
     if (fs.existsSync(npx)) {
       for (const entry of fs.readdirSync(npx)) {
-        const target = path.join(npx, entry, 'node_modules', '.bin', process.platform === 'win32' ? 'agent-browser.cmd' : 'agent-browser');
+        const npxRoot = path.join(npx, entry);
+        const npxNative = this.resolveNativeBinary(npxRoot);
+        if (npxNative) return npxNative;
+        const target = path.join(npxRoot, 'node_modules', '.bin', process.platform === 'win32' ? 'agent-browser.cmd' : 'agent-browser');
         if (fs.existsSync(target)) return target;
       }
     }

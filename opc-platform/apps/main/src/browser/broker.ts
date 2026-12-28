@@ -85,16 +85,13 @@ export interface BrowserCdpPageTarget {
   webSocketDebuggerUrl: string;
 }
 
-const NAVIGATION_COMMANDS = new Set(['click', 'dblclick', 'fill', 'type', 'press', 'select', 'tab', 'batch']);
-const MUTATING_COMMANDS = new Set([
+const NAVIGATION_COMMANDS = new Set(['click', 'dblclick', 'press', 'back', 'forward', 'reload', 'tab', 'batch']);
+/** Commands that can alter DOM structure/refs and therefore require refreshing the snapshot cache afterwards. */
+const STRUCTURE_MUTATING_COMMANDS = new Set([
   'open',
   'click',
   'dblclick',
-  'fill',
-  'type',
   'press',
-  'select',
-  'hover',
   'scroll',
   'back',
   'forward',
@@ -102,10 +99,17 @@ const MUTATING_COMMANDS = new Set([
   'tab',
   'upload',
   'batch',
+  'frame',
+  'dialog',
+  'mouse',
 ]);
-const SNAPSHOT_CACHE_TTL_MS = 15_000;
-const RISKY_ACTION_WORDS =
-  /(?:\b(?:submit|send|buy|purchase|checkout|delete|remove|publish|post|confirm|approve|pay|transfer|sign\s*out)\b|提交|发送|购买|结算|删除|移除|发布|确认|批准|支付|转账|退出|注销)/i;
+const SNAPSHOT_CACHE_TTL_MS = 20_000;
+const ALWAYS_RISKY_ACTION_WORDS =
+  /(?:\b(?:buy|purchase|checkout|delete|remove|pay|transfer|sign\s*out|log\s*out)\b|购买|结算|下单|删除|移除|支付|付款|转账|退出登录|注销)/i;
+const SUBMIT_RISKY_ACTION_WORDS =
+  /(?:\b(?:submit|publish|approve|send\s+(?:email|mail|message|reply|form)|post\s+(?:comment|reply|article)|confirm\s+(?:order|payment|purchase|delete|submit|send|transfer))\b|提交|发布(?:文章|笔记|评论|帖子|内容|动态)?|发送(?:邮件|消息|短信|评论|回复)|确认(?:支付|付款|下单|提交|删除|转账|购买|发布|注销)|批准)/i;
+const BUTTON_ACTION_ROLE_RE = /(?:\b(?:button|submit|menuitem)\b|按钮)/i;
+const NON_ACTION_DISPLAY_ROLE_RE = /\b(?:link|tab|heading|textbox|searchbox|combobox|listitem|article|navigation|img)\b/i;
 const CREDENTIAL_INPUT_RE =
   /(?:密码|password|手机号|手机|账号|用户名|邮箱|验证码|phone|mobile|account|username|email|verification)/i;
 const INTERACTIVE_INPUT_ROLE_RE = /\b(?:textbox|input|searchbox|combobox|password)\b/i;
@@ -549,7 +553,73 @@ function parseEvalJson<T>(raw: string): T | null {
 }
 
 export function isBrowserActionRisky(preview: string): boolean {
-  return RISKY_ACTION_WORDS.test(preview);
+  if (!preview) return false;
+  if (ALWAYS_RISKY_ACTION_WORDS.test(preview)) return true;
+  if (!SUBMIT_RISKY_ACTION_WORDS.test(preview)) return false;
+  if (BUTTON_ACTION_ROLE_RE.test(preview)) return true;
+  // Avoid false positives on plain links/tabs/headings like `link "最新发布"` or `tab "已发布"`
+  if (NON_ACTION_DISPLAY_ROLE_RE.test(preview)) return false;
+  return true;
+}
+
+/**
+ * Truncates oversized browser output on a clean line boundary so `@eN` refs are never sliced in half,
+ * appending an explicit notice telling the model how to narrow the snapshot.
+ */
+export function truncateBrowserOutput(text: string, maxBytes: number): string {
+  if (text.length <= maxBytes) return text;
+  const noticeReserve = 120;
+  const budget = Math.max(256, maxBytes - noticeReserve);
+  const cut = text.slice(0, budget);
+  const lastNewline = cut.lastIndexOf('\n');
+  const cleanCut = lastNewline >= Math.floor(budget * 0.5) ? cut.slice(0, lastNewline) : cut;
+  const omitted = Math.max(1, text.length - cleanCut.length);
+  return `${cleanCut}\n…[内容过长已截断，省略约 ${omitted} 字符；可使用 browser_snapshot({ selector }) 缩小范围或滚动查看]`;
+}
+
+interface ParsedBatchRow {
+  ok: boolean;
+  text: string;
+  error?: string;
+}
+
+function extractBatchRowText(value: unknown): string {
+  if (typeof value === 'string') return value.trim();
+  if (!value || typeof value !== 'object') return '';
+  const rec = value as Record<string, unknown>;
+  if (typeof rec.snapshot === 'string') return rec.snapshot.trim();
+  if (typeof rec.url === 'string' && typeof rec.title === 'string') return `${rec.title}\n${rec.url}`.trim();
+  if (typeof rec.url === 'string') return rec.url.trim();
+  if (typeof rec.text === 'string') return rec.text.trim();
+  if (typeof rec.output === 'string') return rec.output.trim();
+  if (typeof rec.message === 'string') return rec.message.trim();
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return '';
+  }
+}
+
+export function parseBatchJsonRows(raw: string): ParsedBatchRow[] | null {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('[')) return null;
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (!Array.isArray(parsed)) return null;
+    return parsed.map((entry) => {
+      if (!entry || typeof entry !== 'object') {
+        return { ok: true, text: typeof entry === 'string' ? entry.trim() : '' };
+      }
+      const rec = entry as Record<string, unknown>;
+      const ok = rec.success !== false && rec.ok !== false && typeof rec.error !== 'string';
+      const error = typeof rec.error === 'string' ? rec.error.trim() : undefined;
+      const payload = rec.result ?? rec.data ?? rec.output ?? rec.text;
+      const text = extractBatchRowText(payload);
+      return { ok, text: text || error || '', ...(error ? { error } : {}) };
+    });
+  } catch {
+    return null;
+  }
 }
 
 export function extractExecFailureText(error: unknown): { stdout: string; stderr: string } {
@@ -635,7 +705,7 @@ export function buildAgentBrowserArgs(input: {
   command: readonly string[];
 }): string[] {
   const { sessionId, settings, profilePath, downloadPath, managedCdpPort, executablePath, command } = input;
-  const inputMode = settings.inputMode || 'human';
+  const inputMode = settings.inputMode || 'instant';
 
   if (settings.mode === 'managed' && managedCdpPort !== undefined) {
     return [
@@ -1160,7 +1230,7 @@ export class BrowserBroker {
     if (!this.isUrlAllowedForSession(input, url) && !options.allowUnlisted) {
       return { ok: false, text: '该网址不在浏览器允许域名中' };
     }
-    return this.withLock(input.userId ?? 'default', async () => {
+    return this.withLock(this.sessionLockKey(input), async () => {
       const session = this.session(input);
       this.snapshotCache.delete(session.id);
       let result = await this.run(input, ['open', url]);
@@ -1199,19 +1269,179 @@ export class BrowserBroker {
     });
   }
 
+  /**
+   * Executes one action (or `open`) together with `get url` and compact `snapshot -i -c`
+   * in a single `agent-browser batch --bail --json` round-trip, cutting CLI spawns and LLM
+   * turns in half while keeping `snapshotCache` warm for subsequent risk lookups.
+   */
+  async commandWithObserve(
+    input: BrowserSessionInput,
+    command: string,
+    args: readonly string[] = [],
+    options: { allowUnlisted?: boolean; delta?: boolean; interactiveOnly?: boolean } = {},
+  ): Promise<BrowserResult> {
+    const isOpen = command === 'open' && typeof args[0] === 'string';
+    if (isOpen && !this.isUrlAllowedForSession(input, args[0]!) && !options.allowUnlisted) {
+      return { ok: false, text: '该网址不在浏览器允许域名中' };
+    }
+    const snapshotArgs = [
+      'snapshot',
+      ...(options.interactiveOnly === false ? [] : ['-i']),
+      '-c',
+      ...(options.delta ? ['--delta'] : []),
+    ];
+    const commands: string[][] = [[command, ...args], ['get', 'url'], snapshotArgs];
+    return this.withLock(this.sessionLockKey(input), async () => {
+      const session = this.session(input);
+      let result = await this.run(input, ['batch', '--bail', '--json'], {
+        stdin: JSON.stringify(commands),
+        rawJson: true,
+      });
+      if (!result.ok && isTabGoneError(result.text)) {
+        if (isOpen && args[0]) {
+          result = await this.run(input, ['batch', '--bail', '--json'], {
+            stdin: JSON.stringify([['tab', 'new', args[0]], ['get', 'url'], snapshotArgs]),
+            rawJson: true,
+          });
+        } else {
+          return {
+            ok: false,
+            text: `之前锁定的浏览器标签页已被关闭（tab_gone），请先调用 browser_open 重新打开目标网页。\n原始错误：${result.text}`,
+            details: result.details,
+          };
+        }
+      }
+      if (!result.ok && isStaleDaemonError(result.text)) {
+        this.resetSessionDaemon(input);
+        if (isOpen) {
+          const retried = await this.run(input, ['batch', '--bail', '--json'], {
+            stdin: JSON.stringify(commands),
+            rawJson: true,
+          });
+          if (retried.ok) {
+            result = retried;
+          } else {
+            return {
+              ok: false,
+              text: `浏览器连接超时或已断开（已自动重置会话重试仍失败）：${retried.text}`,
+              details: retried.details,
+            };
+          }
+        } else {
+          return {
+            ok: false,
+            text: `浏览器会话超时或连接中断，已自动重置会话。请调用 browser_open 重新打开页面继续。\n原始错误：${result.text}`,
+            details: result.details,
+          };
+        }
+      }
+      if (!result.ok) {
+        if (STRUCTURE_MUTATING_COMMANDS.has(command)) {
+          this.snapshotCache.delete(session.id);
+        }
+        return result;
+      }
+
+      const rows = parseBatchJsonRows(result.text);
+      if (rows && rows.length > 0 && !rows[0]!.ok) {
+        if (STRUCTURE_MUTATING_COMMANDS.has(command)) {
+          this.snapshotCache.delete(session.id);
+        }
+        return {
+          ok: false,
+          text: rows[0]!.error || rows[0]!.text || result.text,
+          details: result.details,
+        };
+      }
+
+      const actionText = rows?.[0]?.text ?? result.text;
+      const urlRowText = rows?.[1]?.ok ? rows[1]!.text : '';
+      const rawSnapText = rows?.[2]?.ok ? rows[2]!.text : '';
+      const settings = this.settings();
+      const snapRowText = rawSnapText ? truncateBrowserOutput(rawSnapText, settings.maxOutputBytes) : '';
+      const currentUrl = extractUrl(urlRowText) ?? extractUrl(actionText) ?? (isOpen ? args[0] : undefined);
+      if (options.allowUnlisted && isOpen && args[0]) {
+        this.recordApprovedUrl(input, args[0]);
+      }
+      if (options.allowUnlisted && command === 'tab' && args[0] === 'new' && args[1]) {
+        this.recordApprovedUrl(input, args[1]);
+      }
+
+      if (currentUrl && currentUrl !== 'about:blank') {
+        const allowed = options.allowUnlisted || this.isUrlAllowedForSession(input, currentUrl);
+        if (!allowed) {
+          if (!isUrlBlocked(settings, currentUrl) && isLoginAuthUrl(currentUrl)) {
+            if (snapRowText) {
+              this.snapshotCache.set(session.id, { text: snapRowText, at: Date.now() });
+            } else {
+              this.snapshotCache.delete(session.id);
+            }
+            return {
+              ok: true,
+              text: actionText || currentUrl,
+              details: {
+                ...(result.details ?? {}),
+                url: currentUrl,
+                ...(snapRowText ? { snapshotText: snapRowText } : {}),
+                authRedirectUrl: currentUrl,
+              },
+            };
+          }
+          this.snapshotCache.delete(session.id);
+          await this.run(input, ['back']).catch(() => undefined);
+          return {
+            ok: false,
+            text: `浏览器阻止了未允许的页面跳转：${currentUrl}`,
+            details: result.details,
+          };
+        }
+        if (isOpen && !isUrlBlocked(settings, currentUrl)) {
+          this.recordApprovedUrl(input, currentUrl);
+        }
+      }
+
+      if (snapRowText && !options.delta) {
+        this.snapshotCache.set(session.id, { text: snapRowText, at: Date.now() });
+      } else if (STRUCTURE_MUTATING_COMMANDS.has(command)) {
+        this.snapshotCache.delete(session.id);
+      }
+
+      const authRedirectUrl =
+        currentUrl && !isUrlBlocked(settings, currentUrl) && isLoginAuthUrl(currentUrl)
+          ? currentUrl
+          : undefined;
+      const parts = [
+        actionText && actionText !== currentUrl ? actionText : '',
+        currentUrl ? `当前页面 URL：${currentUrl}` : '',
+        snapRowText ? `当前页面交互快照：\n${snapRowText}` : '',
+      ].filter(Boolean);
+
+      return {
+        ok: true,
+        text: parts.join('\n\n') || result.text,
+        details: {
+          ...(result.details ?? {}),
+          ...(currentUrl ? { url: currentUrl } : {}),
+          ...(snapRowText ? { snapshotText: snapRowText } : {}),
+          ...(authRedirectUrl ? { authRedirectUrl } : {}),
+        },
+      };
+    });
+  }
+
   async command(
     input: BrowserSessionInput,
     command: string,
     args: readonly string[] = [],
     options: { allowUnlisted?: boolean } = {},
   ): Promise<BrowserResult> {
-    return this.withLock(input.userId ?? 'default', async () => {
+    return this.withLock(this.sessionLockKey(input), async () => {
       const session = this.session(input);
-      if (MUTATING_COMMANDS.has(command)) {
+      const result = await this.run(input, [command, ...args]);
+      if (STRUCTURE_MUTATING_COMMANDS.has(command)) {
         this.snapshotCache.delete(session.id);
       }
-      const result = await this.run(input, [command, ...args]);
-      if (result.ok && command === 'snapshot' && args.includes('-i')) {
+      if (result.ok && command === 'snapshot' && args.includes('-i') && !args.includes('--delta')) {
         this.snapshotCache.set(session.id, { text: result.text, at: Date.now() });
       }
       if (!result.ok) {
@@ -1249,16 +1479,16 @@ export class BrowserBroker {
         if (currentUrl && !isUrlBlocked(settings, currentUrl) && isLoginAuthUrl(currentUrl)) {
           return {
             ...result,
-            details: { ...(result.details ?? {}), authRedirectUrl: currentUrl },
+            details: { ...(result.details ?? {}), url: currentUrl, authRedirectUrl: currentUrl },
           };
         }
-        return result;
+        return currentUrl ? { ...result, details: { ...(result.details ?? {}), url: currentUrl } } : result;
       }
       if (!isUrlBlocked(settings, currentUrl) && isLoginAuthUrl(currentUrl)) {
         return {
           ok: true,
           text: result.text,
-          details: { ...(result.details ?? {}), authRedirectUrl: currentUrl },
+          details: { ...(result.details ?? {}), url: currentUrl, authRedirectUrl: currentUrl },
         };
       }
       this.snapshotCache.delete(session.id);
@@ -1274,23 +1504,25 @@ export class BrowserBroker {
   async batch(
     input: BrowserSessionInput,
     commands: readonly string[][],
-    options: { allowUnlisted?: boolean; bail?: boolean } = {},
+    options: { allowUnlisted?: boolean; bail?: boolean; observeAfter?: boolean } = {},
   ): Promise<BrowserResult> {
-    return this.withLock(input.userId ?? 'default', async () => {
+    return this.withLock(this.sessionLockKey(input), async () => {
       const session = this.session(input);
-      this.snapshotCache.delete(session.id);
+      const observeAfter = options.observeAfter === true;
+      const effectiveCommands: string[][] = [
+        ...commands.map((step) => [...step]),
+        ['get', 'url'],
+        ...(observeAfter ? [['snapshot', '-i', '-c']] : []),
+      ];
       const flags = ['batch', ...(options.bail !== false ? ['--bail'] : []), '--json'];
-      let result = await this.run(input, flags, { stdin: JSON.stringify(commands) });
+      let result = await this.run(input, flags, { stdin: JSON.stringify(effectiveCommands), rawJson: true });
       if (!result.ok && isTabGoneError(result.text)) {
         if (commands[0]?.[0] === 'open' && commands[0]?.[1]) {
-          const reopened = await this.run(input, ['tab', 'new', commands[0][1]]);
-          if (!reopened.ok) {
-            result = reopened;
-          } else if (commands.length === 1) {
-            result = reopened;
-          } else {
-            result = await this.run(input, flags, { stdin: JSON.stringify(commands.slice(1)) });
-          }
+          const recoveredCommands: string[][] = [
+            ['tab', 'new', commands[0][1]],
+            ...effectiveCommands.slice(1),
+          ];
+          result = await this.run(input, flags, { stdin: JSON.stringify(recoveredCommands), rawJson: true });
         } else {
           return {
             ok: false,
@@ -1307,7 +1539,10 @@ export class BrowserBroker {
           details: result.details,
         };
       }
-      if (!result.ok) return result;
+      if (!result.ok) {
+        this.snapshotCache.delete(session.id);
+        return result;
+      }
 
       if (options.allowUnlisted) {
         for (const step of commands) {
@@ -1317,28 +1552,69 @@ export class BrowserBroker {
         }
       }
 
-      const urlResult = await this.run(input, ['get', 'url']);
-      const currentUrl = extractUrl(urlResult.text);
+      const rows = parseBatchJsonRows(result.text);
+      const urlRowIndex = commands.length;
+      const snapRowIndex = observeAfter ? commands.length + 1 : -1;
+      const failedActionRow = rows?.slice(0, commands.length).find((row) => !row.ok);
+      if (failedActionRow) {
+        this.snapshotCache.delete(session.id);
+        return {
+          ok: false,
+          text: failedActionRow.error || failedActionRow.text || result.text,
+          details: result.details,
+        };
+      }
+
+      let currentUrl = rows?.[urlRowIndex]?.ok ? extractUrl(rows[urlRowIndex]!.text) : undefined;
+      if (!currentUrl && !rows) {
+        const urlResult = await this.run(input, ['get', 'url']);
+        currentUrl = extractUrl(urlResult.text);
+      }
       const settings = this.settings();
+      const rawSnapText = snapRowIndex >= 0 && rows?.[snapRowIndex]?.ok ? rows[snapRowIndex]!.text : undefined;
+      const snapshotText = rawSnapText ? truncateBrowserOutput(rawSnapText, settings.maxOutputBytes) : undefined;
+      const displayText = truncateBrowserOutput(result.text, settings.maxOutputBytes);
       if (
         options.allowUnlisted ||
         !currentUrl ||
         currentUrl === 'about:blank' ||
         this.isUrlAllowedForSession(input, currentUrl)
       ) {
-        if (currentUrl && !isUrlBlocked(settings, currentUrl) && isLoginAuthUrl(currentUrl)) {
-          return {
-            ...result,
-            details: { ...(result.details ?? {}), authRedirectUrl: currentUrl },
-          };
+        if (snapshotText) {
+          this.snapshotCache.set(session.id, { text: snapshotText, at: Date.now() });
+        } else {
+          this.snapshotCache.delete(session.id);
         }
-        return result;
+        const authRedirectUrl =
+          currentUrl && !isUrlBlocked(settings, currentUrl) && isLoginAuthUrl(currentUrl)
+            ? currentUrl
+            : undefined;
+        return {
+          ...result,
+          text: displayText,
+          details: {
+            ...(result.details ?? {}),
+            ...(currentUrl ? { url: currentUrl } : {}),
+            ...(snapshotText ? { snapshotText } : {}),
+            ...(authRedirectUrl ? { authRedirectUrl } : {}),
+          },
+        };
       }
       if (!isUrlBlocked(settings, currentUrl) && isLoginAuthUrl(currentUrl)) {
+        if (snapshotText) {
+          this.snapshotCache.set(session.id, { text: snapshotText, at: Date.now() });
+        } else {
+          this.snapshotCache.delete(session.id);
+        }
         return {
           ok: true,
-          text: result.text,
-          details: { ...(result.details ?? {}), authRedirectUrl: currentUrl },
+          text: displayText,
+          details: {
+            ...(result.details ?? {}),
+            url: currentUrl,
+            ...(snapshotText ? { snapshotText } : {}),
+            authRedirectUrl: currentUrl,
+          },
         };
       }
       this.snapshotCache.delete(session.id);
@@ -1436,7 +1712,7 @@ export class BrowserBroker {
   }
 
   async upload(input: BrowserSessionInput, selector: string, absolutePath: string): Promise<BrowserResult> {
-    return this.withLock(input.userId ?? 'default', async () => this.run(input, ['upload', selector, absolutePath]));
+    return this.withLock(this.sessionLockKey(input), async () => this.run(input, ['upload', selector, absolutePath]));
   }
 
   async openWindow(url?: string): Promise<{ ok: boolean; error?: string }> {
@@ -1574,7 +1850,7 @@ export class BrowserBroker {
 
   private async waitForQrReady(input: BrowserSessionInput): Promise<void> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const checkRes = await this.withLock(input.userId ?? 'default', () =>
+      const checkRes = await this.withLock(this.sessionLockKey(input), () =>
         this.run(input, ['eval', '--stdin'], { stdin: CHECK_QR_READY_SCRIPT }),
       ).catch(() => ({ ok: false, text: '' }));
       const checkParsed = checkRes.ok
@@ -1618,7 +1894,7 @@ export class BrowserBroker {
       }
     }
 
-    const evalRes = await this.withLock(input.userId ?? 'default', () =>
+    const evalRes = await this.withLock(this.sessionLockKey(input), () =>
       this.run(input, ['eval', '--stdin'], { stdin: TRY_SWITCH_QR_LOGIN_SCRIPT }),
     ).catch(() => ({ ok: false, text: '' }));
 
@@ -1842,12 +2118,19 @@ export class BrowserBroker {
     const current = this.settings();
     const wantHeaded = options.requireHeaded === true || current.headed;
 
+    let preservedUrls: string[] = [];
     const existingPort = await this.existingManagedPort();
     if (existingPort && this.managedRuntime) {
       if (!wantHeaded || this.managedRuntime.headed) {
         this.managedLastUsedAt = Date.now();
         return this.managedRuntime;
       }
+      // Preserve open tabs when transitioning from headless to headed so the user does not
+      // lose active pages/forms when taking over.
+      const existingTargets = await probeCdpTargets(String(existingPort)).catch(() => []);
+      preservedUrls = existingTargets
+        .map((target) => target.url?.trim())
+        .filter((url): url is string => Boolean(url && /^https?:\/\//i.test(url)));
       this.terminateManagedRuntime();
     }
 
@@ -1861,6 +2144,8 @@ export class BrowserBroker {
 
       const port = await findFreeLoopbackPort();
       const profileDir = this.install.personalProfilePath();
+      const initialUrl = options.initialUrl ?? preservedUrls[0];
+      const extraRestoreUrls = preservedUrls.filter((url) => url !== initialUrl).slice(0, 6);
       const launchArgs = [
         `--user-data-dir=${profileDir}`,
         `--remote-debugging-port=${port}`,
@@ -1868,7 +2153,7 @@ export class BrowserBroker {
         '--no-first-run',
         '--no-default-browser-check',
         ...(wantHeaded ? [] : ['--headless=new']),
-        ...(options.initialUrl ? [options.initialUrl] : ['about:blank']),
+        ...(initialUrl ? [initialUrl] : ['about:blank']),
       ];
 
       const child = spawn(executablePath, launchArgs, {
@@ -1893,6 +2178,9 @@ export class BrowserBroker {
           };
           this.managedRuntime = runtime;
           this.managedLastUsedAt = Date.now();
+          for (const restoreUrl of extraRestoreUrls) {
+            await openCdpTab(String(port), restoreUrl).catch(() => undefined);
+          }
           try {
             fs.mkdirSync(path.dirname(this.install.managedRuntimeFile()), { recursive: true });
             fs.writeFileSync(this.install.managedRuntimeFile(), JSON.stringify(runtime, null, 2));
@@ -1938,7 +2226,7 @@ export class BrowserBroker {
   private async run(
     input: BrowserSessionInput,
     command: readonly string[],
-    options: { stdin?: string } = {},
+    options: { stdin?: string; rawJson?: boolean } = {},
   ): Promise<BrowserResult> {
     const binary = this.install.binaryPath();
     if (!binary || !this.install.status().healthy || !this.settings().enabled) {
@@ -1966,7 +2254,7 @@ export class BrowserBroker {
 
     const task = execFilePlatform(binary, args, {
       timeout: 45_000,
-      maxBuffer: Math.max(64_000, settings.maxOutputBytes * 4),
+      maxBuffer: Math.max(2 * 1024 * 1024, settings.maxOutputBytes * 8),
       windowsHide: true,
     });
     if (options.stdin !== undefined) {
@@ -1980,7 +2268,7 @@ export class BrowserBroker {
     const text = `${output.stdout ?? ''}${output.stderr ? `\n${output.stderr}` : ''}`.trim();
     return {
       ok: !('error' in output),
-      text: text.slice(0, settings.maxOutputBytes),
+      text: options.rawJson ? text : truncateBrowserOutput(text, settings.maxOutputBytes),
       details: { sessionId: session.id, command: command[0] },
     };
   }
@@ -2033,6 +2321,10 @@ export class BrowserBroker {
     const session: Session = { ...input, id, profile, lastUsedAt: Date.now() };
     this.sessions.set(id, session);
     return session;
+  }
+
+  private sessionLockKey(input: BrowserSessionInput): string {
+    return `${input.userId ?? 'default'}:${input.threadId || input.taskId}`;
   }
 
   private async withLock(key: string, work: () => Promise<BrowserResult>): Promise<BrowserResult> {

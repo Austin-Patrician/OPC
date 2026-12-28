@@ -2,6 +2,7 @@ import { defineExtension, hook, ToolTask } from '@earendil-works/pi-durable';
 import type { WindowsShellMode } from '@opc/shared/domain';
 import { buildPolicy, defaultDeniedRoots, detectBackend, type SandboxStatus } from './detect';
 import { isInside, resolveRealPathOrAncestor, resolveToolPath } from './policy';
+import { classifyWindowsShellCommand } from './windowsCommandPolicy';
 import { sandboxedShellCommand, workspaceOf } from './workspaces';
 
 const WRITE_PATH_TOOLS = new Set(['write', 'edit']);
@@ -114,11 +115,14 @@ export function createSandboxExtension(options: SandboxExtensionOptions = {}) {
             if (!command) return { block: '拒绝：缺少 command 参数' };
 
             if (status.backend === 'windows-guarded') {
-              const mode = options.windowsShellMode?.() ?? 'ask';
+              const mode = options.windowsShellMode?.() ?? 'safe-auto';
               if (mode === 'disabled') {
                 return { block: '终端命令执行已在「设置 → 运行时」中禁用。' };
               }
-              if (mode === 'ask' && options.authorizeShell) {
+              const needsApproval =
+                mode === 'ask' ||
+                (mode === 'safe-auto' && !classifyWindowsShellCommand(command, workspace).safe);
+              if (needsApproval && options.authorizeShell) {
                 const signal = (context as { abortSignal?: AbortSignal } | undefined)?.abortSignal;
                 const verdict = options.authorizeShell({
                   conversationId: api.conversationId,
@@ -131,7 +135,7 @@ export function createSandboxExtension(options: SandboxExtensionOptions = {}) {
                   if (!verdict) {
                     return {
                       block:
-                        '当前模式为「按任务审批」，已向用户弹出执行确认卡片：请暂停等待用户批准，不要换路绕过或重复请求同一命令。',
+                        '当前模式需要审批该终端命令，已向用户弹出执行确认卡片：请暂停等待用户批准，不要换路绕过或重复请求同一命令。',
                     };
                   }
                   return undefined;

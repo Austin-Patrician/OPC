@@ -224,11 +224,6 @@ export function ExtensionDetailsDialog({
                       <code className="min-w-0 truncate font-mono text-xs font-medium text-ink">
                         {tool.name}
                       </code>
-                      {tool.deferred ? (
-                        <span className="ml-auto shrink-0 rounded-full border border-line bg-surface px-1.5 py-0.5 text-3xs text-ink-quaternary">
-                          {t('capabilities.deferred')}
-                        </span>
-                      ) : null}
                     </div>
                     <p className="mt-0.5 line-clamp-2 text-3xs leading-relaxed text-ink-tertiary">
                       {tool.description || t(`capabilities.tools.${tool.name}`, { defaultValue: '' })}

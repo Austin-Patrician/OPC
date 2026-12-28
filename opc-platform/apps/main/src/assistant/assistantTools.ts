@@ -357,8 +357,6 @@ export class AssistantToolsService {
 export interface AssistantToolsExtensionOptions {
   /** Omit web_search/web_read when no search provider is enabled+keyed, and web_crawl* when Firecrawl is unavailable. */
   filterUnavailableSearch?: boolean;
-  /** Mark web_crawl and web_crawl_status as deferred (for Worker registries with tool_search). */
-  deferCrawl?: boolean;
 }
 
 export function createAssistantToolsExtension(
@@ -367,7 +365,6 @@ export function createAssistantToolsExtension(
 ) {
   const hasSearch = !options?.filterUnavailableSearch || service.hasEnabledSearchProvider();
   const hasCrawl = !options?.filterUnavailableSearch || service.hasEnabledCrawlProvider();
-  const crawlDeferred = options?.deferCrawl ? { deferred: true as const } : {};
 
   const tools = [
     defineTool({ name: 'current_time', description: '获取当前准确日期和时间。默认使用设置的时区（或系统时区），也可传入 IANA 时区。', parameters: Type.Object({ timezone: Type.Optional(Type.String()) }), async execute(args) { return { output: [{ type: 'text', text: service.currentTime(args.timezone) }] }; } }),
@@ -419,14 +416,12 @@ export function createAssistantToolsExtension(
       ? [
           defineTool({
             name: 'web_crawl',
-            ...crawlDeferred,
             description: '启动一个站点抓取任务，返回 Firecrawl 的任务标识和状态。',
             parameters: Type.Object({ url: Type.String(), limit: Type.Optional(Type.Number()) }),
             async execute(args) { return { output: [{ type: 'text', text: await service.crawlUrl(args.url, args.limit) }] }; },
           }),
           defineTool({
             name: 'web_crawl_status',
-            ...crawlDeferred,
             description: '查询站点抓取任务状态和结果。',
             parameters: Type.Object({ crawlId: Type.String() }),
             async execute(args) { return { output: [{ type: 'text', text: await service.crawlStatus(args.crawlId) }] }; },

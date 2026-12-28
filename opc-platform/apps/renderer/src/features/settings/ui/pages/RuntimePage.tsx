@@ -232,6 +232,7 @@ export function RuntimePage() {
                     }
                   }}
                   options={[
+                    { value: 'safe-auto', label: t('settings.runtime.shellModeSafeAuto') },
                     { value: 'ask', label: t('settings.runtime.shellModeAsk') },
                     { value: 'auto', label: t('settings.runtime.shellModeAuto') },
                     { value: 'disabled', label: t('settings.runtime.shellModeDisabled') },

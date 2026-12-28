@@ -142,7 +142,7 @@ export function createDouyinToolExtension(deps: DouyinToolDeps) {
       section('douyin-guidance', () =>
         [
           '## 抖音开放 CLI 专有边界',
-          '- 涉及抖音账号授权、作品查询、文案提取或发布时，请通过 `tool_search` 加载 `douyin_*` 工具（配合 `read_skill("douyin-open-cli")`），不要在 `bash` 里执行外部 CLI。',
+          '- 涉及抖音账号授权、作品查询、文案提取或发布时，请直接使用内置 `douyin_*` 工具（配合 `read_skill("douyin-open-cli")`），不要在 `bash` 里执行外部 CLI。',
           '- **严禁擅自回退 `browser_*` / `desktop_*` 启动浏览器 CDP**：若 `douyin_query` / `douyin_help` 确认开放接口不返回播放量、粉丝数、完播率等创作者后台字段，直接如实写明“官方 CLI 开放接口暂不提供该项”，禁止自行打开网页抓取补数，除非用户明确指令要求访问网页端。',
         ].join('\n'),
       ),
@@ -152,7 +152,6 @@ export function createDouyinToolExtension(deps: DouyinToolDeps) {
         name: 'douyin_auth_login',
         description:
           '检查抖音 Open CLI 登录状态；未登录或需要切换/重新授权时，在对话中弹出二维码接管卡片引导用户在手机抖音 App 扫码登录并等待授权完成。',
-        deferred: true,
         parameters: Type.Object({
           reason: Type.Optional(
             Type.String({ description: '向用户说明为什么需要扫码授权抖音账号' }),
@@ -313,7 +312,6 @@ export function createDouyinToolExtension(deps: DouyinToolDeps) {
         name: 'douyin_help',
         description:
           '查看 douyin-open-cli 命令帮助（`-h`）或安全读取 Buddy 托管的 `douyin-open-cli` 技能参考文档（如 SKILL.md、references/video/read.md）。不触发写操作，不会访问用户系统外部目录。',
-        deferred: true,
         parameters: Type.Object({
           subcommands: Type.Optional(
             Type.Array(Type.String(), {
@@ -343,7 +341,6 @@ export function createDouyinToolExtension(deps: DouyinToolDeps) {
         name: 'douyin_query',
         description:
           '执行抖音 Open CLI 只读查询命令（例如视频列表 `["video", "list", "--count", "10"]`、视频文案、账号收藏等）。自动锁定 Buddy 独立配置目录与 `--output json`，禁止任何写入、认证或 `-y/--yes` 标志。',
-        deferred: true,
         parameters: Type.Object({
           argv: Type.Array(Type.String(), {
             description: 'CLI 参数数组（不含二进制名），例如 ["video", "list", "--count", "10"]',
@@ -375,7 +372,6 @@ export function createDouyinToolExtension(deps: DouyinToolDeps) {
         name: 'douyin_write',
         description:
           '执行抖音 Open CLI 写入操作（发布视频/图文、回复评论、编辑或删除内容等）。宿主会先强制执行 `--dry-run` 预检并将预检结果呈现在单次确认审批卡中，用户批准后才注入 `--yes` 正式执行；永远不会自动重试 WRITE_OUTCOME_UNKNOWN。',
-        deferred: true,
         parameters: Type.Object({
           argv: Type.Array(Type.String(), {
             description: '写入命令参数数组（禁止自行包含 --yes/-y/--dry-run/--debug-unsafe）',

@@ -1,11 +1,9 @@
-import type { ContextView, EntryId } from '@earendil-works/pi-durable';
+import type { ContextView } from '@earendil-works/pi-durable';
 import type { CompactionSettings, ProviderConfig } from '@opc/shared/domain';
 import { describe, expect, it } from 'vitest';
 import {
-  buildCrossTurnImageEvictionEdits,
   buildRouterCompactionSettings,
   buildWorkerCompactionSettings,
-  capWorkerThinkingLevel,
   createWorkerContextHygieneExtension,
   estimateActiveContextTokens,
   pruneToolImagesInMessages,
@@ -155,42 +153,6 @@ describe('worker contextHygiene', () => {
     expect((res!.messages[3] as Extract<ContextMessage, { role: 'toolResult' }>).content[0]?.type).toBe('image');
   });
 
-  it('buildCrossTurnImageEvictionEdits 按 contributions 识别并卸载上一轮工具图片，跳过已卸载条目', () => {
-    const call1 = assistantToolCall('c1', 'output/preview/page_1.png');
-    const tr1 = toolResultWithImage('c1', 80_000);
-    const alreadyReplaced: ContextMessage = {
-      role: 'toolResult',
-      toolCallId: 'c0',
-      toolName: 'read',
-      content: [{ type: 'text', text: '[上一轮任务已查看的图片已卸载]' }],
-      isError: false,
-      timestamp: 1,
-    };
-
-    const view: ContextView = {
-      head: undefined,
-      entries: [
-        // 原始 entry.model 里仍带着 image，但 contributions[0] 已被旧 ContextEdit 替换成纯文本
-        { id: 10 as EntryId, conversationId: 1 as never, kind: 'pi.tool-result', model: [tr1] },
-        { id: 11 as EntryId, conversationId: 1 as never, kind: 'pi.assistant', model: [call1] },
-        { id: 12 as EntryId, conversationId: 1 as never, kind: 'pi.tool-result', model: [tr1] },
-      ],
-      contributions: [[alreadyReplaced], [call1], [tr1]],
-      messages: [alreadyReplaced, call1, tr1],
-    };
-
-    const edits = buildCrossTurnImageEvictionEdits(view);
-    expect(edits).toHaveLength(1);
-    expect(edits[0]?.target).toBe(12);
-    expect(edits[0]?.action).toBe('replace');
-    if (edits[0]?.action === 'replace') {
-      const replaced = edits[0].messages[0] as Extract<ContextMessage, { role: 'toolResult' }>;
-      expect(replaced.toolCallId).toBe('c1');
-      expect(replaced.content[0]).toMatchObject({ type: 'text' });
-      expect((replaced.content[0] as { text: string }).text).toContain('output/preview/page_1.png');
-    }
-  });
-
   it('estimateActiveContextTokens 结合最近 usage 与后续图片固定估算 token，不被 base64 字符数放大', () => {
     const view: ContextView = {
       head: undefined,
@@ -222,6 +184,35 @@ describe('worker contextHygiene', () => {
     // 40500 + 24 + 1600 = 42124，而不会错误算成 40500 + 400000
     expect(tokens).toBeGreaterThan(40_500);
     expect(tokens).toBeLessThan(45_000);
+  });
+
+  it('estimateActiveContextTokens 计入 cacheWrite，避免首轮写缓存被低估', () => {
+    const view: ContextView = {
+      head: undefined,
+      entries: [],
+      contributions: [],
+      messages: [
+        {
+          role: 'assistant',
+          content: [{ type: 'text', text: '收到' }],
+          api: 'anthropic-messages',
+          provider: 'anthropic',
+          model: 'claude-sonnet-4-6',
+          usage: {
+            input: 120,
+            cacheRead: 0,
+            cacheWrite: 42_000,
+            output: 80,
+            totalTokens: 42_200,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: 'stop',
+          timestamp: 1,
+        },
+      ],
+    };
+
+    expect(estimateActiveContextTokens(view)).toBe(42_200);
   });
 
   it('buildWorkerCompactionSettings 按真实窗口 + 安全留白与页面参数计算 Worker 覆盖，不再硬锁 90K', () => {
@@ -345,16 +336,5 @@ describe('worker contextHygiene', () => {
     expect(result.modelOverrides?.['relay/gpt-6-sol']).toBeUndefined();
     const override = result.modelOverrides?.['relay/big-1m'];
     expect(1_000_000 - (override?.reserveTokens ?? 0)).toBe(272_000 - 16_384);
-  });
-
-  it('capWorkerThinkingLevel 将 high/xhigh/max 限制为 medium，保留 low/minimal/off 并支持 uncap', () => {
-    expect(capWorkerThinkingLevel('high')).toBe('medium');
-    expect(capWorkerThinkingLevel('xhigh')).toBe('medium');
-    expect(capWorkerThinkingLevel('max')).toBe('medium');
-    expect(capWorkerThinkingLevel('medium')).toBe('medium');
-    expect(capWorkerThinkingLevel('low')).toBe('low');
-    expect(capWorkerThinkingLevel('minimal')).toBe('minimal');
-    expect(capWorkerThinkingLevel('off')).toBe('off');
-    expect(capWorkerThinkingLevel('high', { uncap: true })).toBe('high');
   });
 });

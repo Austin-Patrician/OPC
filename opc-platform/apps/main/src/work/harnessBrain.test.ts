@@ -1,12 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { tmpdir } from 'node:os';
 import type { WorkTask } from '@opc/shared/domain';
 import {
+  buildDeltaPrompt,
   buildPrompt,
   buildRetryFeedbackPrompt,
-  extractMcpHints,
   HarnessBrain,
-  resolvePreloadedToolNames,
   WORKER_ROLE_SECTION,
 } from './harnessBrain';
 
@@ -68,8 +67,8 @@ describe('执行体看到的提示词', () => {
 
     expect(steeringAt).toBeGreaterThan(briefAt);
     expect(prompt).toContain('- 改成 8080，不要 3000');
-    // 规定排在最后：它是长期约束，改方向是"这一次"的话。
-    expect(factsAt).toBeGreaterThan(steeringAt);
+    // 长期稳定的工作台规定排在任务契约之前，便于跨任务最大化共享前缀缓存。
+    expect(factsAt).toBeLessThan(briefAt);
     expect(prompt).toContain('以这里为准');
   });
 
@@ -83,7 +82,7 @@ describe('执行体看到的提示词', () => {
     expect(prompt).not.toContain('历史避坑提醒');
   });
 
-  it('顺序：改过的方向 > 核心画像与铁律 > 历史避坑 > 工作台的规定 > 相关专题', () => {
+  it('顺序：稳定上下文（核心画像与铁律 > 工作台的规定）> 任务与改过的方向 > 历史避坑 > 相关专题', () => {
     const prompt = buildPrompt(
       task({
         steering: [{ note: '改成 8080', at: 1 }],
@@ -95,10 +94,11 @@ describe('执行体看到的提示词', () => {
     );
 
     const at = (needle: string) => prompt.indexOf(needle);
-    expect(at('用户在做这件事的过程中改了方向')).toBeLessThan(at('用户环境、习惯与长期铁律'));
-    expect(at('用户环境、习惯与长期铁律')).toBeLessThan(at('历史避坑提醒'));
-    expect(at('历史避坑提醒')).toBeLessThan(at('工作台的规定'));
-    expect(at('工作台的规定')).toBeLessThan(at('相关专题与背景知识'));
+    expect(at('用户环境、习惯与长期铁律')).toBeLessThan(at('工作台的规定'));
+    expect(at('工作台的规定')).toBeLessThan(at('任务：'));
+    expect(at('任务：')).toBeLessThan(at('用户在做这件事的过程中改了方向'));
+    expect(at('用户在做这件事的过程中改了方向')).toBeLessThan(at('历史避坑提醒'));
+    expect(at('历史避坑提醒')).toBeLessThan(at('相关专题与背景知识'));
   });
 
   it('没有避坑与核心记忆时不留空标题', () => {
@@ -476,102 +476,10 @@ describe('把话插进正在跑的活', () => {
     expect(prompt).not.toContain('严禁用 bash 翻查 OPC 程序目录');
   });
 
-  it('Turn-0 预激活根据 contract.toolHints 与确定性信号匹配延迟工具家族，普通编码任务零额外预加载', () => {
-    const deferred = [
-      'browser_open',
-      'browser_snapshot',
-      'github_list_repos',
-      'github_get_pr_diff',
-      'generate_video',
-      'mcp__notion__search',
-      'mcp__notion__create_page',
-      'mcp__linear__list_issues',
-    ];
-
-    expect(
-      resolvePreloadedToolNames({ objective: '写一个单元测试', deliverable: 'test.ts' }, deferred),
-    ).toEqual([]);
-
-    expect(
-      resolvePreloadedToolNames(
-        { objective: '查看文档', deliverable: '摘要', toolHints: ['github', 'mcp:notion'] },
-        deferred,
-      ),
-    ).toEqual([
-      'github_list_repos',
-      'github_get_pr_diff',
-      'mcp__notion__search',
-      'mcp__notion__create_page',
-    ]);
-
-    expect(
-      resolvePreloadedToolNames(
-        { objective: '检查 github.com/acme/repo PR #42 的改动', deliverable: '评审报告' },
-        deferred,
-      ),
-    ).toEqual(['github_list_repos', 'github_get_pr_diff']);
-
-    expect(extractMcpHints({ toolHints: ['browser', 'mcp:notion', 'mcp__feishu__read'] })).toEqual([
-      'notion',
-      'feishu',
-    ]);
-  });
-
-  it('Turn-0 仅在命中 mcp hint 时等待 ensureMcpReady，并在创建会话时写入 AgentDoc.modelTools.add', async () => {
-    const ensureMcpReady = vi.fn(async () => true);
-    let capturedInit: ((tx: unknown, convId: unknown) => Promise<void>) | undefined;
-    const conversation = {
-      id: 'conv-preload',
-      submit: async () => ({ wait: async () => ({ type: 'input', status: 'done', answer: 'a1' }) }),
-      commit: async (fn: (tx: { entry: () => Promise<{ model: unknown[] }> }) => unknown) =>
-        fn({ entry: async () => ({ model: [{ role: 'assistant', content: [{ type: 'text', text: 'ok' }] }] }) }),
-    };
-    const harness = {
-      createConversation: async (opts: { init?: (tx: unknown, convId: unknown) => Promise<void> }) => {
-        capturedInit = opts.init;
-        return conversation;
-      },
-      usage: async () => ({}),
-    };
-    const brain = new HarnessBrain({
-      harnessFor: async () => ({
-        harness: harness as never,
-        scopeKey: 'pool-w1',
-        deferredToolNames: () => ['mcp__notion__search', 'mcp__notion__read', 'browser_open'],
-        ensureMcpReady,
-      }),
-      context: async () => ({}) as never,
-      model: () => ({ providerId: 'p', modelId: 'm' }),
-      thinking: () => 'low',
-      price: () => ({ inputUsdPerM: 0, outputUsdPerM: 0 }),
-      onTokens: () => undefined,
-    });
-
-    await brain.execute({
-      task: task({
-        contract: {
-          objective: '查 Notion 周报',
-          deliverable: '摘要',
-          outputs: [],
-          toolHints: ['mcp:notion'],
-        },
-      }),
-      workspaceDir: tmpdir(),
-      log: () => undefined,
-    });
-
-    expect(ensureMcpReady).toHaveBeenCalledWith('notion');
-    expect(capturedInit).toBeTypeOf('function');
-    const agentState: { modelTools?: { add?: string[] } } = {};
-    await capturedInit!({ doc: async () => agentState }, 'conv-preload');
-    expect(agentState.modelTools?.add).toEqual(['mcp__notion__search', 'mcp__notion__read']);
-  });
-
-  it('正常回合将全局 high 思考强度封顶为 medium，且保留截断重试时降级为 low 的能力', async () => {
+  it('严格遵守用户设置的思考深度（不再暗降 high/xhigh 或浏览器任务），仅截断重试时临时降为 low', async () => {
     const createdThinking: Array<string | undefined> = [];
-    const logs: string[] = [];
     const conversation = {
-      id: 'conv-cap',
+      id: 'conv-honor-thinking',
       submit: async () => ({
         wait: async () => ({ type: 'input', status: 'done', answer: 'ans-1' }),
       }),
@@ -600,12 +508,35 @@ describe('把话插进正在跑的活', () => {
     });
 
     await brain.execute({
-      task: task(),
+      task: task({
+        contract: {
+          objective: '打开 https://stripe.com/pricing 对比企业版价格',
+          deliverable: '价格对比结论',
+          outputs: [{ kind: 'text', description: '结论' }],
+        },
+      }),
       workspaceDir: tmpdir(),
-      log: (msg) => logs.push(msg),
+      log: () => undefined,
     });
 
-    expect(createdThinking).toEqual(['medium']);
-    expect(logs.some((msg) => msg.includes('自动限制为 medium'))).toBe(true);
+    expect(createdThinking).toEqual(['high']);
+  });
+
+  it('buildPrompt 将跨任务稳定记忆与工作台规矩前置，且 buildDeltaPrompt 仅在变动时附带 [上下文更新]', () => {
+    const prompt = buildPrompt(
+      task({
+        memoryCore: '- [铁律] 优先写中文注释',
+        facts: [{ statement: '交付必须带 README' } as never],
+      }),
+    );
+    expect(prompt.indexOf('用户环境、习惯与长期铁律')).toBeLessThan(prompt.indexOf('任务：'));
+    expect(prompt.indexOf('工作台的规定')).toBeLessThan(prompt.indexOf('任务：'));
+
+    const unchangedDelta = buildDeltaPrompt(task({ turnMode: 'append' }), []);
+    expect(unchangedDelta).not.toContain('[上下文更新]');
+
+    const updatedDelta = buildDeltaPrompt(task({ turnMode: 'append' }), [], '- [铁律] 新增规范');
+    expect(updatedDelta).toContain('[上下文更新]');
+    expect(updatedDelta).toContain('新增规范');
   });
 });

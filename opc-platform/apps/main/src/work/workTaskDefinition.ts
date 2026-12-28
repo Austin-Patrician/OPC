@@ -117,6 +117,7 @@ let services: WorkTaskServices | null = null;
 const DURABLE_WAIT_SLICE_MS = 5_000;
 const approvalWaiters = new Map<string, Set<() => void>>();
 const childWaiters = new Map<string, Set<() => void>>();
+const terminalWaiters = new Map<string, Set<() => void>>();
 
 function notifyWaiters(registry: Map<string, Set<() => void>>, key: string): void {
   const listeners = registry.get(key);
@@ -168,6 +169,16 @@ export function notifyApprovalResolved(taskId: string): void {
 /** Immediately wakes a parent durable task waiting in the `collect` phase for child completion. */
 export function notifyChildSettled(parentTaskId: string): void {
   notifyWaiters(childWaiters, parentTaskId);
+}
+
+/** Immediately wakes `DurableWorkRunner.awaitOutcome` when `workTaskId` commits terminal. */
+export function notifyTaskTerminal(workTaskId: string): void {
+  notifyWaiters(terminalWaiters, workTaskId);
+}
+
+/** Event-driven wait for `workTaskId` terminal transition, avoiding up to 2s polling blind spots. */
+export function waitForTaskTerminal(workTaskId: string, timeoutMs: number): Promise<boolean> {
+  return waitForSignal(terminalWaiters, workTaskId, timeoutMs);
 }
 
 export function setWorkTaskServices(next: WorkTaskServices): void {
@@ -577,6 +588,7 @@ const definition: TaskDefinition<WorkTaskInput, WorkTaskState, WorkTaskResult, o
         });
         if (attempts >= task.input.maxAttempts) {
           await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'completed', result } }), context);
+          notifyTaskTerminal(task.input.workTaskId);
         } else {
           await runtime.commit(
             () => ({
@@ -624,6 +636,7 @@ const definition: TaskDefinition<WorkTaskInput, WorkTaskState, WorkTaskResult, o
           () => ({ status: 'terminal', outcome: { status: 'completed', result } }),
           context,
         );
+        notifyTaskTerminal(task.input.workTaskId);
         return;
       }
 
@@ -660,6 +673,7 @@ const definition: TaskDefinition<WorkTaskInput, WorkTaskState, WorkTaskResult, o
       }),
       context,
     );
+    notifyTaskTerminal(task.input.workTaskId);
   },
 };
 
