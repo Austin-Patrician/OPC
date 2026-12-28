@@ -4341,7 +4341,7 @@ export class WorkService {
         }
       });
       if (process.env.OPC_DEBUG_PERF === '1' || process.env.OPC_DEBUG_CACHE === '1') {
-        console.info(
+        console.warn(
           `[perf:harness] opened key=${cacheKey} bootMs=${bootMs} registryMs=${mcpMountMs}`,
         );
       }

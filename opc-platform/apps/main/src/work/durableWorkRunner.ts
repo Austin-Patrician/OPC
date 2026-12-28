@@ -76,7 +76,7 @@ export class DurableWorkRunner {
 
     const settled = await this.awaitOutcome(task.id, harness, durableId);
     if (process.env.OPC_DEBUG_PERF === '1' || process.env.OPC_DEBUG_CACHE === '1') {
-      console.info(
+      console.warn(
         `[perf:durable] task=${task.id} status=${settled.status} harnessMs=${harnessMs} totalMs=${Date.now() - startedAt}`,
       );
     }

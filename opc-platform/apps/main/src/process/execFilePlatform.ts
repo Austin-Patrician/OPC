@@ -1,9 +1,9 @@
 import { createRequire } from 'node:module';
-import { execFile, type ChildProcess, type ExecFileOptions } from 'node:child_process';
+import { execFile, type ChildProcess, type ExecFileOptions, type spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
-const crossSpawn = createRequire(import.meta.url)('cross-spawn') as typeof import('node:child_process').spawn;
+const crossSpawn = createRequire(import.meta.url)('cross-spawn') as typeof spawn;
 
 export interface ExecFileOutput {
   stdout: string;

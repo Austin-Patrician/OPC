@@ -764,7 +764,7 @@ export class HarnessBrain implements TaskBrain {
         }
       }
       if (isPerfDebugEnabled()) {
-        console.info(
+        console.warn(
           `[perf:worker] task=${task.id} scope=${scopeKey} ` +
             `harnessMs=${harnessReadyMs} prepMs=${submitStartedAt - executeStartedAt} ` +
             `llmLoopMs=${Date.now() - submitStartedAt} preloaded=${preloadedTools.length} tools=${recordedTools}`,
