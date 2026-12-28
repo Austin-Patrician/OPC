@@ -52,6 +52,8 @@ class FakeFeishuPlugin implements ChannelPlugin {
   readonly transport = 'socket' as const;
   ctx: ChannelPluginContext | null = null;
   sent: ChannelSendPayload[] = [];
+  markThinking?: ChannelPlugin['markThinking'];
+  addReaction?: ChannelPlugin['addReaction'];
 
   constructor(private readonly store: ChannelStore) {}
 
@@ -124,6 +126,8 @@ class FakeDingTalkPlugin implements ChannelPlugin {
   readonly transport = 'socket' as const;
   ctx: ChannelPluginContext | null = null;
   sent: ChannelSendPayload[] = [];
+  markThinking?: ChannelPlugin['markThinking'];
+  addReaction?: ChannelPlugin['addReaction'];
 
   constructor(private readonly store: ChannelStore) {}
 
@@ -198,6 +202,8 @@ class FakeSlackPlugin implements ChannelPlugin {
   readonly transport = 'socket' as const;
   ctx: ChannelPluginContext | null = null;
   sent: ChannelSendPayload[] = [];
+  markThinking?: ChannelPlugin['markThinking'];
+  addReaction?: ChannelPlugin['addReaction'];
 
   constructor(private readonly store: ChannelStore) {}
 
@@ -270,6 +276,7 @@ class FakeWeComPlugin implements ChannelPlugin {
   readonly transport = 'socket' as const;
   ctx: ChannelPluginContext | null = null;
   sent: ChannelSendPayload[] = [];
+  addReaction?: ChannelPlugin['addReaction'];
   thinkingCleanupReasons: Array<ChannelThinkingCleanupReason | undefined> = [];
 
   constructor(private readonly store: ChannelStore) {}
@@ -348,6 +355,8 @@ class FakeTelegramPlugin implements ChannelPlugin {
   readonly transport = 'polling' as const;
   ctx: ChannelPluginContext | null = null;
   sent: ChannelSendPayload[] = [];
+  markThinking?: ChannelPlugin['markThinking'];
+  addReaction?: ChannelPlugin['addReaction'];
 
   constructor(private readonly store: ChannelStore) {}
 
@@ -422,6 +431,8 @@ class FakeGitHubPlugin implements ChannelPlugin {
   readonly silentPairing = true;
   ctx: ChannelPluginContext | null = null;
   sent: ChannelSendPayload[] = [];
+  markThinking?: ChannelPlugin['markThinking'];
+  addReaction?: ChannelPlugin['addReaction'];
 
   constructor(private readonly store: ChannelStore) {}
 
@@ -494,6 +505,8 @@ class FakeQQPlugin implements ChannelPlugin {
   readonly transport = 'socket' as const;
   ctx: ChannelPluginContext | null = null;
   sent: ChannelSendPayload[] = [];
+  markThinking?: ChannelPlugin['markThinking'];
+  addReaction?: ChannelPlugin['addReaction'];
 
   constructor(private readonly store: ChannelStore) {}
 
@@ -1164,5 +1177,107 @@ describe('ChannelManager', () => {
     });
     expect(proactive.ok).toBe(true);
     expect(qq.sent.at(-1)?.address).toBe('qq:group:qq_grp_77');
+  });
+
+  it('clears pending thinking reaction before posting native reaction and mirrors emoji to desktop', async () => {
+    const db = makeInMemoryDb();
+    dbs.push(db);
+    const store = new ChannelStore(db, testCipher);
+    store.updateFeishuConfig({
+      enabled: true,
+      appId: 'cli_react',
+      appSecret: 'sec_react',
+      mirrorToDesktop: true,
+      access: { dmPolicy: 'open', groupPolicy: 'open' },
+    });
+    store.updateDingTalkConfig({
+      enabled: true,
+      clientId: 'dt_react',
+      clientSecret: 'sec_dt_react',
+      mirrorToDesktop: true,
+      access: { dmPolicy: 'open', groupPolicy: 'open' },
+    });
+
+    const mirroredReactions: Array<{ channelId: string; externalId: string; emoji: string }> = [];
+    const callOrder: string[] = [];
+    const manager = new ChannelManager({
+      store,
+      threads: {
+        enqueueOnce: () => ({ inserted: true, event: { id: 'ev_react' } as never }),
+      },
+      chat: {
+        appendMirroredUserMessage: () => undefined,
+        appendMirroredAssistantMessage: () => undefined,
+        reactToMirroredMessage: (channelId, externalId, emoji) => {
+          mirroredReactions.push({ channelId, externalId, emoji });
+          return { ok: true };
+        },
+      },
+      attachmentsDir: 'C:\\temp\\attachments',
+    });
+
+    const feishu = new FakeFeishuPlugin(store);
+    feishu.markThinking = async () => async () => {
+      callOrder.push('clear_thinking');
+    };
+    feishu.addReaction = async (messageId, emoji) => {
+      callOrder.push(`add_reaction:${messageId}:${emoji}`);
+      return { ok: true };
+    };
+    const dingtalk = new FakeDingTalkPlugin(store);
+    manager.registerPlugin(feishu);
+    manager.registerPlugin(dingtalk);
+    await manager.startEnabled();
+
+    await feishu.ctx!.onInboundMessage({
+      channelId: 'feishu',
+      channelName: '飞书 / Lark',
+      transport: 'socket',
+      messageId: 'om_react_1',
+      chatId: 'oc_react_1',
+      chatKind: 'p2p',
+      chatTitle: '张三',
+      senderId: 'ou_1',
+      senderName: '张三',
+      isBotSender: false,
+      mentionsBot: true,
+      text: '收到啦',
+      attachments: [],
+      timestamp: Date.now(),
+      replyTarget: {
+        adapterId: 'feishu',
+        source: 'im',
+        address: 'feishu:chat:oc_react_1',
+        messageId: 'om_react_1',
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    const feishuRes = await manager.addExternalReaction(
+      {
+        adapterId: 'feishu',
+        source: 'im',
+        address: 'feishu:chat:oc_react_1',
+        messageId: 'om_react_1',
+      },
+      '👌',
+    );
+    expect(feishuRes).toEqual({ ok: true, mirrored: true });
+    expect(callOrder).toEqual(['clear_thinking', 'add_reaction:om_react_1:👌']);
+    expect(mirroredReactions).toEqual([
+      { channelId: 'feishu', externalId: 'om_react_1', emoji: '👌' },
+    ]);
+
+    // Unsupported plugin (DingTalk) gracefully skips native API while still mirroring to desktop.
+    const dtRes = await manager.addExternalReaction(
+      {
+        adapterId: 'dingtalk',
+        source: 'im',
+        address: 'dingtalk:dm:staff_1',
+        messageId: 'dt_msg_9',
+      },
+      '🫡',
+    );
+    expect(dtRes).toEqual({ ok: true, externalSkipped: true, mirrored: true });
   });
 });

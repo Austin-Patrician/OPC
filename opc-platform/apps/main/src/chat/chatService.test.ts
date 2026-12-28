@@ -28,18 +28,24 @@ describe('ChatService：Router 是聊天的对面', () => {
   it('你说的话变成一条 Trigger，聊天本身不生成回复', async () => {
     // 故意留一个执行体在快照里：他要是不该被叫来回答，留着也不会被叫。
     const chat = new ChatService({ agents: [], conversations: [] });
-    const triggers: { conversationId: string; text: string }[] = [];
+    const triggers: { conversationId: string; messageId: string; text: string }[] = [];
     chat.onUserMessage = (input) => triggers.push(input);
 
     const id = chat.ensureAssistant();
     chat.sendMessage({ conversationId: id, text: '上次那个报表做完了吗' });
     await vi.advanceTimersByTimeAsync(1_000);
 
-    expect(triggers).toEqual([{ conversationId: id, text: '上次那个报表做完了吗' }]);
     const conversation = chat.getSnapshot().conversations.find((item) => item.id === id)!;
     // 只有你那一条。回复要等 Router 决定，不是这里编出来的。
     expect(conversation.messages).toHaveLength(1);
     expect(conversation.messages[0]!.senderId).toBe('user');
+    expect(triggers).toEqual([
+      {
+        conversationId: id,
+        messageId: conversation.messages[0]!.id,
+        text: '上次那个报表做完了吗',
+      },
+    ]);
   });
 
   it('为当前会话维护助手阶段，并在完成后短暂回到在线', async () => {
@@ -424,7 +430,7 @@ describe('ChatService：Router 是聊天的对面', () => {
         },
       ],
     });
-    const triggers: { conversationId: string; text: string }[] = [];
+    const triggers: { conversationId: string; messageId: string; text: string }[] = [];
     chat.onUserMessage = (input) => triggers.push(input);
 
     chat.sendMessage({ conversationId: 'dm-worker-1', text: '那个报表呢' });
@@ -433,7 +439,13 @@ describe('ChatService：Router 是聊天的对面', () => {
     const conversation = chat.getSnapshot().conversations[0]!;
     expect(conversation.messages).toHaveLength(1);
     expect(conversation.messages[0]!.senderId).toBe('user');
-    expect(triggers).toEqual([{ conversationId: 'dm-worker-1', text: '那个报表呢' }]);
+    expect(triggers).toEqual([
+      {
+        conversationId: 'dm-worker-1',
+        messageId: conversation.messages[0]!.id,
+        text: '那个报表呢',
+      },
+    ]);
   });
 
   it('readRecentTranscript 返回倒序有界最近消息且按时间正序排列，persist 仅写变更行', () => {
@@ -482,6 +494,123 @@ describe('ChatService：Router 是聊天的对面', () => {
 
       const reloaded = new ChatService({ agents: [], conversations: [], db });
       expect(reloaded.getSnapshot().conversations.find((item) => item.id === id)?.messages).toEqual([]);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('toggleReaction 支持 Router 与用户双向表情表态、持久化到 SQLite 且不唤醒 Router', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'opc-chat-react-'));
+    const db = openCompanyDatabase(path.join(dir, 'company.db'));
+    try {
+      const chat = new ChatService({ agents: [], conversations: [], db });
+      const userWakeups: string[] = [];
+      chat.onUserMessage = (input) => userWakeups.push(input.messageId);
+      const id = chat.ensureAssistant();
+
+      chat.sendMessage({ conversationId: id, text: '帮我查一下今天的日志' });
+      const msgId = chat.getSnapshot().conversations[0]!.messages[0]!.id;
+      expect(userWakeups).toEqual([msgId]);
+
+      const routerAck = chat.toggleReaction({
+        conversationId: id,
+        messageId: msgId,
+        emoji: '🫡',
+        actor: 'router',
+        mode: 'add',
+      });
+      expect(routerAck).toEqual({ ok: true, action: 'added', emoji: '🫡' });
+
+      // User toggles +1 onto the same emoji silently (no Router wakeup)
+      const userPlusOne = chat.toggleReaction({
+        conversationId: id,
+        messageId: msgId,
+        emoji: '🫡',
+        actor: 'user',
+        mode: 'toggle',
+      });
+      expect(userPlusOne).toEqual({ ok: true, action: 'added', emoji: '🫡' });
+      expect(userWakeups).toHaveLength(1);
+
+      // Persists across restart
+      const reloaded = new ChatService({ agents: [], conversations: [], db });
+      const persisted = reloaded.getSnapshot().conversations[0]!.messages[0]!;
+      expect(persisted.reactions?.map((r) => `${r.actor}:${r.emoji}`)).toEqual([
+        'router:🫡',
+        'user:🫡',
+      ]);
+
+      // Toggle off user's +1 keeps Router's reaction
+      const userRemoved = reloaded.toggleReaction({
+        conversationId: id,
+        messageId: msgId,
+        emoji: '🫡',
+        actor: 'user',
+        mode: 'toggle',
+      });
+      expect(userRemoved).toEqual({ ok: true, action: 'removed', emoji: '🫡' });
+      expect(reloaded.getSnapshot().conversations[0]!.messages[0]!.reactions).toHaveLength(1);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reactToMirroredMessage 通过外部渠道 externalMessageId 精准关联桌面镜像气泡', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'opc-chat-mirror-react-'));
+    const db = openCompanyDatabase(path.join(dir, 'company.db'));
+    try {
+      const chat = new ChatService({ agents: [], conversations: [], db });
+      const mirroredId = chat.appendMirroredUserMessage({
+        text: '飞书发来的消息',
+        channelMeta: {
+          channelId: 'feishu',
+          channelName: '飞书 / Lark',
+          chatKind: 'p2p',
+          chatId: 'oc_1',
+          senderName: '张三',
+          direction: 'inbound',
+          externalMessageId: 'om_ext_99',
+          replyAddress: 'feishu:chat:oc_1',
+        },
+      });
+      expect(mirroredId).toBeTruthy();
+
+      const res = chat.reactToMirroredMessage('feishu', 'om_ext_99', '👌', 'router');
+      expect(res).toEqual({ ok: true, action: 'added', emoji: '👌' });
+
+      const msg = chat.getSnapshot().conversations[0]!.messages.find((m) => m.id === mirroredId);
+      expect(msg?.reactions?.map((r) => r.emoji)).toEqual(['👌']);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('sendMessage 持久化可选 quoteMeta 并在重载数据库后保持完整', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'opc-chat-quote-meta-'));
+    const db = openCompanyDatabase(path.join(dir, 'company.db'));
+    try {
+      const chat = new ChatService({ agents: [], conversations: [], db });
+      const id = chat.ensureAssistant();
+      chat.sendMessage({
+        conversationId: id,
+        text: '> 理解，但你这个号的风险其实很低\n\n那就好，我真的担心号没了',
+        quoteMeta: {
+          actor: 'assistant',
+          sourceLabel: '小助',
+          messageId: 'msg-assistant-1',
+        },
+      });
+
+      const reloaded = new ChatService({ agents: [], conversations: [], db });
+      const saved = reloaded.getSnapshot().conversations[0]!.messages[0];
+      expect(saved?.quoteMeta).toEqual({
+        actor: 'assistant',
+        sourceLabel: '小助',
+        messageId: 'msg-assistant-1',
+      });
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });

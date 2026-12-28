@@ -3,6 +3,7 @@ import path from 'node:path';
 import type {
   ApprovalPermitScope,
   ChatAttachmentRef,
+  MessageQuoteMeta,
   RouterScheduleDraft,
   RouterSchedulePatch,
   SpeechLanguage,
@@ -205,6 +206,23 @@ export class CoreRpcRouter {
         const conversationId = String(p.conversationId ?? '').trim() || this.deps.chat.ensureAssistant();
         const text = typeof p.text === 'string' ? p.text : '';
         const attachments = Array.isArray(p.attachments) ? (p.attachments as ChatAttachmentRef[]) : undefined;
+        const rawQuoteMeta =
+          p.quoteMeta && typeof p.quoteMeta === 'object'
+            ? (p.quoteMeta as Record<string, unknown>)
+            : undefined;
+        const quoteActor = rawQuoteMeta?.actor;
+        const quoteMeta: MessageQuoteMeta | undefined =
+          quoteActor === 'assistant' || quoteActor === 'user' || quoteActor === 'agent'
+            ? {
+                actor: quoteActor,
+                ...(typeof rawQuoteMeta?.sourceLabel === 'string' && rawQuoteMeta.sourceLabel.trim()
+                  ? { sourceLabel: rawQuoteMeta.sourceLabel.trim().slice(0, 80) }
+                  : {}),
+                ...(typeof rawQuoteMeta?.messageId === 'string' && rawQuoteMeta.messageId.trim()
+                  ? { messageId: rawQuoteMeta.messageId.trim().slice(0, 120) }
+                  : {}),
+              }
+            : undefined;
         const clientMessageId =
           typeof p.clientMessageId === 'string' && p.clientMessageId.trim()
             ? p.clientMessageId.trim().slice(0, 120)
@@ -222,9 +240,27 @@ export class CoreRpcRouter {
           conversationId,
           text,
           ...(attachments && attachments.length > 0 ? { attachments } : {}),
+          ...(quoteMeta ? { quoteMeta } : {}),
         };
         this.deps.chat.sendMessage(input);
         return { ok: true };
+      }
+
+      case 'chat.toggleReaction': {
+        const conversationId =
+          String(p.conversationId ?? '').trim() || this.deps.chat.ensureAssistant();
+        const messageId = String(p.messageId ?? '').trim();
+        const emoji = typeof p.emoji === 'string' ? p.emoji : '';
+        if (!messageId || !emoji.trim()) {
+          throw new Error('表情表态参数无效');
+        }
+        return this.deps.chat.toggleReaction({
+          conversationId,
+          messageId,
+          emoji,
+          actor: 'user',
+          mode: 'toggle',
+        });
       }
 
       case 'chat.markRead': {

@@ -63,6 +63,14 @@ export interface Intent {
   workerId: string;
 }
 
+/** Authorized inbound message target from the current Router batch that may receive an emoji reaction. */
+export interface ReactableMessageTarget {
+  eventId: string;
+  conversationId?: string;
+  desktopMessageId?: string;
+  replyTarget?: TriggerReplyTarget;
+}
+
 export interface RouterDeps {
   threads: ThreadRepository;
   /** 系统故障的去处。没有就只打到控制台（探针与测试走这条）。 */
@@ -83,6 +91,8 @@ export interface RouterDeps {
     context?: {
       attachments: readonly ChatAttachmentRef[];
       resultBlocks?: readonly ChatContentBlock[];
+      reactableTargets?: readonly ReactableMessageTarget[];
+      hasUnannouncedReports?: boolean;
     },
   ) => unknown | Promise<unknown>;
   /**
@@ -305,6 +315,7 @@ export class Router {
 
     this.interruptState = { active: false, requeue: false };
     const recalled = this.deps.recallContext?.(slow)?.trim() || undefined;
+    const reactableTargets = collectReactableTargets(slow);
     try {
       await this.deps.deliver(
         composeInput(
@@ -321,6 +332,8 @@ export class Router {
           ...(collectReportBlocks(reports).length > 0
             ? { resultBlocks: collectReportBlocks(reports) }
             : {}),
+          ...(reactableTargets.length > 0 ? { reactableTargets } : {}),
+          ...(reports.length > 0 ? { hasUnannouncedReports: true } : {}),
         },
       );
     } catch (error) {
@@ -550,6 +563,56 @@ function collectReplyTargets(
     if (report.replyTarget) found.set(report.replyTarget.address, report.replyTarget);
   }
   return [...found.values()];
+}
+
+/** Collects authorized inbound user/external messages from this batch for `react_to_message`. */
+function collectReactableTargets(events: readonly TriggerEvent[]): ReactableMessageTarget[] {
+  const targets: ReactableMessageTarget[] = [];
+  for (const event of events) {
+    const payload = event.payload;
+    if (!payload || typeof payload !== 'object') continue;
+    const rawReply = payload.replyTarget;
+    let replyTarget: TriggerReplyTarget | undefined;
+    if (rawReply && typeof rawReply === 'object') {
+      const candidate = rawReply as Partial<TriggerReplyTarget>;
+      if (
+        typeof candidate.adapterId === 'string' &&
+        typeof candidate.source === 'string' &&
+        typeof candidate.address === 'string' &&
+        candidate.address.trim() &&
+        typeof candidate.messageId === 'string' &&
+        candidate.messageId.trim()
+      ) {
+        replyTarget = {
+          adapterId: candidate.adapterId,
+          source: candidate.source,
+          address: candidate.address,
+          messageId: candidate.messageId,
+        };
+      }
+    }
+    const desktopMessageId =
+      event.source === 'im' &&
+      payload.directUser === true &&
+      typeof payload.messageId === 'string' &&
+      payload.messageId.trim()
+        ? payload.messageId.trim()
+        : undefined;
+    const conversationId =
+      desktopMessageId && typeof payload.conversationId === 'string' && payload.conversationId.trim()
+        ? payload.conversationId.trim()
+        : undefined;
+
+    if (desktopMessageId || replyTarget) {
+      targets.push({
+        eventId: event.id,
+        ...(conversationId ? { conversationId } : {}),
+        ...(desktopMessageId ? { desktopMessageId } : {}),
+        ...(replyTarget ? { replyTarget } : {}),
+      });
+    }
+  }
+  return targets;
 }
 
 /** Only carry attachment references that were explicitly supplied by the user. */

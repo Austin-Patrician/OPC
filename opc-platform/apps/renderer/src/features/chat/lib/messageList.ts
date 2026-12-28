@@ -1,4 +1,10 @@
-import type { ChatAttachmentRef, ChatContentBlock, Message } from '@opc/shared/domain';
+import type {
+  ChatAttachmentRef,
+  ChatContentBlock,
+  Message,
+  MessageQuoteMeta,
+  MessageReaction,
+} from '@opc/shared/domain';
 
 export const INITIAL_FIRST_ITEM_INDEX = 1_000_000;
 
@@ -88,6 +94,37 @@ function areContentBlocksEqual(
   return true;
 }
 
+function areReactionsEqual(
+  a?: readonly MessageReaction[],
+  b?: readonly MessageReaction[],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return !a?.length && !b?.length;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i]!;
+    const right = b[i]!;
+    if (
+      left.emoji !== right.emoji ||
+      left.actor !== right.actor ||
+      left.createdAt !== right.createdAt
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function areQuoteMetaEqual(a?: MessageQuoteMeta, b?: MessageQuoteMeta): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.actor === b.actor &&
+    a.sourceLabel === b.sourceLabel &&
+    a.messageId === b.messageId
+  );
+}
+
 export function areMessagesEqual(a: Message, b: Message): boolean {
   if (a === b) return true;
   return (
@@ -102,7 +139,9 @@ export function areMessagesEqual(a: Message, b: Message): boolean {
     a.text === b.text &&
     a.streaming === b.streaming &&
     areAttachmentsEqual(a.attachments, b.attachments) &&
-    areContentBlocksEqual(a.content, b.content)
+    areContentBlocksEqual(a.content, b.content) &&
+    areReactionsEqual(a.reactions, b.reactions) &&
+    areQuoteMetaEqual(a.quoteMeta, b.quoteMeta)
   );
 }
 

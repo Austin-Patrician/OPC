@@ -16,10 +16,12 @@ import type {
   ChannelInboundMessage,
   ChannelPlugin,
   ChannelPluginContext,
+  ChannelReactionResult,
   ChannelSendPayload,
   ChannelSendResult,
   ChannelThinkingCleanup,
 } from '../types';
+import { toTelegramEmoji } from '../reactionEmojiMap';
 import {
   normalizeTelegramApiBaseUrl,
   TelegramApi,
@@ -602,6 +604,43 @@ export class TelegramPlugin implements ChannelPlugin {
       cleared = true;
       clearInterval(timer);
     };
+  }
+
+  async addReaction(messageId: string, emoji: string): Promise<ChannelReactionResult> {
+    if (!this.api || !messageId) {
+      return { ok: false, error: 'Telegram 连接未就绪' };
+    }
+    const tgEmoji = toTelegramEmoji(emoji);
+    if (!tgEmoji) {
+      return { ok: true, unsupported: true };
+    }
+    const meta = this.messageMeta.get(messageId);
+    let chatId = meta?.chatId;
+    let numericMessageId = meta?.messageId;
+    if (!chatId || !numericMessageId) {
+      const colonIdx = messageId.lastIndexOf(':');
+      if (colonIdx > 0) {
+        const parsedChat = messageId.slice(0, colonIdx);
+        const parsedNum = Number(messageId.slice(colonIdx + 1));
+        if (parsedChat && Number.isInteger(parsedNum) && parsedNum > 0) {
+          chatId = parsedChat;
+          numericMessageId = parsedNum;
+        }
+      }
+    }
+    if (!chatId || !numericMessageId) {
+      return { ok: false, error: '无效的 Telegram 消息标识' };
+    }
+    try {
+      await this.api.setMessageReaction({
+        chatId,
+        messageId: numericMessageId,
+        emoji: tgEmoji,
+      });
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
   }
 
   async sendMessage(payload: ChannelSendPayload): Promise<ChannelSendResult> {

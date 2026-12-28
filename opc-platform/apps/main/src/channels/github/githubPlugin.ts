@@ -13,10 +13,12 @@ import type {
   ChannelInboundMessage,
   ChannelPlugin,
   ChannelPluginContext,
+  ChannelReactionResult,
   ChannelSendPayload,
   ChannelSendResult,
   ChannelThinkingCleanup,
 } from '../types';
+import { toGitHubReactionContent } from '../reactionEmojiMap';
 import {
   GitHubApi,
   GitHubApiError,
@@ -1045,6 +1047,30 @@ export class GitHubPlugin implements ChannelPlugin {
       };
     } catch {
       return undefined;
+    }
+  }
+
+  async addReaction(messageId: string, emoji: string): Promise<ChannelReactionResult> {
+    const cfg = this.store.getGitHubConfig();
+    if (!cfg.autoReplyToGitHub) {
+      return { ok: true, unsupported: true };
+    }
+    if (!this.api || !messageId) {
+      return { ok: false, error: 'GitHub 渠道未连接' };
+    }
+    const ref = this.reactionTargets.get(messageId);
+    if (!ref) {
+      return { ok: true, unsupported: true };
+    }
+    const content = toGitHubReactionContent(emoji);
+    if (!content) {
+      return { ok: true, unsupported: true };
+    }
+    try {
+      await this.api.addReaction(ref.target, ref.owner, ref.repo, content);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
   }
 

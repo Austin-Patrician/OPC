@@ -168,4 +168,28 @@ describe('@opc/remote-protocol chatSync delta engine', () => {
     };
     expect(applyChatDelta(prev, badDelta)).toBeNull();
   });
+
+  it('syncs message reaction updates via incremental upsertedMessages delta', () => {
+    type ReactableMsg = TestMessage & {
+      reactions?: Array<{ emoji: string; actor: string; createdAt: number }>;
+    };
+    const baseMsg: ReactableMsg = {
+      id: 'm1',
+      text: '帮我整理下文档',
+      timestamp: '10:01',
+      senderName: '我',
+    };
+    const reactedMsg: ReactableMsg = {
+      ...baseMsg,
+      reactions: [{ emoji: '🫡', actor: 'router', createdAt: 1700000000000 }],
+    };
+    const prev = makeSnapshot([baseMsg]);
+    const next = makeSnapshot([reactedMsg]);
+
+    const delta = computeChatDelta(prev, next, 1, 2);
+    expect(delta).not.toBeNull();
+    expect(delta?.conversation?.textAppend).toBeUndefined();
+    expect(delta?.conversation?.upsertedMessages).toEqual([reactedMsg]);
+    expect(applyChatDelta(prev, delta!)).toEqual(next);
+  });
 });

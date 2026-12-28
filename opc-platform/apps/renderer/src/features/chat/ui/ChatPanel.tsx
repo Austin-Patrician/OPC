@@ -13,6 +13,7 @@ import {
 } from '../lib/messageList';
 import {
   buildHistoryMatchEntries,
+  createSearchJumpNonce,
   reconcileHistoryMatchCount,
   serializeSearchFilters,
   type HistoryMatchEntry,
@@ -24,7 +25,8 @@ import { getFestivalThemePreset } from '@/shared/theme/presets';
 import { useResolvedFestivalTheme } from '@/shared/theme/useResolvedFestivalTheme';
 import { BuddyMark } from '@/shared/ui/BuddyMark';
 import { subscribeShortcutCommand } from '@/shared/shortcuts/shortcutEvents';
-import type { ChatAttachmentRef } from '@opc/shared/domain';
+import type { ChatAttachmentRef, MessageQuoteMeta } from '@opc/shared/domain';
+import { applyMessageReactionChange } from '@opc/shared/reactions';
 import type { AssistantActivityPhase, ChatMessagePage, ChatSearchResult } from '@opc/shared/ipc';
 
 const HISTORY_SEARCH_PAGE_SIZE = 200;
@@ -41,7 +43,13 @@ interface ChatPanelProps {
   onNavigateSearchJump?: (next: SearchJumpTarget) => void;
   onClearSearchJump?: () => void;
   onWelcomeVisibilityChange?: (visible: boolean) => void;
-  onSend: (text: string, mentionIds: string[], attachments?: ChatAttachmentRef[]) => void;
+  onSend: (
+    text: string,
+    mentionIds: string[],
+    attachments?: ChatAttachmentRef[],
+    quoteMeta?: MessageQuoteMeta,
+  ) => void;
+  onToggleReaction?: (messageId: string, emoji: string) => void;
 }
 
 const BUSY_PHASES: ReadonlySet<AssistantActivityPhase> = new Set([
@@ -65,6 +73,7 @@ export function ChatPanel({
   onClearSearchJump,
   onWelcomeVisibilityChange,
   onSend,
+  onToggleReaction,
 }: ChatPanelProps) {
   const [streamState, setStreamState] = useState<MessageStreamState>(() => ({
     messages: conversation.messages,
@@ -149,18 +158,43 @@ export function ChatPanel({
   }, [loadOlderMessages]);
 
   const [locatingTarget, setLocatingTarget] = useState(false);
+  const [localQuoteJump, setLocalQuoteJump] = useState<SearchJumpTarget | null>(null);
   const [historyMatches, setHistoryMatches] = useState<readonly HistoryMatchEntry[]>([]);
   const [historyTruncated, setHistoryTruncated] = useState(false);
   const [historyIndexing, setHistoryIndexing] = useState(false);
+  const effectiveSearchJump = searchJump ?? localQuoteJump;
   const hasLoadedMessages = streamState.messages.length > 0;
-  const targetMessageId = searchJump?.messageId;
-  const targetJumpNonce = searchJump?.nonce;
-  const searchQuery = searchJump?.query.trim() ?? '';
-  const searchFilters = searchJump?.filters;
+  const targetMessageId = effectiveSearchJump?.messageId;
+  const targetJumpNonce = effectiveSearchJump?.nonce;
+  const searchQuery = effectiveSearchJump?.query.trim() ?? '';
+  const searchFilters = effectiveSearchJump?.filters;
   const searchFiltersKey = serializeSearchFilters(searchFilters);
   const searchFiltersRef = useRef(searchFilters);
   searchFiltersRef.current = searchFilters;
   const reconciledCountsRef = useRef<Map<string, number>>(new Map());
+
+  const handleClearJump = useCallback(() => {
+    setLocalQuoteJump(null);
+    onClearSearchJump?.();
+  }, [onClearSearchJump]);
+
+  const handleJumpToMessage = useCallback(
+    (messageId: string) => {
+      const nextTarget: SearchJumpTarget = {
+        messageId,
+        query: '',
+        nonce: createSearchJumpNonce(),
+        reason: 'quote',
+      };
+      if (onNavigateSearchJump) {
+        setLocalQuoteJump(null);
+        onNavigateSearchJump(nextTarget);
+      } else {
+        setLocalQuoteJump(nextTarget);
+      }
+    },
+    [onNavigateSearchJump],
+  );
 
   // Fetch all matching messages across the entire conversation history (beyond the modal's page size)
   // so the in-chat floating match bar can jump seamlessly across every historical match.
@@ -281,17 +315,24 @@ export function ChatPanel({
           if (foundInPage || !page.hasMore) break;
           cursor = page.messages[0]?.id;
         }
+        if (
+          !cancelled &&
+          !searchQuery &&
+          !streamStateRef.current.messages.some((message) => message.id === targetMessageId)
+        ) {
+          handleClearJump();
+        }
       } finally {
         if (!cancelled) setLocatingTarget(false);
       }
     })();
     return () => { cancelled = true; };
-  }, [hasLoadedMessages, loadOlderMessages, targetJumpNonce, targetMessageId]);
+  }, [handleClearJump, hasLoadedMessages, loadOlderMessages, searchQuery, targetJumpNonce, targetMessageId]);
 
   // Reclaim memory from deeply scrolled / search-jumped history once the user returns to the bottom.
   const handleAtBottomChange = useCallback(
     (atBottom: boolean) => {
-      if (!atBottom || locatingTarget || searchJump) return;
+      if (!atBottom || locatingTarget || effectiveSearchJump) return;
       const MAX_RETAINED_AT_BOTTOM = 200;
       const KEEP_RECENT_MESSAGES = 120;
       if (streamStateRef.current.messages.length <= MAX_RETAINED_AT_BOTTOM) return;
@@ -307,15 +348,53 @@ export function ChatPanel({
       });
       setTrimmedOlder(true);
     },
-    [locatingTarget, searchJump],
+    [effectiveSearchJump, locatingTarget],
   );
 
   const handleSendMessage = useCallback(
-    (text: string, mentionIds: string[], attachments?: ChatAttachmentRef[]) => {
-      onClearSearchJump?.();
-      onSend(text, mentionIds, attachments);
+    (
+      text: string,
+      mentionIds: string[],
+      attachments?: ChatAttachmentRef[],
+      quoteMeta?: MessageQuoteMeta,
+    ) => {
+      handleClearJump();
+      onSend(text, mentionIds, attachments, quoteMeta);
     },
-    [onClearSearchJump, onSend],
+    [handleClearJump, onSend],
+  );
+
+  // Optimistically mirror user reaction toggles into loaded paginated history
+  // (for older messages outside the 100-message live snapshot window).
+  const handleToggleReaction = useCallback(
+    (messageId: string, emoji: string) => {
+      if (!onToggleReaction) return;
+      setStreamState((current) => {
+        const idx = current.messages.findIndex((item) => item.id === messageId);
+        if (idx < 0) return current;
+        const target = current.messages[idx]!;
+        const nextChange = applyMessageReactionChange(target.reactions, {
+          emoji,
+          actor: 'user',
+          mode: 'toggle',
+        });
+        if (!nextChange.ok || nextChange.action === 'unchanged') return current;
+        const nextMessage = {
+          ...target,
+          ...(nextChange.reactions.length > 0 ? { reactions: nextChange.reactions } : {}),
+        };
+        if (nextChange.reactions.length === 0) {
+          delete nextMessage.reactions;
+        }
+        const nextMessages = [...current.messages];
+        nextMessages[idx] = nextMessage;
+        const nextState = { ...current, messages: nextMessages };
+        streamStateRef.current = nextState;
+        return nextState;
+      });
+      onToggleReaction(messageId, emoji);
+    },
+    [onToggleReaction],
   );
 
   // Newest first; the composer walks it backwards on ArrowUp / ArrowDown.
@@ -351,13 +430,15 @@ export function ChatPanel({
             hasOlderMessages={hasOlderMessages || trimmedOlder}
             onLoadOlder={handleLoadOlder}
             onAtBottomChange={handleAtBottomChange}
-            searchJump={searchJump}
+            searchJump={effectiveSearchJump}
             historyMatches={historyMatches}
             historyTruncated={historyTruncated}
             historyLoading={locatingTarget || historyIndexing}
             onNavigateSearchJump={onNavigateSearchJump}
             onReconcileMatchCount={handleReconcileMatchCount}
-            onClearSearchJump={onClearSearchJump}
+            onClearSearchJump={handleClearJump}
+            onJumpToMessage={handleJumpToMessage}
+            onToggleReaction={onToggleReaction ? handleToggleReaction : undefined}
           />
         )}
 

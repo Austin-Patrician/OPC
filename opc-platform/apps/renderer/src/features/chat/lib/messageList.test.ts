@@ -170,4 +170,26 @@ describe('messageList helpers', () => {
       { type: 'markdown', text: '附言说明' },
     ]);
   });
+
+  it('mergeSnapshotMessages 在仅 reactions 变化时精准替换目标消息引用并保留其余消息引用', () => {
+    const m1 = makeMessage('m1', { senderId: 'user', senderName: '我', text: '第一句' });
+    const m2 = makeMessage('m2', { senderId: 'user', senderName: '我', text: '收到啦' });
+    const current = [m1, m2];
+
+    const incoming = [
+      makeMessage('m1', { senderId: 'user', senderName: '我', text: '第一句' }),
+      makeMessage('m2', {
+        senderId: 'user',
+        senderName: '我',
+        text: '收到啦',
+        reactions: [{ emoji: '👌', actor: 'router', createdAt: 1000 }],
+      }),
+    ];
+
+    const next = mergeSnapshotMessages(current, incoming);
+    expect(next).not.toBe(current);
+    expect(next[0]).toBe(m1);
+    expect(next[1]).not.toBe(m2);
+    expect(next[1]?.reactions?.[0]?.emoji).toBe('👌');
+  });
 });

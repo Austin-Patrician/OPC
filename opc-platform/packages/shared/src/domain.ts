@@ -1624,6 +1624,32 @@ export interface MessageChannelMeta {
   chatId: string;
   senderName?: string;
   direction: 'inbound' | 'outbound';
+  /** Original message identifier on the external IM platform (for reaction/reply correlation). */
+  externalMessageId?: string;
+  /** External reply address (e.g. `feishu:chat:oc_...`, `slack:channel:C...`). */
+  replyAddress?: string;
+}
+
+export type MessageReactionActor = 'router' | 'user';
+
+export interface MessageReaction {
+  /** Canonical single Unicode emoji grapheme (e.g. `'👌'`, `'🫡'`, `'❤️'`, `'🎉'`). */
+  emoji: string;
+  /** Who added this reaction (`'router'` for assistant, `'user'` for human). */
+  actor: MessageReactionActor;
+  /** Unix epoch ms when the reaction was added. */
+  createdAt: number;
+}
+
+export type MessageQuoteActor = 'assistant' | 'user' | 'agent';
+
+export interface MessageQuoteMeta {
+  /** Author category of the quoted message so UI renders "你回复了{助手名}" or "你回复了自己". */
+  actor: MessageQuoteActor;
+  /** Optional display name snapshot (used when `actor === 'agent'` or as fallback). */
+  sourceLabel?: string;
+  /** Optional source message id for tracing or future jump-to-source navigation. */
+  messageId?: string;
 }
 
 export interface Message {
@@ -1650,6 +1676,10 @@ export interface Message {
   attachments?: ChatAttachmentRef[];
   /** Present when mirrored to/from an external app channel (e.g. Feishu). */
   channelMeta?: MessageChannelMeta;
+  /** Emoji reactions attached to this message (persisted in SQLite JSON payload). */
+  reactions?: MessageReaction[];
+  /** Optional source metadata for a leading quoted excerpt (`> ...`). */
+  quoteMeta?: MessageQuoteMeta;
 }
 
 /**

@@ -774,4 +774,74 @@ describe('Router 的负载', () => {
     expect(passReport.passthrough).toBe(1);
     expect(passed).toHaveLength(1);
   });
+
+  it('将当前批次可贴表情的桌面用户消息与外部 IM 消息收集到 deliver context.reactableTargets', async () => {
+    const desktopEvt = threads.enqueueEvent({
+      source: 'im',
+      kind: 'user_message',
+      payload: {
+        text: '收到啦',
+        directUser: true,
+        conversationId: 'dm-router',
+        messageId: 'msg-user-1',
+      },
+    });
+    const feishuEvt = threads.enqueueEvent({
+      source: 'im',
+      kind: 'im.message',
+      payload: {
+        text: '飞书消息',
+        replyTarget: {
+          adapterId: 'feishu',
+          source: 'im',
+          address: 'feishu:chat:oc_1',
+          messageId: 'om_1',
+        },
+      },
+    });
+    // Non-user folder event should NOT become reactable.
+    threads.enqueueEvent({
+      source: 'folder',
+      kind: 'file',
+      payload: { path: 'inbox/a.md' },
+    });
+
+    let capturedContext:
+      | {
+          reactableTargets?: ReadonlyArray<{
+            eventId: string;
+            conversationId?: string;
+            desktopMessageId?: string;
+            replyTarget?: { adapterId: string; messageId?: string };
+          }>;
+          hasUnannouncedReports?: boolean;
+        }
+      | undefined;
+
+    const router = new Router({
+      threads,
+      deliver: (_text, _targets, context) => {
+        capturedContext = context;
+      },
+    });
+
+    await router.tick();
+    expect(capturedContext?.hasUnannouncedReports).toBeUndefined();
+    expect(capturedContext?.reactableTargets).toEqual([
+      {
+        eventId: desktopEvt.id,
+        conversationId: 'dm-router',
+        desktopMessageId: 'msg-user-1',
+      },
+      {
+        eventId: feishuEvt.id,
+        replyTarget: {
+          adapterId: 'feishu',
+          source: 'im',
+          address: 'feishu:chat:oc_1',
+          messageId: 'om_1',
+        },
+      },
+    ]);
+  });
 });

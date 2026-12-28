@@ -57,6 +57,12 @@ export interface ChannelSendResult {
   error?: string;
 }
 
+export interface ChannelReactionResult {
+  ok: boolean;
+  unsupported?: boolean;
+  error?: string;
+}
+
 export type ChannelThinkingCleanupReason = 'replied' | 'timeout' | 'cancelled';
 
 export type ChannelThinkingCleanup = (reason?: ChannelThinkingCleanupReason) => Promise<void>;
@@ -96,4 +102,5 @@ export interface ChannelPlugin {
   refreshWatchRepos?(): void;
   sendMessage(payload: ChannelSendPayload): Promise<ChannelSendResult>;
   markThinking?(messageId: string): Promise<ChannelThinkingCleanup | undefined>;
+  addReaction?(messageId: string, emoji: string): Promise<ChannelReactionResult>;
 }

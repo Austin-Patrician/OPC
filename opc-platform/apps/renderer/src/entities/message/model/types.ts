@@ -4,4 +4,6 @@ export type {
   DeliverableMeta,
   Message,
   MessageKind,
+  MessageReaction,
+  MessageReactionActor,
 } from '@opc/shared/domain';

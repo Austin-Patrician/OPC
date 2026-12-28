@@ -488,4 +488,63 @@ describe('Router 的工具带', () => {
       toolHints: ['mcp:feishu'],
     });
   });
+
+  it('react_to_message 支持默认伴随回复与 end_turn=true 纯表情收尾终止控制', async () => {
+    const calls: Array<{ emoji: string; eventId?: string; endTurn?: boolean }> = [];
+    const registry = createRegistry();
+    registry.install(
+      createRouterTools({
+        openLine: () => ({ ok: true, threadId: 't', workerId: 'w', taskId: 'k' }),
+        reply: () => undefined,
+        reactToMessage: async (input) => {
+          calls.push(input);
+          if (input.emoji === 'invalid') {
+            return { ok: false, reason: '无效的表情符号' };
+          }
+          return {
+            ok: true,
+            emoji: input.emoji,
+            shouldTerminate: Boolean(input.endTurn),
+          };
+        },
+        recall: () => '',
+        lines: () => [],
+        steerLine: async () => ({ ok: true, live: 0, queued: 0 }),
+        askUser: () => ({ ok: true }),
+        closeLine: () => ({ ok: true }),
+        remember: async () => ({ ok: true }),
+        forget: async () => ({ ok: true }),
+        recallMemory: async () => ({ ok: true, items: [] }),
+      }),
+    );
+
+    const alongside = (await run(registry, 'react_to_message', { emoji: '🎉' })) as {
+      output: { text: string }[];
+      control?: { terminate?: boolean };
+    };
+    expect(alongside.output[0]!.text).toContain('🎉');
+    expect(alongside.control?.terminate).toBeUndefined();
+
+    const pureEmoji = (await run(registry, 'react_to_message', {
+      emoji: '🙏',
+      event_id: 'evt-9',
+      end_turn: true,
+    })) as {
+      output: { text: string }[];
+      control?: { terminate?: boolean };
+    };
+    expect(pureEmoji.output[0]!.text).toContain('🙏');
+    expect(pureEmoji.control?.terminate).toBe(true);
+
+    const bad = (await run(registry, 'react_to_message', { emoji: 'invalid' })) as {
+      isError?: boolean;
+      output: { text: string }[];
+    };
+    expect(bad.isError).toBe(true);
+    expect(calls).toEqual([
+      { emoji: '🎉' },
+      { emoji: '🙏', eventId: 'evt-9', endTurn: true },
+      { emoji: 'invalid' },
+    ]);
+  });
 });

@@ -3,7 +3,7 @@ import { useLocation, useNavigate, useOutletContext, useParams, useSearchParams 
 import { ChatPanel } from '@/features/chat/ui/ChatPanel';
 import { useChatRuntime } from '@/features/chat/model/useChatRuntime';
 import type { SearchFilterCriteria, SearchJumpTarget } from '@/features/chat/lib/searchHighlight';
-import type { ChatAttachmentRef } from '@opc/shared/domain';
+import type { ChatAttachmentRef, MessageQuoteMeta } from '@opc/shared/domain';
 import type { AssistantActivity } from '@opc/shared/ipc';
 
 const EMPTY_TYPING_NAMES: readonly string[] = [];
@@ -74,6 +74,7 @@ export function ChatPage() {
     hasOlderMessagesByConversation,
     hydrated,
     sendMessage,
+    toggleReaction,
     markRead,
     loadOlderMessages,
   } = useChatRuntime();
@@ -155,17 +156,31 @@ export function ChatPage() {
             nonce: latchedJump.nonce,
             ...(latchedJump.filters ? { filters: latchedJump.filters } : {}),
             ...(latchedJump.matchPosition ? { matchPosition: latchedJump.matchPosition } : {}),
+            ...(latchedJump.reason ? { reason: latchedJump.reason } : {}),
           }
         : null,
     [activeId, latchedJump],
   );
 
   const handleSend = useCallback(
-    (text: string, mentionIds: string[], attachments?: ChatAttachmentRef[]) => {
+    (
+      text: string,
+      mentionIds: string[],
+      attachments?: ChatAttachmentRef[],
+      quoteMeta?: MessageQuoteMeta,
+    ) => {
       if (!activeId) return;
-      sendMessage({ conversationId: activeId, text, mentionIds, attachments });
+      sendMessage({ conversationId: activeId, text, mentionIds, attachments, quoteMeta });
     },
     [activeId, sendMessage],
+  );
+
+  const handleToggleReaction = useCallback(
+    (messageId: string, emoji: string) => {
+      if (!activeId) return;
+      void toggleReaction({ conversationId: activeId, messageId, emoji });
+    },
+    [activeId, toggleReaction],
   );
 
   useEffect(() => {
@@ -229,6 +244,7 @@ export function ChatPage() {
       loadOlderMessages={handleLoadOlderMessages}
       onWelcomeVisibilityChange={setWelcomeVisible}
       onSend={handleSend}
+      onToggleReaction={handleToggleReaction}
     />
   );
 }

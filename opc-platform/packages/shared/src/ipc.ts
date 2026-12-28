@@ -9,6 +9,7 @@ import type {
   BillingSettingsPatch,
   Conversation,
   Message,
+  MessageQuoteMeta,
   CreateTaskInput,
   CreateTaskResult,
   CatalogProvider,
@@ -110,6 +111,7 @@ export const IPC = {
     loadOlderMessages: "chat:loadOlderMessages",
     searchMessages: "chat:searchMessages",
     sendMessage: "chat:sendMessage",
+    toggleReaction: "chat:toggleReaction",
     markRead: "chat:markRead",
     ensureAssistant: "chat:ensureAssistant",
     archive: "chat:archive",
@@ -571,6 +573,20 @@ export interface SendMessageInput {
   text: string;
   mentionIds?: string[];
   attachments?: ChatAttachmentRef[];
+  quoteMeta?: MessageQuoteMeta;
+}
+
+export interface ToggleMessageReactionInput {
+  conversationId: string;
+  messageId: string;
+  emoji: string;
+}
+
+export interface ToggleMessageReactionResult {
+  ok: boolean;
+  action?: "added" | "removed" | "unchanged";
+  emoji?: string;
+  reason?: string;
 }
 
 /** Node/Electron platform strings, minus the dependency on @types/node. */
@@ -620,6 +636,9 @@ export interface ChatBridge {
   searchMessages(input: ChatSearchInput): Promise<ChatSearchPage>;
   onSnapshot(listener: (snapshot: ChatSnapshot) => void): () => void;
   sendMessage(input: SendMessageInput): Promise<void>;
+  toggleReaction(
+    input: ToggleMessageReactionInput,
+  ): Promise<ToggleMessageReactionResult>;
   chooseAttachments(): Promise<ChatAttachmentRef[]>;
   resolveDroppedFiles?(files: File[]): Promise<ChatAttachmentRef[]>;
   materializeClipboardAttachment(input: {

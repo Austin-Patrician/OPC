@@ -13,6 +13,8 @@
     "./ipc": "./src/ipc.ts",
     "./mcpCatalog": "./src/mcpCatalog.ts",
     "./ocr": "./src/ocr.ts",
+    "./quotes": "./src/quotes.ts",
+    "./reactions": "./src/reactions.ts",
     "./schedules": "./src/schedules.ts",
     "./shortcuts": "./src/shortcuts.ts",
     "./themePresets": "./src/themePresets.ts",

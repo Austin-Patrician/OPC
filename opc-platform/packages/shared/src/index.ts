@@ -4,6 +4,8 @@ export type * from './ipc';
 export type * from './libraryDeletion';
 export type * from './mcpCatalog';
 export type * from './ocr';
+export type * from './quotes';
+export type * from './reactions';
 export type * from './shortcuts';
 export {
   buildLibraryDeleteConfirmPayload,
@@ -33,6 +35,15 @@ export {
   matchesConnectorApprovalGuard,
 } from './mcpCatalog';
 export { MODEL_KEY_SCOPES, hasProviderKeyForScope, isChatModelEnabled } from './domain';
+export { extractLeadingQuote, formatQuotePreview, resolveQuotedMessageTarget } from './quotes';
+export {
+  MAX_REACTIONS_PER_MESSAGE,
+  QUICK_REACTION_EMOJIS,
+  REACTION_EMOJI_CATEGORIES,
+  applyMessageReactionChange,
+  groupMessageReactions,
+  normalizeReactionEmoji,
+} from './reactions';
 export {
   DEFAULT_GLOBAL_SUMMON_ACCELERATOR,
   DEFAULT_SHORTCUT_BINDINGS,

@@ -17,10 +17,12 @@ import type {
   ChannelInboundMessage,
   ChannelPlugin,
   ChannelPluginContext,
+  ChannelReactionResult,
   ChannelSendPayload,
   ChannelSendResult,
   ChannelThinkingCleanup,
 } from '../types';
+import { toFeishuEmojiType } from '../reactionEmojiMap';
 import {
   buildFeishuOutboundMessages,
   extractFeishuInboundContent,
@@ -623,6 +625,28 @@ export class FeishuPlugin implements ChannelPlugin {
       };
     } catch {
       return undefined;
+    }
+  }
+
+  async addReaction(messageId: string, emoji: string): Promise<ChannelReactionResult> {
+    if (!this.client || !messageId) {
+      return { ok: false, error: '飞书连接未就绪' };
+    }
+    const emojiType = toFeishuEmojiType(emoji);
+    if (!emojiType) {
+      return { ok: true, unsupported: true };
+    }
+    try {
+      const res = await this.client.im.v1.messageReaction.create({
+        path: { message_id: messageId },
+        data: { reaction_type: { emoji_type: emojiType } },
+      });
+      if (isErrorLikeCode(res?.code)) {
+        return { ok: false, error: res?.msg || `飞书 Reaction 错误 (${res?.code})` };
+      }
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
   }
 

@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Virtuoso, type Components, type VirtuosoHandle } from 'react-virtuoso';
-import { ArrowDown, Check, ChevronDown, ChevronUp, Copy, LoaderCircle, Quote, RotateCw, Search, X } from 'lucide-react';
+import { ArrowDown, Check, ChevronDown, ChevronUp, Copy, LoaderCircle, Quote, Reply, RotateCw, Search, X } from 'lucide-react';
 import { Avatar } from '@/entities/agent/ui/Avatar';
 import { assistantName, userName } from '@/entities/company/model/options';
 import { useCompanyProfile } from '@/entities/company/model/useCompany';
@@ -9,12 +9,16 @@ import { emitBuddySignal } from '@/shared/ui/buddyEvents';
 import { useCopyFeedback } from '@/shared/ui/ChatEntityChips';
 import type { Agent } from '@/entities/agent/model/types';
 import type { Message } from '@/entities/message/model/types';
-import type { ChatAttachmentRef } from '@opc/shared/domain';
+import type { ChatAttachmentRef, MessageQuoteActor, MessageQuoteMeta } from '@opc/shared/domain';
 import type { ChatMessagePage } from '@opc/shared/ipc';
 import { formatFileSize, getFileIcon } from '@/shared/file-icon/file-icons';
 import { openDocPreview } from '@/shared/model/docPreviewStore';
 import { RichText } from '@/entities/message/ui/RichText';
-import { extractLeadingQuote } from '../model/composerQuotes';
+import {
+  extractLeadingQuote,
+  formatQuotePreview,
+  resolveQuotedMessageTarget,
+} from '../model/composerQuotes';
 import {
   filterResolvedActionBlocks,
   isActionCardBlock,
@@ -38,6 +42,7 @@ import {
   type SearchJumpTarget,
 } from '../lib/searchHighlight';
 import { AssistantContent } from './AssistantContent';
+import { MessageReactionsBar, ReactionPickerTrigger } from './MessageReactions';
 import { SpeakButton } from './SpeakButton';
 import { TypingIndicator } from './TypingIndicator';
 import { useTranslation } from 'react-i18next';
@@ -57,7 +62,9 @@ interface MessageStreamProps {
   onNavigateSearchJump?: (next: SearchJumpTarget) => void;
   onReconcileMatchCount?: (messageId: string, liveMatchCount: number) => void;
   onClearSearchJump?: () => void;
+  onJumpToMessage?: (messageId: string) => void;
   onAtBottomChange?: (atBottom: boolean) => void;
+  onToggleReaction?: (messageId: string, emoji: string) => void;
 }
 
 interface StreamVirtuosoContext {
@@ -181,7 +188,9 @@ export function MessageStream({
   onNavigateSearchJump,
   onReconcileMatchCount,
   onClearSearchJump,
+  onJumpToMessage,
   onAtBottomChange,
+  onToggleReaction,
 }: MessageStreamProps) {
   const { t } = useTranslation();
   const profile = useCompanyProfile();
@@ -219,6 +228,45 @@ export function MessageStream({
     ),
     [messages, resolvedReportIds],
   );
+  const quoteJumpCacheRef = useRef<{
+    nonStreamingCount: number;
+    firstId: string | undefined;
+    map: Map<string, string>;
+  }>({ nonStreamingCount: -1, firstId: undefined, map: new Map() });
+  const quoteJumpTargetByMessageId = useMemo(() => {
+    let nonStreamingCount = 0;
+    for (let i = 0; i < visibleMessages.length; i += 1) {
+      if (!visibleMessages[i]!.streaming) nonStreamingCount += 1;
+    }
+    const firstId = visibleMessages[0]?.id;
+    if (
+      quoteJumpCacheRef.current.nonStreamingCount === nonStreamingCount &&
+      quoteJumpCacheRef.current.firstId === firstId
+    ) {
+      return quoteJumpCacheRef.current.map;
+    }
+    const map = new Map<string, string>();
+    for (let i = 0; i < visibleMessages.length; i += 1) {
+      const msg = visibleMessages[i]!;
+      if (msg.senderId !== 'user' || !msg.text?.startsWith('>')) continue;
+      const explicitId = msg.quoteMeta?.messageId?.trim();
+      if (explicitId && explicitId !== msg.id) {
+        map.set(msg.id, explicitId);
+        continue;
+      }
+      const parsed = extractLeadingQuote(msg.text);
+      if (!parsed.quote) continue;
+      const resolved = resolveQuotedMessageTarget(
+        visibleMessages,
+        msg.id,
+        parsed.quote,
+        msg.quoteMeta,
+      );
+      if (resolved) map.set(msg.id, resolved);
+    }
+    quoteJumpCacheRef.current = { nonStreamingCount, firstId, map };
+    return map;
+  }, [visibleMessages]);
   const [initialTopMostItemIndex] = useState<{ index: number; align: 'center' | 'end' }>(() => {
     if (searchJump?.messageId) {
       const targetIdx = visibleMessages.findIndex((message) => message.id === searchJump.messageId);
@@ -336,6 +384,7 @@ export function MessageStream({
       rowIndex: number;
       requestedMatch: number | 'first' | 'last';
       flashRow: boolean;
+      reason?: 'search' | 'quote';
     }) => {
       const scroller = scrollerEl;
       if (!scroller) return;
@@ -502,7 +551,7 @@ export function MessageStream({
         if (opId !== jumpOpIdRef.current) return;
         flashRowHighlight(
           params.messageId,
-          4_000,
+          params.reason === 'quote' ? 2_200 : 4_000,
           trimmedQuery ? undefined : () => onClearSearchJump?.(),
         );
       } finally {
@@ -539,6 +588,7 @@ export function MessageStream({
       rowIndex: index,
       requestedMatch: searchJump.matchPosition ?? 'first',
       flashRow: true,
+      reason: searchJump.reason,
     });
   }, [alignToSearchMatch, scrollerEl, searchJump, visibleMessages]);
 
@@ -799,9 +849,12 @@ export function MessageStream({
         forceExpandUserText={message.id === jumpTargetMessageId}
         resolvedReportIds={resolvedReportIds}
         onActionCardResolved={handleActionCardResolved}
+        quoteJumpTargetId={quoteJumpTargetByMessageId.get(message.id)}
+        onJumpToMessage={onJumpToMessage}
+        onToggleReaction={onToggleReaction}
       />
     </div>
-  ), [agentById, conversationId, currentAssistantName, currentUserName, handleActionCardResolved, highlightedMessageId, jumpTargetMessageId, resolvedReportIds]);
+  ), [agentById, conversationId, currentAssistantName, currentUserName, handleActionCardResolved, highlightedMessageId, jumpTargetMessageId, onJumpToMessage, onToggleReaction, quoteJumpTargetByMessageId, resolvedReportIds]);
 
   const jumpToLatest = useCallback(() => {
     userScrolledUpRef.current = false;
@@ -926,6 +979,9 @@ const MessageRow = memo(function MessageRow({
   forceExpandUserText,
   resolvedReportIds,
   onActionCardResolved,
+  quoteJumpTargetId,
+  onJumpToMessage,
+  onToggleReaction,
 }: {
   conversationId: string;
   message: Message;
@@ -935,8 +991,24 @@ const MessageRow = memo(function MessageRow({
   forceExpandUserText?: boolean;
   resolvedReportIds: ReadonlySet<string>;
   onActionCardResolved: (reportId: string) => void;
+  quoteJumpTargetId?: string;
+  onJumpToMessage?: (messageId: string) => void;
+  onToggleReaction?: (messageId: string, emoji: string) => void;
 }) {
   const { t } = useTranslation();
+  const handleToggleReaction = useCallback(
+    (emoji: string) => {
+      onToggleReaction?.(message.id, emoji);
+    },
+    [message.id, onToggleReaction],
+  );
+  const userReactedEmojis = useMemo(() => {
+    const set = new Set<string>();
+    for (const reaction of message.reactions ?? []) {
+      if (reaction.actor === 'user') set.add(reaction.emoji);
+    }
+    return set;
+  }, [message.reactions]);
   const filteredBlocks = useMemo(
     () => (
       message.content?.length
@@ -988,21 +1060,33 @@ const MessageRow = memo(function MessageRow({
               ) : null}
             </span>
           ) : null}
-          <div className="buddy-user-bubble min-w-0 max-w-[min(82%,560px)] rounded-[20px] rounded-br-[6px] px-4 py-2.5 text-[14.5px] leading-[1.62] break-words">
-            {message.text?.trim() ? (
-              <UserMessageText
-                text={message.text}
-                quoteSource={displayName}
-                forceExpand={forceExpandUserText}
-              />
-            ) : null}
-            <AttachmentList
-              conversationId={conversationId}
-              messageId={message.id}
-              attachments={message.attachments}
+          <UserMessageBubbleStack
+            conversationId={conversationId}
+            messageId={message.id}
+            text={message.text}
+            quoteMeta={message.quoteMeta}
+            attachments={message.attachments}
+            userDisplayName={displayName}
+            assistantDisplayName={assistantDisplayName}
+            forceExpand={forceExpandUserText}
+            jumpTargetMessageId={quoteJumpTargetId}
+            onJumpToMessage={onJumpToMessage}
+          />
+          {onToggleReaction ? (
+            <MessageReactionsBar
+              reactions={message.reactions}
+              align="end"
+              assistantLabel={assistantDisplayName}
+              onToggle={handleToggleReaction}
             />
-          </div>
-          {message.text?.trim() ? <UserMessageFooter text={message.text} /> : null}
+          ) : null}
+          {message.text?.trim() || onToggleReaction ? (
+            <UserMessageFooter
+              text={message.text?.trim() ? message.text : undefined}
+              activeUserEmojis={userReactedEmojis}
+              onReact={onToggleReaction ? handleToggleReaction : undefined}
+            />
+          ) : null}
         </div>
       </div>
     );
@@ -1043,6 +1127,8 @@ const MessageRow = memo(function MessageRow({
           data-translatable={isStreaming ? undefined : 'true'}
           data-quotable={isStreaming ? undefined : 'true'}
           data-quote-source={displayName}
+          data-quote-actor={isRouter ? 'assistant' : 'agent'}
+          data-quote-message-id={message.id}
           className={
             containsActionCard
               ? 'w-full min-w-0 max-w-full overflow-hidden text-[15px] leading-[1.72] break-words text-ink'
@@ -1061,10 +1147,157 @@ const MessageRow = memo(function MessageRow({
             />
           ) : null}
         </div>
+        {!isStreaming && onToggleReaction ? (
+          <MessageReactionsBar
+            reactions={message.reactions}
+            align="start"
+            assistantLabel={assistantDisplayName}
+            onToggle={handleToggleReaction}
+          />
+        ) : null}
         {!containsActionCard && message.text?.trim() && !isStreaming ? (
-          <AssistantMessageFooter text={message.text} sourceLabel={displayName} />
+          <AssistantMessageFooter
+            text={message.text}
+            sourceLabel={displayName}
+            quoteActor={isRouter ? 'assistant' : 'agent'}
+            messageId={message.id}
+            activeUserEmojis={userReactedEmojis}
+            onReact={onToggleReaction ? handleToggleReaction : undefined}
+          />
         ) : null}
       </div>
+    </div>
+  );
+});
+
+export interface UserMessageBubbleStackProps {
+  conversationId: string;
+  messageId: string;
+  text?: string;
+  quoteMeta?: MessageQuoteMeta;
+  attachments?: readonly ChatAttachmentRef[];
+  userDisplayName: string;
+  assistantDisplayName: string;
+  forceExpand?: boolean;
+  jumpTargetMessageId?: string;
+  onJumpToMessage?: (messageId: string) => void;
+}
+
+export const UserMessageBubbleStack = memo(function UserMessageBubbleStack({
+  conversationId,
+  messageId,
+  text,
+  quoteMeta,
+  attachments,
+  userDisplayName,
+  assistantDisplayName,
+  forceExpand = false,
+  jumpTargetMessageId,
+  onJumpToMessage,
+}: UserMessageBubbleStackProps) {
+  const { t } = useTranslation();
+  const parsed = useMemo(
+    () => (text?.trim() ? extractLeadingQuote(text) : { quote: null, body: '' }),
+    [text],
+  );
+  const quotePreview = useMemo(
+    () => (parsed.quote ? formatQuotePreview(parsed.quote) : ''),
+    [parsed.quote],
+  );
+
+  const quoteActor: MessageQuoteActor = quoteMeta?.actor ?? 'assistant';
+  const quoteSourceAttr =
+    quoteActor === 'user'
+      ? userDisplayName
+      : quoteActor === 'agent'
+        ? quoteMeta?.sourceLabel?.trim() || assistantDisplayName
+        : assistantDisplayName;
+  const replyCaption =
+    quoteActor === 'user'
+      ? t('chat.quoteReplyHeader.repliedToSelf')
+      : t('chat.quoteReplyHeader.repliedTo', { source: quoteSourceAttr });
+
+  const resolvedJumpTargetId =
+    jumpTargetMessageId?.trim() ||
+    (quoteMeta?.messageId?.trim() && quoteMeta.messageId.trim() !== messageId
+      ? quoteMeta.messageId.trim()
+      : undefined);
+  const isJumpable = Boolean(resolvedJumpTargetId && onJumpToMessage);
+  const handleJumpToQuote = useCallback(() => {
+    if (!resolvedJumpTargetId || !onJumpToMessage) return;
+    const selected =
+      typeof window !== 'undefined' ? window.getSelection()?.toString().trim() : '';
+    if (selected) return;
+    onJumpToMessage(resolvedJumpTargetId);
+  }, [onJumpToMessage, resolvedJumpTargetId]);
+
+  const hasBody = Boolean(parsed.body.trim());
+  const hasAttachments = Boolean(attachments?.length);
+  const hasMainBubble = hasBody || hasAttachments || !parsed.quote;
+
+  return (
+    <div data-message-body="true" className="flex w-full min-w-0 max-w-full flex-col items-end">
+      {parsed.quote ? (
+        <>
+          <div
+            data-testid="user-reply-caption"
+            data-search-ignore="true"
+            className="buddy-reply-caption"
+          >
+            <Reply className="size-3 shrink-0" strokeWidth={2} aria-hidden="true" />
+            <span>{replyCaption}</span>
+          </div>
+          <blockquote
+            data-testid="user-message-quote"
+            data-stacked={hasMainBubble ? 'true' : 'false'}
+            data-jumpable={isJumpable ? 'true' : undefined}
+            data-translatable="true"
+            data-quotable="true"
+            data-quote-source={quoteSourceAttr}
+            data-quote-actor={quoteActor}
+            data-quote-message-id={quoteMeta?.messageId}
+            title={isJumpable ? undefined : parsed.quote}
+            className="buddy-reply-quote-bubble"
+          >
+            {isJumpable ? (
+              <button
+                type="button"
+                data-testid="user-message-quote-jump"
+                data-allow-selection-actions="true"
+                aria-description={t('chat.quoteReplyHeader.jumpToOriginal')}
+                title={parsed.quote}
+                onClick={handleJumpToQuote}
+                className="buddy-reply-quote-trigger"
+              >
+                <span className="buddy-reply-quote-clamp">{quotePreview}</span>
+              </button>
+            ) : (
+              <div className="buddy-reply-quote-clamp">{quotePreview}</div>
+            )}
+          </blockquote>
+        </>
+      ) : null}
+      {hasMainBubble ? (
+        <div
+          data-has-quote={parsed.quote ? 'true' : undefined}
+          className="buddy-user-bubble min-w-0 max-w-[min(82%,560px)] rounded-[20px] rounded-br-[6px] px-4 py-2.5 text-[14.5px] leading-[1.62] break-words"
+        >
+          {hasBody ? (
+            <UserMessageText
+              text={parsed.body}
+              quoteSource={userDisplayName}
+              quoteActor="user"
+              quoteMessageId={messageId}
+              forceExpand={forceExpand}
+            />
+          ) : null}
+          <AttachmentList
+            conversationId={conversationId}
+            messageId={messageId}
+            attachments={attachments}
+          />
+        </div>
+      ) : null}
     </div>
   );
 });
@@ -1076,16 +1309,19 @@ function hasLikelyLongUserText(text: string): boolean {
 const UserMessageText = memo(function UserMessageText({
   text,
   quoteSource,
+  quoteActor,
+  quoteMessageId,
   forceExpand = false,
 }: {
   text: string;
   quoteSource?: string;
+  quoteActor?: MessageQuoteActor;
+  quoteMessageId?: string;
   forceExpand?: boolean;
 }) {
   const contentRef = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(forceExpand);
   const [isLong, setIsLong] = useState(() => hasLikelyLongUserText(text));
-  const parsed = useMemo(() => extractLeadingQuote(text), [text]);
 
   useEffect(() => {
     if (forceExpand) {
@@ -1112,28 +1348,14 @@ const UserMessageText = memo(function UserMessageText({
       <div className="relative">
         <div
           ref={contentRef}
-          data-message-body="true"
           data-translatable="true"
           data-quotable="true"
           data-quote-source={quoteSource}
+          data-quote-actor={quoteActor}
+          data-quote-message-id={quoteMessageId}
           className={`min-w-0 w-full max-w-[42em] whitespace-pre-wrap [overflow-wrap:anywhere] ${isLong && !expanded ? 'max-h-48 overflow-hidden' : ''}`}
         >
-          {parsed.quote ? (
-            <>
-              <blockquote
-                data-testid="user-message-quote"
-                title={parsed.quote}
-                className={parsed.body ? 'buddy-user-quote mb-2' : 'buddy-user-quote'}
-              >
-                <div className="buddy-quote-clamp">
-                  <RichText text={parsed.quote} />
-                </div>
-              </blockquote>
-              {parsed.body ? <RichText text={parsed.body} /> : null}
-            </>
-          ) : (
-            <RichText text={text} />
-          )}
+          <RichText text={text} />
         </div>
         {isLong && !expanded ? (
           <div
@@ -1218,7 +1440,15 @@ const AttachmentList = memo(function AttachmentList({
   );
 });
 
-const UserMessageFooter = memo(function UserMessageFooter({ text }: { text: string }) {
+const UserMessageFooter = memo(function UserMessageFooter({
+  text,
+  activeUserEmojis,
+  onReact,
+}: {
+  text?: string;
+  activeUserEmojis?: ReadonlySet<string>;
+  onReact?: (emoji: string) => void;
+}) {
   const { t } = useTranslation();
   const { state, announcement, triggerCopy } = useCopyFeedback(
     t('chat.entity.copied'),
@@ -1226,17 +1456,26 @@ const UserMessageFooter = memo(function UserMessageFooter({ text }: { text: stri
   );
 
   return (
-    <div className="pointer-events-none mt-1 flex h-6 items-center justify-end gap-1 opacity-0 transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
-      <button
-        type="button"
-        onClick={() => void triggerCopy(text)}
-        data-copied={state === 'copied' ? '' : undefined}
-        aria-label={t('chat.copyMessage')}
-        title={t(state === 'copied' ? 'chat.entity.copied' : 'chat.copyMessage')}
-        className="inline-flex size-6 items-center justify-center rounded-md text-ink-quaternary transition-colors hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
-      >
-        {state === 'copied' ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
-      </button>
+    <div className="buddy-message-actions pointer-events-none mt-1 flex h-6 items-center justify-end gap-1 opacity-0 transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
+      {onReact ? (
+        <ReactionPickerTrigger
+          align="end"
+          activeUserEmojis={activeUserEmojis}
+          onSelect={onReact}
+        />
+      ) : null}
+      {text ? (
+        <button
+          type="button"
+          onClick={() => void triggerCopy(text)}
+          data-copied={state === 'copied' ? '' : undefined}
+          aria-label={t('chat.copyMessage')}
+          title={t(state === 'copied' ? 'chat.entity.copied' : 'chat.copyMessage')}
+          className="inline-flex size-6 items-center justify-center rounded-md text-ink-quaternary transition-colors hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+        >
+          {state === 'copied' ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
+        </button>
+      ) : null}
       <span className="sr-only" role="status">
         {announcement}
       </span>
@@ -1247,9 +1486,17 @@ const UserMessageFooter = memo(function UserMessageFooter({ text }: { text: stri
 const AssistantMessageFooter = memo(function AssistantMessageFooter({
   text,
   sourceLabel,
+  quoteActor,
+  messageId,
+  activeUserEmojis,
+  onReact,
 }: {
   text: string;
   sourceLabel?: string;
+  quoteActor?: MessageQuoteActor;
+  messageId?: string;
+  activeUserEmojis?: ReadonlySet<string>;
+  onReact?: (emoji: string) => void;
 }) {
   const { t } = useTranslation();
   const { state, announcement, triggerCopy } = useCopyFeedback(
@@ -1258,7 +1505,7 @@ const AssistantMessageFooter = memo(function AssistantMessageFooter({
   );
 
   return (
-    <div className="pointer-events-none mt-1.5 flex h-6 w-full items-center justify-start gap-1 opacity-0 transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
+    <div className="buddy-message-actions pointer-events-none mt-1.5 flex h-6 w-full items-center justify-start gap-1 opacity-0 transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
       <button
         type="button"
         onClick={() => void triggerCopy(text)}
@@ -1271,7 +1518,15 @@ const AssistantMessageFooter = memo(function AssistantMessageFooter({
       </button>
       <button
         type="button"
-        onClick={() => emitBuddySignal({ kind: 'quote', text, ...(sourceLabel ? { sourceLabel } : {}) })}
+        onClick={() =>
+          emitBuddySignal({
+            kind: 'quote',
+            text,
+            ...(sourceLabel ? { sourceLabel } : {}),
+            ...(quoteActor ? { actor: quoteActor } : {}),
+            ...(messageId ? { messageId } : {}),
+          })
+        }
         aria-label={t('chat.quoteReply')}
         title={t('chat.quoteReply')}
         className="inline-flex size-6 items-center justify-center rounded-md text-ink-quaternary transition-colors hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
@@ -1279,6 +1534,13 @@ const AssistantMessageFooter = memo(function AssistantMessageFooter({
         <Quote className="size-3.5" />
       </button>
       <SpeakButton text={text} />
+      {onReact ? (
+        <ReactionPickerTrigger
+          align="start"
+          activeUserEmojis={activeUserEmojis}
+          onSelect={onReact}
+        />
+      ) : null}
       <span className="sr-only" role="status">
         {announcement}
       </span>

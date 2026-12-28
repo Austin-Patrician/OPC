@@ -16,10 +16,12 @@ import type {
   ChannelInboundMessage,
   ChannelPlugin,
   ChannelPluginContext,
+  ChannelReactionResult,
   ChannelSendPayload,
   ChannelSendResult,
   ChannelThinkingCleanup,
 } from '../types';
+import { toSlackEmojiName } from '../reactionEmojiMap';
 import { SlackApi } from './slackApi';
 import {
   buildSlackOutboundMessages,
@@ -439,6 +441,31 @@ export class SlackPlugin implements ChannelPlugin {
       };
     } catch {
       return undefined;
+    }
+  }
+
+  async addReaction(messageId: string, emoji: string): Promise<ChannelReactionResult> {
+    if (!this.api || !messageId) {
+      return { ok: false, error: 'Slack 连接未就绪' };
+    }
+    const colonIndex = messageId.indexOf(':');
+    if (colonIndex <= 0) {
+      return { ok: false, error: '无效的 Slack 消息标识' };
+    }
+    const channel = messageId.slice(0, colonIndex);
+    const ts = messageId.slice(colonIndex + 1);
+    if (!channel || !ts) {
+      return { ok: false, error: '无效的 Slack 消息标识' };
+    }
+    const slackName = toSlackEmojiName(emoji);
+    if (!slackName) {
+      return { ok: true, unsupported: true };
+    }
+    try {
+      await this.api.addReaction(channel, ts, slackName);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
   }
 

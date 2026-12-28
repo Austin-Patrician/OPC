@@ -13,6 +13,7 @@ import {
   type ActiveThreadProgress,
 } from '@opc/shared/buddyActions';
 import type { ChatAttachmentRef, CompanyProfile, Message, WorkTask, WorkerProgressEvent } from '@opc/shared/domain';
+import { applyMessageReactionChange } from '@opc/shared/reactions';
 import type { ResolvedTheme } from '@opc/shared/themePresets';
 import type { ChatMessagePage, ChatSnapshot } from '@opc/shared/ipc';
 import {
@@ -127,6 +128,7 @@ interface RemoteContextValue {
     text: string;
     attachments?: ChatAttachmentRef[];
   }) => Promise<boolean>;
+  toggleReaction: (conversationId: string, messageId: string, emoji: string) => Promise<boolean>;
   retryOutboxItem: (clientMessageId: string) => void;
   cancelOutboxItem: (clientMessageId: string) => void;
   consumePendingShare: () => void;
@@ -517,6 +519,55 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
       return true;
     },
     [bridge, flushOutbox, updateOutboxState],
+  );
+
+  const toggleReaction = useCallback(
+    async (conversationId: string, messageId: string, emoji: string): Promise<boolean> => {
+      if (!conversationId || !messageId || !emoji.trim()) return false;
+      if (bridge.getState().phase !== 'connected') return false;
+
+      // Optimistic local update for instant mobile feedback while RPC + delta settle.
+      setChatSnapshot((prev) => {
+        if (!prev) return prev;
+        let changed = false;
+        const conversations = prev.conversations.map((conv) => {
+          if (conv.id !== conversationId) return conv;
+          const messages = conv.messages.map((msg) => {
+            if (msg.id !== messageId) return msg;
+            const res = applyMessageReactionChange(msg.reactions, {
+              emoji,
+              actor: 'user',
+              mode: 'toggle',
+            });
+            if (!res.ok || res.action === 'unchanged') return msg;
+            changed = true;
+            const next = {
+              ...msg,
+              ...(res.reactions.length > 0 ? { reactions: res.reactions } : {}),
+            };
+            if (res.reactions.length === 0) delete next.reactions;
+            return next;
+          });
+          return changed ? { ...conv, messages } : conv;
+        });
+        if (!changed) return prev;
+        const nextSnapshot = { ...prev, conversations };
+        chatSnapshotRef.current = nextSnapshot;
+        return nextSnapshot;
+      });
+
+      try {
+        await bridge.call(
+          'chat.toggleReaction',
+          { conversationId, messageId, emoji },
+          { timeoutMs: 12_000, waitForConnectionMs: 2_000 },
+        );
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [bridge],
   );
 
   const retryOutboxItem = useCallback(
@@ -1176,6 +1227,7 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
       openAppUpdateInBrowser,
       dismissUpdateBanner,
       enqueueOutgoingMessage,
+      toggleReaction,
       retryOutboxItem,
       cancelOutboxItem,
       consumePendingShare: () => setPendingShare(null),
@@ -1201,6 +1253,7 @@ export function RemoteProvider({ children }: { children: ReactNode }) {
       connection,
       dismissUpdateBanner,
       enqueueOutgoingMessage,
+      toggleReaction,
       keyboardOpen,
       loadOlderMessages,
       loadingOlder,

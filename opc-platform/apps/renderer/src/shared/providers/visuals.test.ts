@@ -42,6 +42,8 @@ describe('provider icons on disk', () => {
     expect(iconFiles.has('exa-color.svg')).toBe(true);
     expect(iconFiles.has('tavily-color.svg')).toBe(true);
     expect(iconFiles.has('firecrawl-color.svg')).toBe(true);
+    expect(iconFiles.has('fal.svg')).toBe(true);
+    expect(iconFiles.has('radius.svg')).toBe(true);
   });
 });
 
@@ -56,12 +58,16 @@ describe('providerVisual', () => {
     expect(providerIconUrl('volcengine-ark')).toBe('./provider-icons/volcengine-color.svg');
     expect(providerIconUrl('bailian')).toBe('./provider-icons/bailian-color.svg');
     expect(providerIconUrl('dashscope')).toBe('./provider-icons/bailian-color.svg');
+    expect(providerIconUrl('fal')).toBe('./provider-icons/fal.svg');
+    expect(providerIconUrl('radius')).toBe('./provider-icons/radius.svg');
   });
 
   it('carries a brand colour and initials for the fallback', () => {
     expect(providerVisual('meta')).toMatchObject({ color: '#0082FB', initials: 'ME' });
     expect(providerVisual('baseten').initials).toBe('BT');
     expect(providerVisual('typesafe').initials).toBe('TS');
+    expect(providerVisual('fal')).toMatchObject({ color: '#111827', initials: 'FA' });
+    expect(providerVisual('radius')).toMatchObject({ color: '#5B5BD6', initials: 'R' });
   });
 
   it('accepts the spellings a provider row may use', () => {

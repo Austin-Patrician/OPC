@@ -12,6 +12,8 @@ export interface SearchJumpTarget {
   filters?: SearchFilterCriteria;
   /** When stepping upwards into an older message, land on its last match instead of the first. */
   matchPosition?: 'first' | 'last';
+  /** Distinguishes quote-jump navigation from chat history search jumps. */
+  reason?: 'search' | 'quote';
 }
 
 export interface HistoryMatchEntry {

@@ -128,4 +128,26 @@ describe('telegramApi', () => {
     expect(form.get('message_thread_id')).toBe('9');
     expect(form.get('document')).toBeTruthy();
   });
+
+  it('posts Telegram Bot API setMessageReaction payload', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(JSON.stringify({ ok: true, result: true }), { status: 200 }),
+    );
+    const api = new TelegramApi({ botToken: '123:abc', fetchImpl: fetchMock });
+
+    const ok = await api.setMessageReaction({
+      chatId: '10086',
+      messageId: 42,
+      emoji: '🫡',
+    });
+
+    expect(ok).toBe(true);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('https://api.telegram.org/bot123:abc/setMessageReaction');
+    expect(JSON.parse(String(init?.body))).toEqual({
+      chat_id: '10086',
+      message_id: 42,
+      reaction: [{ type: 'emoji', emoji: '🫡' }],
+    });
+  });
 });

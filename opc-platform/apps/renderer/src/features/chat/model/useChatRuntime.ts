@@ -17,6 +17,7 @@ export function useChatRuntime() {
     ...snapshot,
     hydrated: transport.isHydrated ? transport.isHydrated() : true,
     sendMessage: transport.sendMessage,
+    toggleReaction: transport.toggleReaction,
     markRead: transport.markRead,
     loadOlderMessages: transport.loadOlderMessages,
   };

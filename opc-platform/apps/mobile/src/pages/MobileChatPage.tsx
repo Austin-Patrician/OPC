@@ -1,11 +1,17 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowDown, Clock, History, Loader2, RefreshCw, Sparkles, X } from 'lucide-react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDown, Clock, History, Loader2, RefreshCw, Reply, Sparkles, X } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import type { ChatAttachmentRef, Message } from '@opc/shared/domain';
+import type { ChatAttachmentRef, Message, MessageQuoteMeta } from '@opc/shared/domain';
 import type { DocPreviewSource } from '@opc/shared/ipc';
+import {
+  extractLeadingQuote,
+  formatQuotePreview,
+  resolveQuotedMessageTarget,
+} from '@opc/shared/quotes';
 import { useRemote } from '../app/RemoteContext';
 import { MobileBuddyMark } from '../components/MobileBuddyMark';
 import { MobileComposer, type MobileComposerHandle } from '../components/MobileComposer';
+import { MobileReactionSheet, MobileReactionsBar } from '../components/MobileReactionTray';
 import {
   ApprovalBlockCard,
   ArtifactFileButton,
@@ -65,6 +71,7 @@ export function MobileChatPage() {
     consumePendingShare,
     outbox,
     enqueueOutgoingMessage,
+    toggleReaction,
     retryOutboxItem,
     cancelOutboxItem,
     loadOlderMessages,
@@ -81,12 +88,17 @@ export function MobileChatPage() {
     title: string;
   } | null>(null);
   const [imageModal, setImageModal] = useState<{ src: string; title: string } | null>(null);
+  const [reactionTargetId, setReactionTargetId] = useState<string | null>(null);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const [pendingJumpTargetId, setPendingJumpTargetId] = useState<string | null>(null);
   const [atBottom, setAtBottom] = useState(true);
 
   const scrollerRef = useRef<HTMLElement | null>(null);
   const listEndRef = useRef<HTMLDivElement | null>(null);
   const imageDialogRef = useRef<HTMLDialogElement | null>(null);
-  const lastCountRef = useRef(0);
+  const lastTailIdRef = useRef<string | undefined>(undefined);
+  const highlightTimerRef = useRef<number | null>(null);
+  const jumpPagesRemainingRef = useRef(0);
   const handledPrefillKeyRef = useRef<string | null>(null);
 
   const conversation = chatSnapshot?.conversations[0];
@@ -124,15 +136,102 @@ export function MobileChatPage() {
   }, [bridge, connection.phase, consumePendingShare, pendingShare]);
 
   useEffect(() => {
-    if (!autoScrollChat) {
-      lastCountRef.current = messages.length;
+    const tailId = messages.at(-1)?.id;
+    if (!autoScrollChat || pendingJumpTargetId) {
+      lastTailIdRef.current = tailId;
       return;
     }
-    if (atBottom || messages.length > lastCountRef.current) {
+    const hasNewTail = tailId !== undefined && tailId !== lastTailIdRef.current;
+    if (atBottom || hasNewTail) {
       listEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-    lastCountRef.current = messages.length;
-  }, [activity?.phase, atBottom, autoScrollChat, messages.length]);
+    lastTailIdRef.current = tailId;
+  }, [activity?.phase, atBottom, autoScrollChat, messages, pendingJumpTargetId]);
+
+  useEffect(
+    () => () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    },
+    [],
+  );
+
+  const scrollAndHighlightMessage = useCallback((targetMessageId: string): boolean => {
+    const scroller = scrollerRef.current;
+    if (!scroller) return false;
+    const escaped =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(targetMessageId)
+        : targetMessageId.replaceAll('"', '\\"');
+    const targetEl = scroller.querySelector<HTMLElement>(`[data-message-id="${escaped}"]`);
+    if (!targetEl) return false;
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    targetEl.scrollIntoView({
+      behavior: reducedMotion ? 'auto' : 'smooth',
+      block: 'center',
+    });
+    setHighlightedMessageId(targetMessageId);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedMessageId((current) => (current === targetMessageId ? null : current));
+      highlightTimerRef.current = null;
+    }, 2_200);
+    return true;
+  }, []);
+
+  const handleJumpToMessage = useCallback(
+    (targetMessageId: string) => {
+      void hapticTap('light');
+      if (scrollAndHighlightMessage(targetMessageId)) {
+        setPendingJumpTargetId(null);
+        return;
+      }
+      if (conversation?.id && hasOlderMessages && connection.phase === 'connected') {
+        jumpPagesRemainingRef.current = 10;
+        setPendingJumpTargetId(targetMessageId);
+      }
+    },
+    [connection.phase, conversation?.id, hasOlderMessages, scrollAndHighlightMessage],
+  );
+
+  useEffect(() => {
+    if (!pendingJumpTargetId) return;
+    if (messages.some((item) => item.id === pendingJumpTargetId)) {
+      const targetId = pendingJumpTargetId;
+      setPendingJumpTargetId(null);
+      window.requestAnimationFrame(() => {
+        scrollAndHighlightMessage(targetId);
+      });
+      return;
+    }
+    if (loadingOlder) return;
+    if (
+      !conversation?.id ||
+      !hasOlderMessages ||
+      connection.phase !== 'connected' ||
+      jumpPagesRemainingRef.current <= 0
+    ) {
+      setPendingJumpTargetId(null);
+      return;
+    }
+    jumpPagesRemainingRef.current -= 1;
+    void loadOlderMessages(conversation.id);
+  }, [
+    connection.phase,
+    conversation?.id,
+    hasOlderMessages,
+    loadOlderMessages,
+    loadingOlder,
+    messages,
+    pendingJumpTargetId,
+    scrollAndHighlightMessage,
+  ]);
 
   useEffect(() => {
     if (imageModal && imageDialogRef.current && !imageDialogRef.current.open) {
@@ -230,6 +329,20 @@ export function MobileChatPage() {
   const previewDoc = useCallback(
     (source: DocPreviewSource, title: string) => setPreviewSource({ source, title }),
     [],
+  );
+  const handleToggleReaction = useCallback(
+    (messageId: string, emoji: string) => {
+      if (!conversation?.id) return;
+      void toggleReaction(conversation.id, messageId, emoji);
+    },
+    [conversation?.id, toggleReaction],
+  );
+  const activeReactionUserEmojis = new Set<string>(
+    reactionTargetId
+      ? (messages.find((item) => item.id === reactionTargetId)?.reactions ?? [])
+          .filter((item) => item.actor === 'user')
+          .map((item) => item.emoji)
+      : [],
   );
   const useBubbleAgent = prefs.chatStyle === 'bubble';
   const topPadClass = prefs.buddyVisible
@@ -330,61 +443,109 @@ export function MobileChatPage() {
                 useBubbleAgent={useBubbleAgent}
                 showTimestamps={showTimestamps}
                 compactDensity={compactDensity}
+                highlightedMessageId={highlightedMessageId}
                 onPreviewImage={previewImage}
                 onPreviewDoc={previewDoc}
+                onToggleReaction={handleToggleReaction}
+                onOpenReactionPicker={setReactionTargetId}
+                onJumpToMessage={handleJumpToMessage}
                 onError={setBannerError}
               />
 
               {outbox.length > 0 ? (
                 <div className="space-y-2.5 pt-1">
-                  {outbox.map((item) => (
-                    <div key={item.clientMessageId} className="flex flex-col items-end gap-1">
-                      <div className="max-w-[85%] rounded-[20px] rounded-br-md bg-[var(--m-bubble-user)]/80 px-4 py-2.5 text-[0.9375rem] leading-relaxed text-[var(--m-bubble-user-ink)] opacity-90">
-                        {item.text ? (
-                          <div className="whitespace-pre-wrap break-words">{item.text}</div>
-                        ) : null}
-                        {item.attachments && item.attachments.length > 0 ? (
-                          <div className="mt-1 text-xs opacity-80">
-                            {t(`附带 ${item.attachments.length} 个文件`, `${item.attachments.length} attachment(s)`)}
-                          </div>
-                        ) : null}
-                      </div>
-                      <div className="flex items-center gap-2 pr-1 text-[11px] text-[var(--m-ink-tertiary)]">
-                        {item.status === 'failed' ? (
-                          <>
-                            <span className="text-[var(--m-danger)]">
-                              {item.error || t('发送失败', 'Failed to send')}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => retryOutboxItem(item.clientMessageId)}
-                              className="inline-flex items-center gap-0.5 font-semibold text-[var(--m-action-link)]"
+                  {outbox.map((item) => {
+                    const parsedOutbox = item.text?.trim()
+                      ? extractLeadingQuote(item.text)
+                      : { quote: null, body: '' };
+                    const hasOutboxMain = Boolean(
+                      parsedOutbox.body.trim() ||
+                        (item.attachments && item.attachments.length > 0) ||
+                        !parsedOutbox.quote,
+                    );
+                    return (
+                      <div key={item.clientMessageId} className="flex flex-col items-end gap-1">
+                        <div className="flex w-full flex-col items-end opacity-90">
+                          {parsedOutbox.quote ? (
+                            <>
+                              <div className="m-reply-caption">
+                                <Reply size={12} strokeWidth={2} aria-hidden="true" />
+                                <span>
+                                  {t(
+                                    `你回复了${assistantDisplayName}`,
+                                    `You replied to ${assistantDisplayName}`,
+                                  )}
+                                </span>
+                              </div>
+                              <blockquote
+                                data-stacked={hasOutboxMain ? 'true' : 'false'}
+                                title={parsedOutbox.quote}
+                                className="m-reply-quote-bubble"
+                              >
+                                <div className="m-reply-quote-clamp">
+                                  {formatQuotePreview(parsedOutbox.quote)}
+                                </div>
+                              </blockquote>
+                            </>
+                          ) : null}
+                          {hasOutboxMain ? (
+                            <div
+                              data-has-quote={parsedOutbox.quote ? 'true' : undefined}
+                              className="buddy-user-bubble max-w-[85%] rounded-[20px] rounded-br-md px-4 py-2.5 text-[0.9375rem] leading-relaxed"
                             >
-                              <RefreshCw size={11} />
-                              {t('重试', 'Retry')}
-                            </button>
-                          </>
-                        ) : item.status === 'sending' ? (
-                          <span className="inline-flex items-center gap-1">
-                            <Loader2 size={11} className="animate-spin" />
-                            {t('发送中…', 'Sending…')}
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1">
-                            <Clock size={11} />
-                            {t('等待网络恢复自动发送…', 'Queued · Will send once reconnected…')}
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => cancelOutboxItem(item.clientMessageId)}
-                          className="text-[var(--m-ink-quaternary)] hover:text-[var(--m-ink)]"
-                        >
-                          {t('取消', 'Cancel')}
-                        </button>
+                              {parsedOutbox.body.trim() ? (
+                                <div className="whitespace-pre-wrap break-words">
+                                  {parsedOutbox.body}
+                                </div>
+                              ) : null}
+                              {item.attachments && item.attachments.length > 0 ? (
+                                <div className="mt-1 text-xs opacity-80">
+                                  {t(
+                                    `附带 ${item.attachments.length} 个文件`,
+                                    `${item.attachments.length} attachment(s)`,
+                                  )}
+                                </div>
+                              ) : null}
+                            </div>
+                          ) : null}
+                        </div>
+                        <div className="flex items-center gap-2 pr-1 text-[11px] text-[var(--m-ink-tertiary)]">
+                          {item.status === 'failed' ? (
+                            <>
+                              <span className="text-[var(--m-danger)]">
+                                {item.error || t('发送失败', 'Failed to send')}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => retryOutboxItem(item.clientMessageId)}
+                                className="inline-flex items-center gap-0.5 font-semibold text-[var(--m-action-link)]"
+                              >
+                                <RefreshCw size={11} />
+                                {t('重试', 'Retry')}
+                              </button>
+                            </>
+                          ) : item.status === 'sending' ? (
+                            <span className="inline-flex items-center gap-1">
+                              <Loader2 size={11} className="animate-spin" />
+                              {t('发送中…', 'Sending…')}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1">
+                              <Clock size={11} />
+                              {t('等待网络恢复自动发送…', 'Queued · Will send once reconnected…')}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => cancelOutboxItem(item.clientMessageId)}
+                            className="text-[var(--m-ink-quaternary)] hover:text-[var(--m-ink)]"
+                          >
+                            {t('取消', 'Cancel')}
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : null}
             </>
@@ -430,6 +591,15 @@ export function MobileChatPage() {
         onClose={() => setPreviewSource(null)}
       />
 
+      <MobileReactionSheet
+        open={Boolean(reactionTargetId)}
+        activeUserEmojis={activeReactionUserEmojis}
+        onSelect={(emoji) => {
+          if (reactionTargetId) handleToggleReaction(reactionTargetId, emoji);
+        }}
+        onClose={() => setReactionTargetId(null)}
+      />
+
       <dialog
         ref={imageDialogRef}
         aria-label={imageModal?.title || '图片预览'}
@@ -469,8 +639,12 @@ interface MobileMessageListProps {
   useBubbleAgent: boolean;
   showTimestamps: boolean;
   compactDensity: boolean;
+  highlightedMessageId: string | null;
   onPreviewImage: (src: string, title: string) => void;
   onPreviewDoc: (source: DocPreviewSource, title: string) => void;
+  onToggleReaction: (messageId: string, emoji: string) => void;
+  onOpenReactionPicker: (messageId: string) => void;
+  onJumpToMessage: (messageId: string) => void;
   onError: (message: string | null) => void;
 }
 
@@ -481,12 +655,34 @@ const MobileMessageList = memo(function MobileMessageList({
   useBubbleAgent,
   showTimestamps,
   compactDensity,
+  highlightedMessageId,
   onPreviewImage,
   onPreviewDoc,
+  onToggleReaction,
+  onOpenReactionPicker,
+  onJumpToMessage,
   onError,
 }: MobileMessageListProps) {
   let lastShownTime = '';
   const rowGapCls = compactDensity ? 'space-y-1.5' : 'space-y-2.5';
+  const quoteJumpTargetByMessageId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (let i = 0; i < messages.length; i += 1) {
+      const msg = messages[i]!;
+      const isUserMsg = msg.senderId === 'user' || msg.senderId === 'boss';
+      if (!isUserMsg || !msg.text?.startsWith('>')) continue;
+      const explicitId = msg.quoteMeta?.messageId?.trim();
+      if (explicitId && explicitId !== msg.id) {
+        map.set(msg.id, explicitId);
+        continue;
+      }
+      const parsed = extractLeadingQuote(msg.text);
+      if (!parsed.quote) continue;
+      const resolved = resolveQuotedMessageTarget(messages, msg.id, parsed.quote, msg.quoteMeta);
+      if (resolved) map.set(msg.id, resolved);
+    }
+    return map;
+  }, [messages]);
 
   return (
     <>
@@ -513,30 +709,35 @@ const MobileMessageList = memo(function MobileMessageList({
 
         if (isUser) {
           return (
-            <div key={msg.id} className={rowGapCls}>
+            <div
+              key={msg.id}
+              data-message-id={msg.id}
+              className={`${rowGapCls} rounded-2xl transition-colors duration-300 ${highlightedMessageId === msg.id ? 'm-message-jump-highlight' : ''}`}
+            >
               {timeDivider ? (
                 <div className="py-1 text-center text-[12px] font-medium text-[var(--m-ink-tertiary)]">
                   {timeDivider}
                 </div>
               ) : null}
               <div className="flex flex-col items-end">
-                <div className="buddy-user-bubble max-w-[82%] rounded-[22px] px-4 py-2.5 text-[0.96875rem] leading-[1.55] break-words">
-                  {msg.text?.trim() ? <div className="whitespace-pre-wrap">{msg.text}</div> : null}
-                  {msg.attachments && msg.attachments.length > 0 ? (
-                    <div className="mt-2 flex w-full flex-col items-end gap-2">
-                      {msg.attachments.map((att) => (
-                        <RemoteAttachmentMedia
-                          key={att.id}
-                          conversationId={conversationId}
-                          messageId={msg.id}
-                          attachment={att}
-                          onPreviewImage={onPreviewImage}
-                          onOpenDoc={onPreviewDoc}
-                        />
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
+                <MobileUserMessageBubble
+                  conversationId={conversationId}
+                  messageId={msg.id}
+                  text={msg.text}
+                  quoteMeta={msg.quoteMeta}
+                  attachments={msg.attachments}
+                  assistantDisplayName={assistantDisplayName}
+                  jumpTargetMessageId={quoteJumpTargetByMessageId.get(msg.id)}
+                  onJumpToMessage={onJumpToMessage}
+                  onPreviewImage={onPreviewImage}
+                  onPreviewDoc={onPreviewDoc}
+                />
+                <MobileReactionsBar
+                  reactions={msg.reactions}
+                  align="end"
+                  onToggle={(emoji) => onToggleReaction(msg.id, emoji)}
+                  onOpenPicker={() => onOpenReactionPicker(msg.id)}
+                />
               </div>
             </div>
           );
@@ -555,7 +756,11 @@ const MobileMessageList = memo(function MobileMessageList({
             msg.senderName !== assistantDisplayName);
 
         return (
-          <div key={msg.id} className={rowGapCls}>
+          <div
+            key={msg.id}
+            data-message-id={msg.id}
+            className={`${rowGapCls} rounded-2xl transition-colors duration-300 ${highlightedMessageId === msg.id ? 'm-message-jump-highlight' : ''}`}
+          >
             {timeDivider ? (
               <div className="py-1 text-center text-[12px] font-medium text-[var(--m-ink-tertiary)]">
                 {timeDivider}
@@ -667,12 +872,120 @@ const MobileMessageList = memo(function MobileMessageList({
               </div>
 
               {!msg.streaming ? (
-                <AssistantMessageFooter plainText={plainText} onError={onError} />
+                <>
+                  <MobileReactionsBar
+                    reactions={msg.reactions}
+                    align="start"
+                    onToggle={(emoji) => onToggleReaction(msg.id, emoji)}
+                    onOpenPicker={() => onOpenReactionPicker(msg.id)}
+                  />
+                  <AssistantMessageFooter plainText={plainText} onError={onError} />
+                </>
               ) : null}
             </article>
           </div>
         );
       })}
     </>
+  );
+});
+
+const MobileUserMessageBubble = memo(function MobileUserMessageBubble({
+  conversationId,
+  messageId,
+  text,
+  quoteMeta,
+  attachments,
+  assistantDisplayName,
+  jumpTargetMessageId,
+  onJumpToMessage,
+  onPreviewImage,
+  onPreviewDoc,
+}: {
+  conversationId?: string;
+  messageId: string;
+  text?: string;
+  quoteMeta?: MessageQuoteMeta;
+  attachments?: readonly ChatAttachmentRef[];
+  assistantDisplayName: string;
+  jumpTargetMessageId?: string;
+  onJumpToMessage?: (messageId: string) => void;
+  onPreviewImage: (src: string, title: string) => void;
+  onPreviewDoc: (source: DocPreviewSource, title: string) => void;
+}) {
+  const { t } = useMobileI18n();
+  const parsed = text?.trim() ? extractLeadingQuote(text) : { quote: null, body: '' };
+  const quoteActor = quoteMeta?.actor ?? 'assistant';
+  const quoteTargetName =
+    quoteActor === 'agent'
+      ? quoteMeta?.sourceLabel?.trim() || assistantDisplayName
+      : assistantDisplayName;
+  const replyCaption =
+    quoteActor === 'user'
+      ? t('你回复了自己', 'You replied to yourself')
+      : t(`你回复了${quoteTargetName}`, `You replied to ${quoteTargetName}`);
+  const resolvedJumpTargetId =
+    jumpTargetMessageId?.trim() ||
+    (quoteMeta?.messageId?.trim() && quoteMeta.messageId.trim() !== messageId
+      ? quoteMeta.messageId.trim()
+      : undefined);
+  const isJumpable = Boolean(resolvedJumpTargetId && onJumpToMessage);
+  const hasBody = Boolean(parsed.body.trim());
+  const hasAttachments = Boolean(attachments && attachments.length > 0);
+  const hasMainBubble = hasBody || hasAttachments || !parsed.quote;
+
+  return (
+    <div className="flex w-full flex-col items-end">
+      {parsed.quote ? (
+        <>
+          <div className="m-reply-caption">
+            <Reply size={12} strokeWidth={2} aria-hidden="true" />
+            <span>{replyCaption}</span>
+          </div>
+          <blockquote
+            data-stacked={hasMainBubble ? 'true' : 'false'}
+            data-jumpable={isJumpable ? 'true' : undefined}
+            title={isJumpable ? undefined : parsed.quote}
+            className="m-reply-quote-bubble"
+          >
+            {isJumpable ? (
+              <button
+                type="button"
+                aria-description={t('跳转到原消息', 'Jump to original message')}
+                title={parsed.quote}
+                onClick={() => onJumpToMessage!(resolvedJumpTargetId!)}
+                className="m-reply-quote-trigger"
+              >
+                <span className="m-reply-quote-clamp">{formatQuotePreview(parsed.quote)}</span>
+              </button>
+            ) : (
+              <div className="m-reply-quote-clamp">{formatQuotePreview(parsed.quote)}</div>
+            )}
+          </blockquote>
+        </>
+      ) : null}
+      {hasMainBubble ? (
+        <div
+          data-has-quote={parsed.quote ? 'true' : undefined}
+          className="buddy-user-bubble max-w-[82%] rounded-[22px] px-4 py-2.5 text-[0.96875rem] leading-[1.55] break-words"
+        >
+          {hasBody ? <div className="whitespace-pre-wrap">{parsed.body}</div> : null}
+          {hasAttachments ? (
+            <div className="mt-2 flex w-full flex-col items-end gap-2">
+              {attachments!.map((att) => (
+                <RemoteAttachmentMedia
+                  key={att.id}
+                  conversationId={conversationId}
+                  messageId={messageId}
+                  attachment={att}
+                  onPreviewImage={onPreviewImage}
+                  onOpenDoc={onPreviewDoc}
+                />
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
   );
 });

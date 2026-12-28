@@ -69,7 +69,8 @@ export const PROVIDER_VISUALS: Record<string, ProviderVisual> = {
   meta: { icon: 'meta-color.svg', color: '#0082FB', initials: 'ME' },
   // TypeSafe is classifier-only, so this mark shows on Settings → Decision.
   typesafe: { icon: 'typesafeai.svg', color: '#1F2937', initials: 'TS' },
-  fal: { color: '#111827', initials: 'FA' },
+  fal: { icon: 'fal.svg', color: '#111827', initials: 'FA' },
+  radius: { icon: 'radius.svg', color: '#5B5BD6', initials: 'R' },
   'new-api-video': { color: '#4F46E5', initials: 'NA' },
   // Web search providers used in Onboarding & Settings → 联网与常用工具.
   exa: { icon: 'exa-color.svg', color: '#1F40ED', initials: 'EX' },

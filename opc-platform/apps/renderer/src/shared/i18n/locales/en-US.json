@@ -160,7 +160,26 @@
     "responseCopied": "Response copied",
     "copyMessage": "Copy message",
     "quoteReply": "Quote reply",
+    "reactions": {
+      "groupLabel": "Message reactions",
+      "add": "Add reaction",
+      "pickEmoji": "React with {{emoji}}",
+      "moreEmojis": "More emojis",
+      "lessEmojis": "Hide more emojis",
+      "searchPlaceholder": "Search or type any emoji…",
+      "clearSearch": "Clear search",
+      "categories": "Emoji categories",
+      "emptySearch": "No matching emojis—paste or type any emoji directly",
+      "byRouter": "{{assistant}} reacted with {{emoji}} · Click to +1",
+      "byUser": "You reacted with {{emoji}} · Click to remove",
+      "byBoth": "You and {{assistant}} reacted with {{emoji}} · Click to remove"
+    },
     "quoteAskPlaceholder": "Ask about the quoted content…",
+    "quoteReplyHeader": {
+      "repliedTo": "You replied to {{source}}",
+      "repliedToSelf": "You replied to yourself",
+      "jumpToOriginal": "Jump to original message"
+    },
     "quoteTray": {
       "regionLabel": "Quoted excerpt",
       "fromSource": "Quoted from {{source}}",

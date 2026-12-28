@@ -247,6 +247,20 @@ export class TelegramApi {
     });
   }
 
+  async setMessageReaction(params: {
+    chatId: string;
+    messageId: number;
+    emoji: string;
+    isBig?: boolean;
+  }): Promise<boolean> {
+    return this.callJson<boolean>('setMessageReaction', {
+      chat_id: params.chatId,
+      message_id: params.messageId,
+      reaction: [{ type: 'emoji', emoji: params.emoji }],
+      ...(params.isBig ? { is_big: true } : {}),
+    });
+  }
+
   async downloadFile(
     fileId: string,
     destPath: string,

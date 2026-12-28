@@ -18,6 +18,7 @@ import { formatTelegramAddress, parseTelegramAddress } from './telegram/telegram
 import type {
   ChannelPlugin,
   ChannelPluginContext,
+  ChannelReactionResult,
   ChannelSendPayload,
   ChannelSendResult,
   ChannelThinkingCleanup,
@@ -192,6 +193,16 @@ class LazyChannelPlugin implements ChannelPlugin {
   async markThinking(messageId: string): Promise<ChannelThinkingCleanup | undefined> {
     if (!this.loaded) return undefined;
     return this.loaded.markThinking?.(messageId);
+  }
+
+  async addReaction(messageId: string, emoji: string): Promise<ChannelReactionResult> {
+    if (!this.loaded) {
+      return { ok: false, error: `${this.name} 渠道未启动` };
+    }
+    if (!this.loaded.addReaction) {
+      return { ok: true, unsupported: true };
+    }
+    return this.loaded.addReaction(messageId, emoji);
   }
 }
 

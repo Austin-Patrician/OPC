@@ -27,6 +27,7 @@ import type {
   ChannelInboundMessage,
   ChannelOutboundAttachment,
   ChannelPlugin,
+  ChannelReactionResult,
   ChannelThinkingCleanup,
   ChannelThinkingCleanupReason,
 } from './types';
@@ -42,6 +43,12 @@ export interface ChannelChatMirror {
     content?: ChatContentBlock[];
     channelMeta: MessageChannelMeta;
   }): void;
+  reactToMirroredMessage?(
+    channelId: string,
+    externalMessageId: string,
+    emoji: string,
+    actor?: 'router' | 'user',
+  ): { ok: boolean; reason?: string };
 }
 
 export interface ChannelManagerDeps {
@@ -414,6 +421,8 @@ export class ChannelManager {
           chatId: message.chatId,
           senderName: message.senderName,
           direction: 'inbound',
+          externalMessageId: message.messageId,
+          replyAddress: message.replyTarget.address,
         },
       });
     }
@@ -526,6 +535,68 @@ export class ChannelManager {
     }
 
     return result.ok ? { ok: true } : { ok: false, error: result.error ?? '发送失败' };
+  }
+
+  /**
+   * Applies a Router emoji reaction to an inbound external-channel message:
+   * clears any pending temporary thinking reaction first (preventing stale
+   * thinking badges or timeout race deletions), posts the platform-native
+   * reaction when supported, and mirrors the exact Unicode emoji onto the
+   * corresponding desktop bubble when desktop mirroring is enabled.
+   */
+  async addExternalReaction(
+    target: TriggerReplyTarget,
+    emoji: string,
+  ): Promise<{ ok: boolean; externalSkipped?: boolean; mirrored?: boolean; error?: string }> {
+    const plugin = this.findPluginByAddress(target.address, target.adapterId);
+    if (!plugin) {
+      return { ok: false, error: `未找到渠道插件: ${target.adapterId}` };
+    }
+
+    await this.clearThinking(target.address, 'replied');
+
+    let externalOk = false;
+    let externalSkipped = false;
+    let externalError: string | undefined;
+
+    if (plugin.addReaction && target.messageId) {
+      const res: ChannelReactionResult = await plugin
+        .addReaction(target.messageId, emoji)
+        .catch(
+          (err): ChannelReactionResult => ({
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      if (res.ok) {
+        if (res.unsupported) externalSkipped = true;
+        else externalOk = true;
+      } else {
+        externalError = res.error;
+      }
+    } else {
+      externalSkipped = true;
+    }
+
+    let mirrored = false;
+    if (plugin.shouldMirrorToDesktop() && this.deps.chat?.reactToMirroredMessage && target.messageId) {
+      const mirrorRes = this.deps.chat.reactToMirroredMessage(
+        plugin.id,
+        target.messageId,
+        emoji,
+        'router',
+      );
+      mirrored = Boolean(mirrorRes?.ok);
+    }
+
+    if (externalOk || externalSkipped || mirrored) {
+      return {
+        ok: true,
+        ...(externalSkipped ? { externalSkipped: true } : {}),
+        ...(mirrored ? { mirrored: true } : {}),
+      };
+    }
+    return { ok: false, error: externalError ?? '外部渠道表情回应失败' };
   }
 
   async sendProactiveMessage(input: {

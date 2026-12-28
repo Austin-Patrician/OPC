@@ -6,6 +6,7 @@ import {
   MAX_CHAT_ATTACHMENT_TOTAL_BYTES,
   hasProviderKeyForScope,
   type ChatAttachmentRef,
+  type MessageQuoteMeta,
 } from '@opc/shared/domain';
 import { useTranslation } from 'react-i18next';
 import {
@@ -13,6 +14,7 @@ import {
   createComposerQuote,
   extractLeadingQuote,
   replaceComposerQuote,
+  toMessageQuoteMeta,
   type ComposerQuoteItem,
 } from '../model/composerQuotes';
 import { useVoiceRecorder } from '../model/useVoiceRecorder';
@@ -38,7 +40,12 @@ import { VoiceWaveformBar } from './VoiceWaveformBar';
 const MAX_COMPOSER_ROWS = 6;
 
 interface ComposerProps {
-  onSend: (text: string, mentionIds: string[], attachments?: ChatAttachmentRef[]) => void;
+  onSend: (
+    text: string,
+    mentionIds: string[],
+    attachments?: ChatAttachmentRef[],
+    quoteMeta?: MessageQuoteMeta,
+  ) => void;
   /** Previously sent user messages, newest first. */
   history: readonly string[];
   /** True while Router or a background Worker is actively running. */
@@ -151,7 +158,10 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
       if (signal.kind !== 'quote') return;
       if (!signal.text.trim()) return;
       setQuote((current) => {
-        const next = replaceComposerQuote(current, signal.text, signal.sourceLabel);
+        const next = replaceComposerQuote(current, signal.text, signal.sourceLabel, {
+          actor: signal.actor,
+          messageId: signal.messageId,
+        });
         quoteRef.current = next;
         return next;
       });
@@ -339,7 +349,7 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
     ): boolean => {
       const value = composeMessageWithQuote(outgoingQuote, rawText);
       if (!value && outgoingAttachments.length === 0) return false;
-      onSend(value, [], [...outgoingAttachments]);
+      onSend(value, [], [...outgoingAttachments], toMessageQuoteMeta(outgoingQuote));
       emitBuddySignal({ kind: 'sent' });
       if (festivalTheme !== 'none') {
         setSendBurstNonce((count) => count + 1);

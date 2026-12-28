@@ -255,7 +255,13 @@ describe('selectionExtract helpers', () => {
     const timestamp = makeEl('span', {}, [timestampText]);
     const body = makeEl(
       'div',
-      { 'data-translatable': 'true', 'data-quotable': 'true', 'data-quote-source': '小助' },
+      {
+        'data-translatable': 'true',
+        'data-quotable': 'true',
+        'data-quote-source': '小助',
+        'data-quote-actor': 'assistant',
+        'data-quote-message-id': 'msg-assistant-9',
+      },
       [makeEl('p', {}, [bodyText]), makeEl('div', { 'data-search-ignore': 'true' }, [codeHeaderText])],
     );
     const footer = makeEl('div', {}, [makeEl('button', {}, [footerCopyText])]);
@@ -336,6 +342,8 @@ describe('selectionExtract helpers', () => {
     expect(spilledToFooter?.text).toBe('你好世界');
     expect(spilledToFooter?.quotable).toBe(true);
     expect(spilledToFooter?.quoteSource).toBe('小助');
+    expect(spilledToFooter?.quoteActor).toBe('assistant');
+    expect(spilledToFooter?.quoteMessageId).toBe('msg-assistant-9');
     // Anchors to the last visible rect rather than the trailing zero-width caret rect.
     expect(spilledToFooter?.tailRect.right).toBe(200);
 

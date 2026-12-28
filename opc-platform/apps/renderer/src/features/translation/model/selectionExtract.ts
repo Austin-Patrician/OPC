@@ -2,6 +2,7 @@ import {
   TRANSLATE_MAX_CHARS,
   countTranslateChars,
   sliceTranslateChars,
+  type MessageQuoteActor,
   type TranslateTargetLanguage,
 } from '@opc/shared/domain';
 
@@ -43,6 +44,10 @@ export interface ExtractedSelection {
   quotable: boolean;
   /** Optional sender/source display label from `[data-quote-source]`. */
   quoteSource?: string;
+  /** Optional sender actor category from `[data-quote-actor]`. */
+  quoteActor?: MessageQuoteActor;
+  /** Optional originating message id from `[data-quote-message-id]`. */
+  quoteMessageId?: string;
 }
 
 export interface FragmentNodeLike {
@@ -468,10 +473,16 @@ export function extractCleanSelection(
   const startQuotable = findQuotableContainer(endpoints.start);
   const endQuotable = findQuotableContainer(endpoints.end);
   const quotable = Boolean(startQuotable && endQuotable);
-  const quoteSource =
-    quotable && startQuotable === endQuotable
-      ? startQuotable?.getAttribute('data-quote-source')?.trim() || undefined
-      : undefined;
+  const sameQuotable = quotable && startQuotable === endQuotable;
+  const quoteSource = sameQuotable
+    ? startQuotable?.getAttribute('data-quote-source')?.trim() || undefined
+    : undefined;
+  const rawActor = sameQuotable ? startQuotable?.getAttribute('data-quote-actor')?.trim() : undefined;
+  const quoteActor: MessageQuoteActor | undefined =
+    rawActor === 'assistant' || rawActor === 'user' || rawActor === 'agent' ? rawActor : undefined;
+  const quoteMessageId = sameQuotable
+    ? startQuotable?.getAttribute('data-quote-message-id')?.trim() || undefined
+    : undefined;
 
   return {
     text: cleanText,
@@ -480,6 +491,8 @@ export function extractCleanSelection(
     tailRect,
     quotable,
     ...(quoteSource ? { quoteSource } : {}),
+    ...(quoteActor ? { quoteActor } : {}),
+    ...(quoteMessageId ? { quoteMessageId } : {}),
   };
 }
 

@@ -137,6 +137,7 @@ const PERSISTENT_ACTIONS = new Set<BuddyActionKind>([
 const INTERNAL_ORCHESTRATION_TOOLS = new Set([
   'lifecycle',
   'reply_to_user',
+  'react_to_message',
   'open_line_of_work',
   'continue_line',
   'steer_line',

@@ -3,6 +3,7 @@ import type { Context } from "@earendil-works/chord/context";
 import type { Harness, Registry, ToolRegistration } from "@earendil-works/pi-durable";
 import { createRegistry } from "@earendil-works/pi-durable";
 import { resolveToolActionKind } from "@opc/shared/buddyActions";
+import { normalizeReactionEmoji } from "@opc/shared/reactions";
 import {
   DEFAULT_COMPACTION_SETTINGS,
   effectiveContextWindow,
@@ -34,7 +35,7 @@ import type { DecisionService } from "../models/decisionService";
 import type { ModelConfigService } from "../models/modelConfigService";
 import { createCacheDiagnosticsExtension } from "../models/cacheDiagnostics";
 import { createToolCallStopReasonCompatExtension } from "../models/toolCallCompat";
-import { Router } from "./router";
+import { Router, type ReactableMessageTarget } from "./router";
 import { pickRouterModel } from "./routerModel";
 import { RouterSession } from "./routerSession";
 import { createRouterTraceExtension, RouterTraceCollector } from "./routerTrace";
@@ -119,6 +120,11 @@ export interface RouterHostDeps {
     response: RouterResponse,
     fallbackText: string,
   ) => void | Promise<void>;
+  /** Optional emoji reaction sink for desktop/mobile/external inbound user messages. */
+  reactToMessage?: (
+    target: ReactableMessageTarget,
+    emoji: string,
+  ) => { ok: boolean; reason?: string } | Promise<{ ok: boolean; reason?: string }>;
   /** Proactive external-channel tools exposed to Router when channels are wired. */
   channels?: {
     listTargets(): ChannelTargetView[];
@@ -214,8 +220,9 @@ export function shouldRepairMissingReply(
   hasResponse: boolean,
   openedLine: boolean,
   hasDirectText = false,
+  hasReaction = false,
 ): boolean {
-  return !hasResponse && !openedLine && !hasDirectText;
+  return !hasResponse && !openedLine && !hasDirectText && !hasReaction;
 }
 
 export function createRouterHost(deps: RouterHostDeps): RouterHost {
@@ -250,8 +257,12 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
   // only select one of these exact addresses; arbitrary model-supplied destinations
   // are never trusted.
   let activeReplyTargets: readonly TriggerReplyTarget[] = [];
+  let activeReactableTargets: readonly ReactableMessageTarget[] = [];
+  let activeTurnHasReports = false;
   let openedLineThisTurn = false;
   let handledAsyncActionThisTurn = false;
+  let reactedThisTurn = false;
+  let reactedEmojisThisTurn: string[] = [];
   /** Attachments belonging to the current Router input. They are copied into
    * every newly opened line unless the model already supplied the same refs. */
   let activeInputAttachments: readonly ChatAttachmentRef[] = [];
@@ -753,6 +764,44 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
           });
         },
         reply,
+        ...(deps.reactToMessage
+          ? {
+              reactToMessage: async (input) => {
+                const emoji = normalizeReactionEmoji(input.emoji);
+                if (!emoji) {
+                  return {
+                    ok: false,
+                    reason: `无效的表情符号：${input.emoji}（请传单个标准 Unicode Emoji）`,
+                  };
+                }
+                const target = input.eventId
+                  ? activeReactableTargets.find(
+                      (candidate) => candidate.eventId === input.eventId,
+                    )
+                  : activeReactableTargets[activeReactableTargets.length - 1];
+                if (!target) {
+                  return {
+                    ok: false,
+                    reason: input.eventId
+                      ? `当前输入批次中没有可贴表情的事件：${input.eventId}`
+                      : "当前输入批次中没有可贴表情的用户消息",
+                  };
+                }
+                const res = await deps.reactToMessage!(target, emoji);
+                if (!res.ok) {
+                  return { ok: false, reason: res.reason ?? "表情回应失败" };
+                }
+                reactedThisTurn = true;
+                reactedEmojisThisTurn.push(emoji);
+                const shouldTerminate =
+                  (Boolean(input.endTurn) && !activeTurnHasReports) ||
+                  openedLineThisTurn ||
+                  handledAsyncActionThisTurn ||
+                  Boolean(pendingResponse);
+                return { ok: true, emoji, shouldTerminate };
+              },
+            }
+          : {}),
         recall,
         lines,
         steerLine: async (threadId, note, options) => {
@@ -970,10 +1019,14 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
     },
     deliver: async (text, targets = [], context = { attachments: [] }) => {
       activeReplyTargets = targets;
+      activeReactableTargets = context.reactableTargets ?? [];
+      activeTurnHasReports = Boolean(context.hasUnannouncedReports);
       activeInputAttachments = context.attachments;
       pendingResponse = null;
       openedLineThisTurn = false;
       handledAsyncActionThisTurn = false;
+      reactedThisTurn = false;
+      reactedEmojisThisTurn = [];
       const turnStartedAt = Date.now();
       const firstLine = text.split("\n").find((line) => line.trim())?.trim() ?? "";
       traceCollector.setPhase("thinking", { error: null });
@@ -993,11 +1046,13 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
       try {
         const board = buildActiveLinesBoard();
         let directText = (await session.deliver(board ? `${board}\n\n${text}` : text)).trim();
+        const canSettleByReaction = reactedThisTurn && !activeTurnHasReports;
         if (
           shouldRepairMissingReply(
             Boolean(pendingResponse),
             openedLineThisTurn || handledAsyncActionThisTurn,
             directText.length > 0,
+            canSettleByReaction,
           )
         ) {
           directText = (
@@ -1013,6 +1068,19 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
             kind: "turn",
             name: "dispatch_complete",
             summary: openedLineThisTurn ? "已开启新工作线并在后台推进" : "已调度后台工作线",
+            ok: true,
+            ms: Date.now() - turnStartedAt,
+          });
+          return;
+        }
+        if (!pendingResponse && directText.length === 0 && reactedThisTurn && !activeTurnHasReports) {
+          deps.streamReply?.({ type: "clear" });
+          deps.onActivity?.("completed");
+          traceCollector.setPhase("idle", { error: null });
+          traceCollector.record({
+            kind: "turn",
+            name: "reaction_complete",
+            summary: `已通过表情回应 (${reactedEmojisThisTurn.join(" ")})`,
             ok: true,
             ms: Date.now() - turnStartedAt,
           });
@@ -1116,10 +1184,14 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
         throw error;
       } finally {
         activeReplyTargets = [];
+        activeReactableTargets = [];
+        activeTurnHasReports = false;
         activeInputAttachments = [];
         pendingResponse = null;
         openedLineThisTurn = false;
         handledAsyncActionThisTurn = false;
+        reactedThisTurn = false;
+        reactedEmojisThisTurn = [];
       }
     },
     /**

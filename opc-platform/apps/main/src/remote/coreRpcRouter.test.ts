@@ -355,4 +355,45 @@ describe('CoreRpcRouter remote speech streaming', () => {
     expect(legacy).toEqual(snapshot);
     eventHub.dispose();
   });
+
+  it('dispatches chat.toggleReaction for paired mobile clients as user actor', async () => {
+    const devA = { deviceId: 'dev-a', deviceName: 'Phone A', tier: 'standard' as const };
+    const toggleReaction = vi.fn(() => ({ ok: true, action: 'added' as const, emoji: '👌' }));
+    const router = new CoreRpcRouter(
+      {
+        chat: {
+          ensureAssistant: () => 'dm-router',
+          toggleReaction,
+        } as never,
+        work: {} as never,
+        threads: {} as never,
+        schedules: {} as never,
+        company: {} as never,
+        speech: {} as never,
+        workspaceRoot: '/tmp',
+        getAppInfo: () => ({ name: 'Buddy', version: '0.1.0', platform: 'darwin' }) as never,
+        startGoal: vi.fn() as never,
+        signRemoteAssetPath: (p) => p,
+      },
+      ['/tmp'],
+    );
+
+    const res = await router.dispatch(
+      'chat.toggleReaction',
+      { conversationId: 'dm-router', messageId: 'msg-1', emoji: '👌' },
+      devA,
+    );
+    expect(res).toEqual({ ok: true, action: 'added', emoji: '👌' });
+    expect(toggleReaction).toHaveBeenCalledWith({
+      conversationId: 'dm-router',
+      messageId: 'msg-1',
+      emoji: '👌',
+      actor: 'user',
+      mode: 'toggle',
+    });
+
+    await expect(
+      router.dispatch('chat.toggleReaction', { conversationId: 'dm-router', messageId: '', emoji: '👌' }, devA),
+    ).rejects.toThrow('表情表态参数无效');
+  });
 });

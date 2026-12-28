@@ -5,8 +5,10 @@ import type {
   ConversationStatus,
   Message,
   MessageChannelMeta,
+  MessageReactionActor,
   WorkTask,
 } from '@opc/shared/domain';
+import { applyMessageReactionChange } from '@opc/shared/reactions';
 import type { CompanyDatabase } from '../data/companyDatabase';
 import type {
   AssistantActivity,
@@ -16,6 +18,7 @@ import type {
   ChatSearchPage,
   ChatSnapshot,
   SendMessageInput,
+  ToggleMessageReactionResult,
 } from '@opc/shared/ipc';
 import type { ChatAttachmentRef } from '@opc/shared/domain';
 
@@ -100,7 +103,12 @@ export class ChatService {
    * 注意方向：**这里不生成回复**。聊天是信道，不是大脑。你说什么进 Router，
    * Router 决定是自己接住还是派活；要说话时通过 `appendRouterMessage` 送回来。
    */
-  onUserMessage?: (input: { conversationId: string; text: string; attachments?: ChatAttachmentRef[] }) => void;
+  onUserMessage?: (input: {
+    conversationId: string;
+    messageId: string;
+    text: string;
+    attachments?: ChatAttachmentRef[];
+  }) => void;
   private readonly listeners = new Set<(snapshot: ChatSnapshot) => void>();
   private activeConversationId: string | null = null;
   private lastBroadcastAt = 0;
@@ -849,9 +857,25 @@ export class ChatService {
   };
 
   /** Stores one user-authored message, persists and notifies listeners. */
-  sendMessage = ({ conversationId, text, attachments }: SendMessageInput): void => {
+  sendMessage = ({ conversationId, text, attachments, quoteMeta }: SendMessageInput): void => {
     const conversation = this.snapshot.conversations.find((item) => item.id === conversationId);
     if (!conversation) return;
+
+    const normalizedQuoteMeta =
+      quoteMeta &&
+      (quoteMeta.actor === 'assistant' ||
+        quoteMeta.actor === 'user' ||
+        quoteMeta.actor === 'agent')
+        ? {
+            actor: quoteMeta.actor,
+            ...(quoteMeta.sourceLabel?.trim()
+              ? { sourceLabel: quoteMeta.sourceLabel.trim().slice(0, 80) }
+              : {}),
+            ...(quoteMeta.messageId?.trim()
+              ? { messageId: quoteMeta.messageId.trim().slice(0, 120) }
+              : {}),
+          }
+        : undefined;
 
     const now = formatClock();
     const messageId = createId('msg');
@@ -865,6 +889,7 @@ export class ChatService {
         timestamp: now,
         text,
         ...(attachments?.length ? { attachments } : {}),
+        ...(normalizedQuoteMeta ? { quoteMeta: normalizedQuoteMeta } : {}),
       },
       { read: true },
     );
@@ -882,7 +907,168 @@ export class ChatService {
     // Trigger——写成"发给某个人"就等于又有了第二个人在回答你。
     //
     // `mentionIds`（@ 某人）随之失去意义：这里没有人可以被叫来，能接话的只有 Router。
-    this.onUserMessage?.({ conversationId: conversation.id, text, ...(attachments?.length ? { attachments } : {}) });
+    this.onUserMessage?.({
+      conversationId: conversation.id,
+      messageId,
+      text,
+      ...(attachments?.length ? { attachments } : {}),
+    });
+  };
+
+  /**
+   * Adds, removes, or toggles a Unicode emoji reaction on any persisted message
+   * (checking both the hot memory window and older paginated rows in SQLite).
+   * Never triggers `onUserMessage`, so user reactions stay silent and instant.
+   */
+  toggleReaction = (input: {
+    conversationId: string;
+    messageId: string;
+    emoji: string;
+    actor: MessageReactionActor;
+    mode?: 'toggle' | 'add' | 'remove';
+  }): ToggleMessageReactionResult => {
+    const conversation = this.snapshot.conversations.find(
+      (item) => item.id === input.conversationId,
+    );
+    if (!conversation) {
+      return { ok: false, reason: '找不到对应会话' };
+    }
+
+    const inWindow = conversation.messages.find((item) => item.id === input.messageId);
+    if (inWindow) {
+      const updated = applyMessageReactionChange(inWindow.reactions, {
+        emoji: input.emoji,
+        actor: input.actor,
+        mode: input.mode,
+      });
+      if (!updated.ok) {
+        return { ok: false, reason: updated.reason };
+      }
+      if (updated.action === 'unchanged') {
+        return { ok: true, action: 'unchanged', emoji: updated.emoji };
+      }
+      const nextMessage: Message = {
+        ...inWindow,
+        ...(updated.reactions.length > 0
+          ? { reactions: updated.reactions }
+          : { reactions: undefined }),
+      };
+      if (updated.reactions.length === 0) {
+        delete nextMessage.reactions;
+      }
+      this.commit({
+        conversations: this.snapshot.conversations.map((item) =>
+          item.id !== input.conversationId
+            ? item
+            : {
+                ...item,
+                messages: item.messages.map((msg) =>
+                  msg.id === input.messageId ? nextMessage : msg,
+                ),
+              },
+        ),
+      });
+      return { ok: true, action: updated.action, emoji: updated.emoji };
+    }
+
+    if (!this.db) {
+      return { ok: false, reason: '找不到目标消息' };
+    }
+
+    const row = this.db
+      .prepare('SELECT payload FROM message WHERE conversation_id = ? AND id = ?')
+      .get(input.conversationId, input.messageId) as { payload: string } | undefined;
+    if (!row?.payload) {
+      return { ok: false, reason: '找不到目标消息' };
+    }
+
+    let parsed: Message;
+    try {
+      parsed = JSON.parse(row.payload) as Message;
+    } catch {
+      return { ok: false, reason: '目标消息数据损坏' };
+    }
+
+    const updated = applyMessageReactionChange(parsed.reactions, {
+      emoji: input.emoji,
+      actor: input.actor,
+      mode: input.mode,
+    });
+    if (!updated.ok) {
+      return { ok: false, reason: updated.reason };
+    }
+    if (updated.action === 'unchanged') {
+      return { ok: true, action: 'unchanged', emoji: updated.emoji };
+    }
+    const nextMessage: Message = {
+      ...parsed,
+      ...(updated.reactions.length > 0 ? { reactions: updated.reactions } : {}),
+    };
+    if (updated.reactions.length === 0) {
+      delete nextMessage.reactions;
+    }
+    const serialized = JSON.stringify(nextMessage);
+    this.db
+      .prepare('UPDATE message SET payload = ? WHERE conversation_id = ? AND id = ?')
+      .run(serialized, input.conversationId, input.messageId);
+    this.persistedMessagePayloads.set(input.messageId, serialized);
+    this.persistedMessageRefs.set(input.messageId, nextMessage);
+    this.broadcastSnapshot();
+    return { ok: true, action: updated.action, emoji: updated.emoji };
+  };
+
+  /**
+   * Attaches a reaction to a desktop message mirrored from an external IM channel,
+   * matching by `(channelId, externalMessageId)` across the hot window and SQLite.
+   */
+  reactToMirroredMessage = (
+    channelId: string,
+    externalMessageId: string,
+    emoji: string,
+    actor: MessageReactionActor = 'router',
+  ): ToggleMessageReactionResult => {
+    if (!channelId || !externalMessageId) {
+      return { ok: false, reason: '缺少外部消息标识' };
+    }
+    for (const conversation of this.snapshot.conversations) {
+      for (let i = conversation.messages.length - 1; i >= 0; i -= 1) {
+        const msg = conversation.messages[i]!;
+        if (
+          msg.channelMeta?.channelId === channelId &&
+          msg.channelMeta?.externalMessageId === externalMessageId
+        ) {
+          return this.toggleReaction({
+            conversationId: conversation.id,
+            messageId: msg.id,
+            emoji,
+            actor,
+            mode: 'add',
+          });
+        }
+      }
+    }
+    if (this.db) {
+      const row = this.db
+        .prepare(
+          `SELECT id, conversation_id FROM message
+            WHERE json_extract(payload, '$.channelMeta.channelId') = ?
+              AND json_extract(payload, '$.channelMeta.externalMessageId') = ?
+            ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+        )
+        .get(channelId, externalMessageId) as
+        | { id: string; conversation_id: string }
+        | undefined;
+      if (row) {
+        return this.toggleReaction({
+          conversationId: row.conversation_id,
+          messageId: row.id,
+          emoji,
+          actor,
+          mode: 'add',
+        });
+      }
+    }
+    return { ok: false, reason: '未找到对应的桌面镜像消息' };
   };
 
   /**
@@ -908,14 +1094,15 @@ export class ChatService {
     text: string;
     attachments?: ChatAttachmentRef[];
     channelMeta: MessageChannelMeta;
-  }): void => {
+  }): string | undefined => {
     const conversationId = this.ensureAssistant();
     const conversation = this.snapshot.conversations.find((item) => item.id === conversationId);
-    if (!conversation) return;
+    if (!conversation) return undefined;
+    const messageId = createId('msg');
     this.appendMessage(
       conversation,
       {
-        id: createId('msg'),
+        id: messageId,
         kind: 'text',
         senderId: 'user',
         senderName: input.channelMeta.senderName?.trim() || '外部消息',
@@ -926,6 +1113,7 @@ export class ChatService {
       },
       { read: conversation.id === this.activeConversationId },
     );
+    return messageId;
   };
 
   /**

@@ -567,7 +567,15 @@ export class GitHubApi {
     target: { kind: 'comment'; commentId: number } | { kind: 'issue'; number: number },
     owner: string,
     repo: string,
-    content: 'eyes' | '+1' | 'rocket' = 'eyes',
+    content:
+      | '+1'
+      | '-1'
+      | 'laugh'
+      | 'confused'
+      | 'heart'
+      | 'hooray'
+      | 'rocket'
+      | 'eyes' = 'eyes',
   ): Promise<number | undefined> {
     const url =
       target.kind === 'comment'

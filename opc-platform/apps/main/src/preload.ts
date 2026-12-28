@@ -6,6 +6,8 @@ import {
   type ResetChatOptions,
   type ResetChatResult,
   type SendMessageInput,
+  type ToggleMessageReactionInput,
+  type ToggleMessageReactionResult,
   type BrowserStatus,
   type BrowserInstallProgress,
   type DocPreviewSource,
@@ -212,6 +214,8 @@ const bridge: OpcBridge = {
     searchMessages: (input) => ipcRenderer.invoke(IPC.chat.searchMessages, input),
     sendMessage: (input: SendMessageInput) =>
       ipcRenderer.invoke(IPC.chat.sendMessage, input),
+    toggleReaction: (input: ToggleMessageReactionInput) =>
+      ipcRenderer.invoke(IPC.chat.toggleReaction, input) as Promise<ToggleMessageReactionResult>,
     chooseAttachments: () => ipcRenderer.invoke(IPC.chat.chooseAttachments),
     resolveDroppedFiles: (files: File[]) => {
       const paths = files

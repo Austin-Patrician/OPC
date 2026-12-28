@@ -1,4 +1,12 @@
-import type { ChatMessagePage, ChatSearchInput, ChatSearchPage, ChatSnapshot, SendMessageInput } from '@opc/shared/ipc';
+import type {
+  ChatMessagePage,
+  ChatSearchInput,
+  ChatSearchPage,
+  ChatSnapshot,
+  SendMessageInput,
+  ToggleMessageReactionInput,
+  ToggleMessageReactionResult,
+} from '@opc/shared/ipc';
 
 /**
  * The single seam between the UI and the Electron main process.
@@ -14,6 +22,7 @@ export interface ChatTransport {
   loadOlderMessages(conversationId: string, beforeMessageId: string): Promise<ChatMessagePage>;
   searchMessages(input: ChatSearchInput): Promise<ChatSearchPage>;
   sendMessage(input: SendMessageInput): void;
+  toggleReaction(input: ToggleMessageReactionInput): Promise<ToggleMessageReactionResult>;
   markRead(conversationId: string): void;
   dispose(): void;
 }

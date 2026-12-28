@@ -772,6 +772,30 @@ export function registerIpc({
     chat.sendMessage(input);
   });
 
+  ipcMain.handle(IPC.chat.toggleReaction, (_event, raw: unknown) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error("chat:toggleReaction 参数非法");
+    }
+    const candidate = raw as Record<string, unknown>;
+    const conversationId =
+      typeof candidate.conversationId === "string"
+        ? candidate.conversationId.trim()
+        : "";
+    const messageId =
+      typeof candidate.messageId === "string" ? candidate.messageId.trim() : "";
+    const emoji = typeof candidate.emoji === "string" ? candidate.emoji : "";
+    if (!conversationId || !messageId || !emoji.trim()) {
+      throw new Error("chat:toggleReaction 参数非法");
+    }
+    return chat.toggleReaction({
+      conversationId,
+      messageId,
+      emoji,
+      actor: "user",
+      mode: "toggle",
+    });
+  });
+
   ipcMain.handle(IPC.chat.ensureAssistant, () => chat.ensureAssistant());
   ipcMain.handle(IPC.chat.archive, (_event, conversationId: unknown) => {
     if (typeof conversationId !== "string")
@@ -2807,6 +2831,7 @@ export function registerIpc({
     ipcMain.removeHandler(IPC.chat.getSnapshot);
     ipcMain.removeHandler(IPC.chat.loadOlderMessages);
     ipcMain.removeHandler(IPC.chat.sendMessage);
+    ipcMain.removeHandler(IPC.chat.toggleReaction);
     ipcMain.removeHandler(IPC.chat.markRead);
     ipcMain.removeHandler(IPC.chat.ensureAssistant);
     ipcMain.removeHandler(IPC.chat.archive);

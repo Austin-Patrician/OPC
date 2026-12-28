@@ -160,7 +160,26 @@
     "responseCopied": "回复已复制",
     "copyMessage": "复制消息",
     "quoteReply": "引用回复",
+    "reactions": {
+      "groupLabel": "消息表情回应",
+      "add": "添加表情回应",
+      "pickEmoji": "回应 {{emoji}}",
+      "moreEmojis": "更多表情",
+      "lessEmojis": "收起更多表情",
+      "searchPlaceholder": "搜索或输入任意 Emoji…",
+      "clearSearch": "清空搜索",
+      "categories": "表情分类",
+      "emptySearch": "未找到匹配表情，也可直接输入/粘贴任意 Emoji",
+      "byRouter": "{{assistant}} 回应了 {{emoji}} · 点击 +1",
+      "byUser": "你回应了 {{emoji}} · 点击取消",
+      "byBoth": "你和 {{assistant}} 回应了 {{emoji}} · 点击取消"
+    },
     "quoteAskPlaceholder": "针对引用内容提问…",
+    "quoteReplyHeader": {
+      "repliedTo": "你回复了{{source}}",
+      "repliedToSelf": "你回复了自己",
+      "jumpToOriginal": "跳转到原消息"
+    },
     "quoteTray": {
       "regionLabel": "已引用的内容",
       "fromSource": "引用自 {{source}}",

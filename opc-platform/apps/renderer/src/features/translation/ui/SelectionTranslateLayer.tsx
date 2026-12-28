@@ -330,6 +330,8 @@ export function SelectionTranslateLayer() {
           prev.selection.text === extracted.text &&
           prev.selection.quotable === extracted.quotable &&
           prev.selection.quoteSource === extracted.quoteSource &&
+          prev.selection.quoteActor === extracted.quoteActor &&
+          prev.selection.quoteMessageId === extracted.quoteMessageId &&
           prev.position.left === position.left &&
           prev.position.top === position.top
         ) {
@@ -567,6 +569,8 @@ export function SelectionTranslateLayer() {
         kind: 'quote',
         text: selection.text,
         ...(selection.quoteSource ? { sourceLabel: selection.quoteSource } : {}),
+        ...(selection.quoteActor ? { actor: selection.quoteActor } : {}),
+        ...(selection.quoteMessageId ? { messageId: selection.quoteMessageId } : {}),
       });
     },
     [clearTriggerTimer],

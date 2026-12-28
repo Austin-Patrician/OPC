@@ -1,8 +1,32 @@
+import type { MessageQuoteActor, MessageQuoteMeta } from '@opc/shared/domain';
+import {
+  extractLeadingQuote,
+  formatQuotePreview,
+  resolveQuotedMessageTarget,
+  type ParsedQuotedMessage,
+} from '@opc/shared/quotes';
+
+export {
+  extractLeadingQuote,
+  formatQuotePreview,
+  resolveQuotedMessageTarget,
+  type ParsedQuotedMessage,
+};
+
 export interface ComposerQuoteItem {
   id: string;
   text: string;
   /** Optional display label for the quoted source (e.g. assistant or user name). */
   sourceLabel?: string;
+  /** Optional author category so sent bubbles can distinguish assistant vs self replies. */
+  actor?: MessageQuoteActor;
+  /** Optional originating message id. */
+  messageId?: string;
+}
+
+export interface ComposerQuoteMetaOptions {
+  actor?: MessageQuoteActor;
+  messageId?: string;
 }
 
 export const MAX_COMPOSER_QUOTE_CHARS = 1200;
@@ -32,14 +56,18 @@ export function clipQuoteText(text: string, maxChars = MAX_COMPOSER_QUOTE_CHARS)
 export function createComposerQuote(
   rawText: string,
   sourceLabel?: string,
+  meta?: ComposerQuoteMetaOptions,
 ): ComposerQuoteItem | null {
   const normalized = normalizeQuoteText(rawText);
   if (!normalized) return null;
   const cleanSource = sourceLabel?.trim() || undefined;
+  const cleanMessageId = meta?.messageId?.trim() || undefined;
   return {
     id: createQuoteId(),
     text: clipQuoteText(normalized),
     ...(cleanSource ? { sourceLabel: cleanSource } : {}),
+    ...(meta?.actor ? { actor: meta.actor } : {}),
+    ...(cleanMessageId ? { messageId: cleanMessageId } : {}),
   };
 }
 
@@ -51,21 +79,53 @@ export function replaceComposerQuote(
   current: ComposerQuoteItem | null,
   rawText: string,
   sourceLabel?: string,
+  meta?: ComposerQuoteMetaOptions,
 ): ComposerQuoteItem | null {
   const normalized = normalizeQuoteText(rawText);
   if (!normalized) return current;
 
   const clipped = clipQuoteText(normalized);
   const cleanSource = sourceLabel?.trim() || undefined;
+  const cleanActor = meta?.actor;
+  const cleanMessageId = meta?.messageId?.trim() || undefined;
   if (current && current.text === clipped) {
-    if (!cleanSource || current.sourceLabel === cleanSource) return current;
-    return { ...current, sourceLabel: cleanSource };
+    const nextSource = cleanSource ?? current.sourceLabel;
+    const nextActor = cleanActor ?? current.actor;
+    const nextMessageId = cleanMessageId ?? current.messageId;
+    if (
+      nextSource === current.sourceLabel &&
+      nextActor === current.actor &&
+      nextMessageId === current.messageId
+    ) {
+      return current;
+    }
+    return {
+      ...current,
+      ...(nextSource ? { sourceLabel: nextSource } : {}),
+      ...(nextActor ? { actor: nextActor } : {}),
+      ...(nextMessageId ? { messageId: nextMessageId } : {}),
+    };
   }
 
   return {
     id: createQuoteId(),
     text: clipped,
     ...(cleanSource ? { sourceLabel: cleanSource } : {}),
+    ...(cleanActor ? { actor: cleanActor } : {}),
+    ...(cleanMessageId ? { messageId: cleanMessageId } : {}),
+  };
+}
+
+/** Extracts persistent quote-source metadata for an outbound user message. */
+export function toMessageQuoteMeta(quote: ComposerQuoteItem | null): MessageQuoteMeta | undefined {
+  if (!quote) return undefined;
+  const actor: MessageQuoteActor = quote.actor ?? 'assistant';
+  const cleanSource = quote.sourceLabel?.trim() || undefined;
+  const cleanMessageId = quote.messageId?.trim() || undefined;
+  return {
+    actor,
+    ...(cleanSource ? { sourceLabel: cleanSource } : {}),
+    ...(cleanMessageId ? { messageId: cleanMessageId } : {}),
   };
 }
 
@@ -89,41 +149,4 @@ export function composeMessageWithQuote(
   if (!formattedQuote) return trimmedBody;
   if (!trimmedBody) return formattedQuote;
   return `${formattedQuote}\n\n${trimmedBody}`;
-}
-
-export interface ParsedQuotedMessage {
-  quote: string | null;
-  body: string;
-}
-
-/**
- * Splits a single leading Markdown blockquote block (`> ...`) from the trailing
- * message body so user bubbles and recalled composer history can render it as a
- * distinct card without losing any subsequent text.
- */
-export function extractLeadingQuote(rawText: string): ParsedQuotedMessage {
-  if (!rawText.startsWith('>')) {
-    return { quote: null, body: rawText };
-  }
-
-  const lines = rawText.replace(/\r\n?/g, '\n').split('\n');
-  const blockLines: string[] = [];
-  let index = 0;
-
-  while (index < lines.length && lines[index]?.startsWith('>')) {
-    blockLines.push(lines[index]!.replace(/^> ?/, ''));
-    index += 1;
-  }
-
-  const quote = blockLines.join('\n').trim();
-  if (!quote) {
-    return { quote: null, body: rawText };
-  }
-
-  while (index < lines.length && lines[index]?.trim() === '') {
-    index += 1;
-  }
-
-  const body = lines.slice(index).join('\n').trimStart();
-  return { quote, body };
 }

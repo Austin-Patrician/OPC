@@ -92,6 +92,18 @@ export interface RouterToolDeps {
   /** `replyTarget` 是输入里提供的原始信道地址；不传则回桌面助手。 */
   reply(response: RouterResponse | string, replyTarget?: string, content?: ChatContentBlock[]): unknown | Promise<unknown>;
 
+  /** 给当前批次中的用户消息贴一个 Unicode 表情（可选仅表情结束本轮）。 */
+  reactToMessage?(input: {
+    emoji: string;
+    eventId?: string;
+    endTurn?: boolean;
+  }): Promise<{
+    ok: boolean;
+    emoji?: string;
+    reason?: string;
+    shouldTerminate?: boolean;
+  }>;
+
   /** 链式召回：返回一个对象的压缩视图 + 相邻对象的 id（Inline & Spill）。 */
   recall(id: string): string;
 
@@ -257,6 +269,8 @@ export function createRouterTools(deps: RouterToolDeps) {
           '大部分事情不需要他知道。后台任务刚成功派发时保持安静；只有任务完成、需要用户拍板，或需要用户补充信息时才开口。' +
             '纯文本回答桌面用户时直接输出 Markdown 最终正文即可（不要在调用工具前输出多余开场白或中间自言自语）；' +
             '仅当需要附带图片、视频、音频、文件产物，或指定外部渠道 reply_target 时，调用 reply_to_user 按顺序提交 blocks。',
+          '当你想表达轻松的共情、赞同、庆祝，或在派发后台任务时给用户一个“已收到”的轻确认，可以按需调用 react_to_message 给用户消息贴一个贴切的 Unicode 表情（任意合适表情均可）；不要每条消息都机械贴表情，像真人聊天一样自然即可。',
+          '用户只发来简短致谢/收到/附和/哈哈等无需文字展开的消息且本轮没有待交付的执行体汇报时，可以直接调用 react_to_message(end_turn=true) 只用表情自然收尾；但只要有待交付的执行体汇报或实质问题，仍需正常输出正文说明结果。',
           '每一次打扰都要有理由；没有理由的汇报是噪音。',
         ].join('\n'),
       ),
@@ -480,6 +494,56 @@ export function createRouterTools(deps: RouterToolDeps) {
             return ok('已提交最终回复。', undefined, { terminate: true });
         },
       }),
+
+      ...(deps.reactToMessage
+        ? [
+            defineTool({
+              name: 'react_to_message',
+              description:
+                '给用户的消息右下角贴一个标准 Unicode 表情（例如 👌、🫡、👀、👍、❤️、🎉、😄、🔥、🙏、🚀、💡、🤔 等任意合适表情）。' +
+                '按语境像真人一样自然触发，不必每轮都用：' +
+                '1) 伴随正常文字回复（保持 end_turn=false，贴完表情后继续输出正文）；' +
+                '2) 派发后台任务时与 open_line_of_work / continue_line / steer_line 同轮并行调用，提供轻松的“收到”确认（设 end_turn=true）；' +
+                '3) 对“收到/谢谢/好的/哈哈”等简短寒暄消息，直接以纯表情自然收尾（设 end_turn=true，且仅在无待交付执行体汇报时使用）。',
+              parameters: Type.Object({
+                emoji: Type.String({
+                  description:
+                    '单个标准 Unicode Emoji（如 "👌"、"🫡"、"👀"、"👍"、"❤️"、"🎉"、"😂"、"🙏"、"🔥"、"🚀"）。',
+                }),
+                event_id: Type.Optional(
+                  Type.String({
+                    description:
+                      '可选：要贴表情的输入事件 id（如 evt-...）；省略时默认给当前批次最新一条用户消息贴表情。',
+                  }),
+                ),
+                end_turn: Type.Optional(
+                  Type.Boolean({
+                    description:
+                      '可选：若本轮不需要再输出文字回复（如纯表情收尾，或与 open_line_of_work / continue_line / steer_line / reply_to_user 同轮调用），设为 true 以立即结束本轮；默认 false。',
+                  }),
+                ),
+              }),
+              execute: async (args) => {
+                const result = await deps.reactToMessage!({
+                  emoji: args.emoji,
+                  ...(args.event_id ? { eventId: args.event_id } : {}),
+                  ...(args.end_turn !== undefined ? { endTurn: args.end_turn } : {}),
+                });
+                if (!result.ok) {
+                  return fail(`贴表情失败：${result.reason ?? '未知原因'}`);
+                }
+                const applied = result.emoji ?? args.emoji;
+                return ok(
+                  result.shouldTerminate
+                    ? `已给用户消息贴上表情 ${applied}。`
+                    : `已给用户消息贴上表情 ${applied}；如需回复文字，请继续正常输出最终回复或调用 reply_to_user。`,
+                  { emoji: applied },
+                  result.shouldTerminate ? { terminate: true } : undefined,
+                );
+              },
+            }),
+          ]
+        : []),
 
       defineTool({
         name: 'recall',

@@ -7,6 +7,7 @@ import {
   extractLeadingQuote,
   formatQuoteAsMarkdown,
   replaceComposerQuote,
+  toMessageQuoteMeta,
 } from './composerQuotes';
 
 describe('composerQuotes helpers', () => {
@@ -76,6 +77,36 @@ describe('composerQuotes helpers', () => {
     expect(extractLeadingQuote('> First\n\n> Second\n\nQuestion')).toEqual({
       quote: 'First',
       body: '> Second\n\nQuestion',
+    });
+  });
+
+  it('tracks optional quote actor & messageId and converts them into MessageQuoteMeta', () => {
+    expect(toMessageQuoteMeta(null)).toBeUndefined();
+
+    const assistantQuote = createComposerQuote('你好', '小助', {
+      actor: 'assistant',
+      messageId: 'msg-a1',
+    });
+    expect(toMessageQuoteMeta(assistantQuote)).toEqual({
+      actor: 'assistant',
+      sourceLabel: '小助',
+      messageId: 'msg-a1',
+    });
+
+    const selfQuote = replaceComposerQuote(assistantQuote, '你好', '我', {
+      actor: 'user',
+      messageId: 'msg-u1',
+    });
+    expect(selfQuote?.id).toBe(assistantQuote?.id);
+    expect(toMessageQuoteMeta(selfQuote)).toEqual({
+      actor: 'user',
+      sourceLabel: '我',
+      messageId: 'msg-u1',
+    });
+
+    const recalledQuote = createComposerQuote('历史引文');
+    expect(toMessageQuoteMeta(recalledQuote)).toEqual({
+      actor: 'assistant',
     });
   });
 });

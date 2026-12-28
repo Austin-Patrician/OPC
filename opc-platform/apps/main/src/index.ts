@@ -1108,6 +1108,30 @@ async function bootstrap(): Promise<void> {
     externalReply: async (target, response, fallbackText) => {
       await channelManager?.sendExternalReply(target, response, fallbackText);
     },
+    reactToMessage: async (target, emoji) => {
+      if (target.replyTarget) {
+        if (!channelManager) {
+          return { ok: false, reason: '渠道服务未就绪' };
+        }
+        const res = await channelManager.addExternalReaction(target.replyTarget, emoji);
+        return res.ok ? { ok: true } : { ok: false, reason: res.error };
+      }
+      if (target.desktopMessageId) {
+        const conversationId = target.conversationId || chat?.ensureAssistant();
+        if (!chat || !conversationId) {
+          return { ok: false, reason: '聊天会话未就绪' };
+        }
+        const res = chat.toggleReaction({
+          conversationId,
+          messageId: target.desktopMessageId,
+          emoji,
+          actor: 'router',
+          mode: 'add',
+        });
+        return res.ok ? { ok: true } : { ok: false, reason: res.reason };
+      }
+      return { ok: false, reason: '找不到可贴表情的目标消息' };
+    },
     channels: {
       listTargets: () => channelManager?.listTargets() ?? [],
       sendMessage: (input) =>
@@ -1209,7 +1233,7 @@ async function bootstrap(): Promise<void> {
    * 事件流。带上键的话，一旦 Router 为这个话题开过线，后面每句话都会被直通给那个
    * 执行体，Router 就再也听不到你说话了——那是把信道和执行流混成一件事。
    */
-  chat.onUserMessage = ({ conversationId, text, attachments }) => {
+  chat.onUserMessage = ({ conversationId, messageId, text, attachments }) => {
     memoryReflector.noteUserMessage();
     const transcript = chat!.readRecentTranscript(conversationId, 40);
     const priorMessages = transcript.slice(0, -1);
@@ -1240,7 +1264,13 @@ async function bootstrap(): Promise<void> {
     threads.enqueueEvent({
       source: 'im',
       kind: 'user_message',
-      payload: { text, directUser: true, ...(files.length ? { attachments: files } : {}) },
+      payload: {
+        text,
+        directUser: true,
+        conversationId,
+        messageId,
+        ...(files.length ? { attachments: files } : {}),
+      },
     });
     // Option A: If Router is mid-generation, preemptively abort it and prune its dead turn,
     // then immediately run a fresh tick so Router can decide steer/continue/abort/open in 1-2s.
