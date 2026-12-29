@@ -194,7 +194,7 @@ export async function runDiagnostics(): Promise<DiagnosticsReport> {
         id: probe.id,
         title: probe.title,
         status: 'failed',
-        detail: error instanceof Error ? `${error.message}` : String(error),
+        detail: (error instanceof Error ? error.message : String(error)).trim(),
         durationMs: Math.round(performance.now() - startedAt),
       });
     }
