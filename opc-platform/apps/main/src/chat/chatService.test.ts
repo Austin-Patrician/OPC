@@ -616,4 +616,42 @@ describe('ChatService：Router 是聊天的对面', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('sendMessage 持久化多个 inlineQuotes 并可与 quoteMeta 共存', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'opc-chat-inline-quotes-'));
+    const db = openCompanyDatabase(path.join(dir, 'company.db'));
+    try {
+      const chat = new ChatService({ agents: [], conversations: [], db });
+      const id = chat.ensureAssistant();
+      const body = '对比 “写，告诉我它指” 和 “第二个词”';
+      const start1 = body.indexOf('“写，告诉我它指”');
+      const end1 = start1 + '“写，告诉我它指”'.length;
+      const start2 = body.indexOf('“第二个词”');
+      const end2 = start2 + '“第二个词”'.length;
+      chat.sendMessage({
+        conversationId: id,
+        text: `> 原整条消息\n\n${body}`,
+        quoteMeta: { actor: 'assistant', sourceLabel: '小助', messageId: 'msg-reply-1' },
+        inlineQuotes: [
+          { start: start1, end: end1, text: '写，告诉我它指', actor: 'assistant', sourceLabel: '小助', messageId: 'msg-a1' },
+          { start: start2, end: end2, text: '第二个词', actor: 'user', sourceLabel: '我', messageId: 'msg-u1' },
+        ],
+      });
+
+      const reloaded = new ChatService({ agents: [], conversations: [], db });
+      const saved = reloaded.getSnapshot().conversations[0]!.messages[0];
+      expect(saved?.quoteMeta).toEqual({
+        actor: 'assistant',
+        sourceLabel: '小助',
+        messageId: 'msg-reply-1',
+      });
+      expect(saved?.inlineQuotes).toEqual([
+        { start: start1, end: end1, text: '写，告诉我它指', actor: 'assistant', sourceLabel: '小助', messageId: 'msg-a1' },
+        { start: start2, end: end2, text: '第二个词', actor: 'user', sourceLabel: '我', messageId: 'msg-u1' },
+      ]);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

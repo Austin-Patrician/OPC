@@ -1,5 +1,5 @@
 /**
- * Curated snapshot of the built-in catalog shipped in `@earendil-works/pi-ai` 1.10.0
+ * Curated snapshot of the built-in catalog shipped in `@earendil-works/pi-ai` 1.12.0
  * (https://github.com/earendil-works/pi, packages/ai).
  *
  * Provider IDs, API identifiers, base URLs, environment variables and model IDs are copied
@@ -8,7 +8,7 @@
  */
 
 export const PI_AI_PACKAGE = '@earendil-works/pi-ai';
-export const PI_AI_VERSION = '1.10.0';
+export const PI_AI_VERSION = '1.12.0';
 export const PI_REPO_URL = 'https://github.com/earendil-works/pi';
 export const PI_SITE_URL = 'https://pi.dev';
 export const PI_NPM_URL = 'https://www.npmjs.com/package/@earendil-works/pi-ai';
@@ -100,13 +100,13 @@ export const LLM_PROVIDERS: PiProvider[] = [
     envVars: ['ANTHROPIC_API_KEY'],
     auth: ['apiKey', 'oauth'],
     oauthLabel: 'Claude Pro / Max',
-    modelCount: 16,
+    modelCount: 18,
     models: [
+      m('claude-opus-5-6', 'Claude Opus 5.6', 1000),
+      m('claude-sonnet-5-6', 'Claude Sonnet 5.6', 1000),
       m('claude-opus-5-5', 'Claude Opus 5.5', 1000),
       m('claude-sonnet-5-5', 'Claude Sonnet 5.5', 1000),
       m('claude-haiku-5-5', 'Claude Haiku 5.5', 1000),
-      m('claude-fable-5-2', 'Claude Fable 5.2', 1000),
-      m('claude-sonnet-4-6', 'Claude Sonnet 4.6', 1000),
     ],
   },
   {
@@ -120,7 +120,7 @@ export const LLM_PROVIDERS: PiProvider[] = [
     baseUrl: 'https://api.openai.com/v1',
     envVars: ['OPENAI_API_KEY'],
     auth: ['apiKey'],
-    modelCount: 42,
+    modelCount: 39,
     models: [
       m('gpt-6.3-astra', 'GPT-6.3 Astra', 272),
       m('gpt-6.2-sol', 'GPT-6.2 Sol', 272),
@@ -140,13 +140,13 @@ export const LLM_PROVIDERS: PiProvider[] = [
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     envVars: ['GEMINI_API_KEY'],
     auth: ['apiKey'],
-    modelCount: 24,
+    modelCount: 25,
     models: [
+      m('gemini-helium', 'Gemini Helium', 1049),
       m('gemini-4-carbon', 'Gemini 4 Carbon', 1049),
       m('gemini-4-neon', 'Gemini 4 Neon', 1049),
       m('gemini-4-argon', 'Gemini 4 Argon', 1049),
       m('gemini-4-hydrogen', 'Gemini 4 Hydrogen', 1049),
-      m('gemini-3.8-flash', 'Gemini 3.8 Flash', 1049),
     ],
   },
   {
@@ -175,17 +175,17 @@ export const LLM_PROVIDERS: PiProvider[] = [
     group: 'official',
     mark: 'M',
     color: '#FA520F',
-    description: 'Mistral Large / Medium、Devstral 与 Codestral 编程模型。',
+    description: 'Mistral 5 / Large 4、Medium 与 Codestral 编程模型。',
     apis: ['mistral-conversations'],
     baseUrl: 'https://api.mistral.ai',
     envVars: ['MISTRAL_API_KEY'],
     auth: ['apiKey'],
-    modelCount: 22,
+    modelCount: 24,
     models: [
       m('mistral-large-4', 'Mistral Large 4', 1049),
+      m('mistral-5-flash', 'Mistral 5 Flash', 1049),
+      m('mistral-5-nano', 'Mistral 5 Nano', 1049),
       m('mistral-medium-2604', 'Mistral Medium 3.5', 262),
-      m('magistral-medium-latest', 'Magistral Medium (latest)', 262),
-      m('devstral-latest', 'Devstral 2', 262, false, false),
       m('codestral-latest', 'Codestral (latest)', 256, false, false),
     ],
   },
@@ -240,12 +240,12 @@ export const LLM_PROVIDERS: PiProvider[] = [
     auth: ['oauth', 'apiKey'],
     keyLabel: 'GitHub Token',
     oauthLabel: 'GitHub Copilot',
-    modelCount: 28,
+    modelCount: 32,
     models: [
-      m('claude-sonnet-5.5', 'Claude Sonnet 5.5', 1000),
-      m('claude-opus-5.5', 'Claude Opus 5.5', 1000),
-      m('gpt-6.2-sol', 'GPT-6.2 Sol', 1050),
-      m('gemini-4-argon', 'Gemini 4 Argon', 1049),
+      m('claude-opus-5.6', 'Claude Opus 5.6', 1000),
+      m('claude-sonnet-5.6', 'Claude Sonnet 5.6', 1000),
+      m('gpt-6.3-astra', 'GPT-6.3 Astra', 1050),
+      m('gemini-helium', 'Gemini Helium', 1049),
       m('grok-4.7', 'Grok 4.7', 500),
     ],
   },
@@ -255,18 +255,18 @@ export const LLM_PROVIDERS: PiProvider[] = [
     group: 'subscription',
     mark: 'R',
     color: '#5B5BD6',
-    description: 'pi.dev 官方模型服务，提供 Balanced / Cheap 智能路由与主流模型。',
+    description: 'pi.dev 官方模型服务，聚合 Claude、GPT、Gemini、DeepSeek、Kimi 与 Mistral 主流模型。',
     apis: ['pi-messages'],
     baseUrl: 'https://radius.pi.dev/v1',
     envVars: ['RADIUS_API_KEY'],
     auth: ['oauth', 'apiKey'],
     oauthLabel: 'Radius',
-    modelCount: 36,
+    modelCount: 43,
     models: [
-      m('balanced', 'Balanced', 1049),
-      m('cheap', 'Cheap', 1000),
-      m('claude-sonnet-5-5', 'Claude Sonnet 5.5', 1000),
-      m('gpt-6-astra', 'GPT 6 Astra', 272),
+      m('claude-opus-5-6', 'Claude Opus 5.6', 1000),
+      m('claude-sonnet-5-6', 'Claude Sonnet 5.6', 1000),
+      m('gpt-6.3-astra', 'GPT 6.3 Astra', 272),
+      m('gemini-helium', 'Gemini Helium', 1049),
     ],
   },
   {
@@ -290,11 +290,11 @@ export const LLM_PROVIDERS: PiProvider[] = [
       { env: 'AWS_PROFILE', label: '配置档案', placeholder: 'default' },
       { env: 'AWS_REGION', label: '区域', placeholder: 'us-east-1' },
     ],
-    modelCount: 211,
+    modelCount: 209,
     models: [
-      m('anthropic.claude-sonnet-5-5', 'Claude Sonnet 5.5', 1000),
-      m('anthropic.claude-opus-5-5', 'Claude Opus 5.5', 1000),
-      m('amazon.nova-2-lite-v1:0', 'Nova 2 Lite', 1000),
+      m('global.anthropic.claude-opus-5-6', 'Claude Opus 5.6 (Global)', 1000),
+      m('global.anthropic.claude-sonnet-5-6', 'Claude Sonnet 5.6 (Global)', 1000),
+      m('global.openai.gpt-6.3-astra', 'GPT-6.3 Astra (Global)', 1050),
     ],
   },
   {
@@ -325,9 +325,10 @@ export const LLM_PROVIDERS: PiProvider[] = [
     ],
     modelCount: 14,
     models: [
+      m('gemini-4-carbon', 'Gemini 4 Carbon', 1049),
+      m('gemini-4-neon', 'Gemini 4 Neon', 1049),
       m('gemini-4-argon', 'Gemini 4 Argon', 1049),
       m('gemini-3.8-flash', 'Gemini 3.8 Flash', 1049),
-      m('gemini-2.5-pro', 'Gemini 2.5 Pro', 1049),
     ],
   },
   {
@@ -337,7 +338,7 @@ export const LLM_PROVIDERS: PiProvider[] = [
     mark: 'Az',
     color: '#0078D4',
     description: 'Azure 托管的 OpenAI 模型，需提供资源名称或自定义 Base URL。',
-    apis: ['azure-openai-responses'],
+    apis: ['azure-openai-responses', 'openai-completions'],
     baseUrl: '',
     envVars: ['AZURE_OPENAI_API_KEY'],
     auth: ['apiKey'],
@@ -345,7 +346,7 @@ export const LLM_PROVIDERS: PiProvider[] = [
       { env: 'AZURE_OPENAI_RESOURCE_NAME', label: '资源名称', placeholder: 'my-openai-resource' },
       { env: 'AZURE_OPENAI_API_VERSION', label: 'API 版本', placeholder: '可选' },
     ],
-    modelCount: 43,
+    modelCount: 40,
     models: [
       m('gpt-6.2-sol', 'GPT-6.2 Sol', 272),
       m('gpt-6.1-sol', 'GPT-6.1 Sol', 272),
@@ -365,11 +366,11 @@ export const LLM_PROVIDERS: PiProvider[] = [
     envVars: ['OPENROUTER_API_KEY'],
     auth: ['apiKey', 'oauth'],
     oauthLabel: 'OpenRouter',
-    modelCount: 412,
+    modelCount: 435,
     models: [
       m('~anthropic/claude-sonnet-latest', 'Anthropic: Claude Sonnet Latest', 1000),
       m('~openai/gpt-sol-latest', 'OpenAI: GPT Sol Latest', 1050),
-      m('~google/gemini-pro-latest', 'Google: Gemini Pro Latest', 1049),
+      m('~google/gemini-helium-latest', 'Google: Gemini Helium Latest', 1049),
       m('~deepseek/deepseek-pro-latest', 'DeepSeek: DeepSeek Pro Latest', 1049, true, false),
       m('~moonshotai/kimi-latest', 'MoonshotAI: Kimi Latest', 1049),
     ],
@@ -385,12 +386,12 @@ export const LLM_PROVIDERS: PiProvider[] = [
     baseUrl: 'https://ai-gateway.vercel.sh',
     envVars: ['AI_GATEWAY_API_KEY'],
     auth: ['apiKey'],
-    modelCount: 303,
+    modelCount: 313,
     models: [
-      m('anthropic/claude-sonnet-5.5', 'Claude Sonnet 5.5', 1000),
+      m('anthropic/claude-sonnet-5.6', 'Claude Sonnet 5.6', 1000),
       m('openai/gpt-6.2-sol', 'GPT-6.2 Sol', 1050),
-      m('google/gemini-4-argon', 'Gemini 4 Argon', 1000),
-      m('deepseek/deepseek-v4-pro', 'DeepSeek V4 Pro', 1000, true, false),
+      m('google/gemini-helium', 'Gemini Helium', 1049),
+      m('deepseek/deepseek-v4.1-flash-1214', 'DeepSeek V4.1 Flash 1214', 1049),
     ],
   },
   {
@@ -454,12 +455,11 @@ export const LLM_PROVIDERS: PiProvider[] = [
     baseUrl: 'https://api.z.ai/api/coding/paas/v4',
     envVars: ['ZAI_API_KEY'],
     auth: ['apiKey'],
-    modelCount: 8,
+    modelCount: 3,
     models: [
       m('glm-5.4', 'GLM-5.4', 1000),
       m('glm-5.3', 'GLM-5.3', 1000, true, false),
       m('glm-5.3-flash', 'GLM-5.3-Flash', 1000),
-      m('glm-5.2', 'GLM-5.2', 1000, true, false),
     ],
   },
   {
@@ -487,12 +487,12 @@ export const LLM_PROVIDERS: PiProvider[] = [
         envVar: 'MINIMAX_CN_API_KEY',
       },
     ],
-    modelCount: 5,
+    modelCount: 7,
     models: [
       m('MiniMax-M4', 'MiniMax-M4', 1000),
+      m('MiniMax-M4-Highspeed', 'MiniMax-M4-Highspeed', 1000),
       m('MiniMax-M3', 'MiniMax-M3', 1000),
       m('MiniMax-M3.1-Flash', 'MiniMax-M3.1-Flash', 1000),
-      m('MiniMax-M2.7', 'MiniMax-M2.7', 205, true, false),
     ],
   },
 ];
@@ -732,6 +732,7 @@ const IMAGE_VENDORS: Record<string, string> = {
 };
 // [id, display name] – the catalog prefixes names with the vendor, which the UI shows separately.
 const RAW_IMAGE_MODELS: [string, string][] = [
+  ['black-forest-labs/flux-3-1-image', 'FLUX 3.1 Image'],
   ['black-forest-labs/flux-3-image', 'FLUX 3 Image'],
   ['black-forest-labs/flux-3-image-klein', 'FLUX 3 Image Klein'],
   ['black-forest-labs/flux.2-flex', 'FLUX.2 Flex'],
@@ -749,37 +750,41 @@ const RAW_IMAGE_MODELS: [string, string][] = [
   ['google/gemini-3.1-flash-image', 'Nano Banana 2 (Gemini 3.1 Flash Image)'],
   ['google/gemini-3.1-flash-image-preview', 'Nano Banana 2 (Gemini 3.1 Flash Image Preview)'],
   ['google/gemini-3.1-flash-lite-image', 'Nano Banana 2 Lite (Gemini 3.1 Flash Lite Image)'],
+  ['google/gemini-3.1-flash-lite-image:batch', 'Nano Banana 2 Lite (Gemini 3.1 Flash Lite Image) (batch)'],
   ['google/gemini-nano-banana-2.1', 'Nano Banana 2.1'],
+  ['google/gemini-nano-banana-2.1:batch', 'Nano Banana 2.1 (batch)'],
+  ['google/gemini-nano-banana-3', 'Nano Banana 3'],
+  ['google/gemini-nano-banana-3:batch', 'Nano Banana 3 (batch)'],
   ['krea/k3-edit', 'K3 Edit'],
   ['krea/krea-2-large', 'Krea 2 Large'],
   ['krea/krea-2-medium', 'Krea 2 Medium'],
   ['krea/krea-2-medium-turbo', 'Krea 2 Medium Turbo'],
   ['meta/muse-image', 'Muse Image'],
-  ['microsoft/mai-image-2.5', 'MAI-Image-2.5'],
-  ['microsoft/mai-image-2.5-pro', 'MAI-Image-2.5 Pro'],
+  ['meta/muse-image-2', 'Muse Image 2'],
   ['microsoft/mai-image-2.6', 'MAI-Image-2.6'],
   ['microsoft/mai-image-2.6-flash', 'MAI-Image-2.6 Flash'],
   ['microsoft/mai-image-2.7', 'MAI-Image-2.7'],
   ['microsoft/mai-image-2.7-flash', 'MAI-Image-2.7 Flash'],
   ['minimax/minimax-h3-image', 'MiniMax H3 Image'],
   ['minimax/minimax-h3-image-highspeed', 'MiniMax H3 Image Highspeed'],
-  ['openai/gpt-5-image', 'GPT-5 Image'],
-  ['openai/gpt-5-image-mini', 'GPT-5 Image Mini'],
   ['openai/gpt-5.4-image-2', 'GPT-5.4 Image 2'],
-  ['openai/gpt-image-1', 'GPT Image 1'],
-  ['openai/gpt-image-1-mini', 'GPT Image 1 Mini'],
   ['openai/gpt-image-2', 'GPT Image 2'],
   ['openai/gpt-image-2.5-flare', 'GPT Image 2.5 Flare'],
+  ['openai/gpt-image-2.5-flare:batch', 'GPT Image 2.5 Flare (batch)'],
   ['openai/gpt-image-2.5-sunburst', 'GPT Image 2.5 Sunburst'],
+  ['openai/gpt-image-2.5-sunburst:batch', 'GPT Image 2.5 Sunburst (batch)'],
   ['openai/gpt-image-2.6-flare', 'GPT Image 2.6 Flare'],
+  ['openai/gpt-image-2.6-flare:batch', 'GPT Image 2.6 Flare (batch)'],
   ['openai/gpt-image-2.6-sunburst', 'GPT Image 2.6 Sunburst'],
+  ['openai/gpt-image-2.6-sunburst:batch', 'GPT Image 2.6 Sunburst (batch)'],
   ['openrouter/auto', 'Auto Router'],
   ['openrouter/auto-beta', 'Auto Router (Beta)'],
-  ['openrouter/auto-code', 'Auto Code Router'],
+  ['openrouter/auto-code', 'Auto Code'],
   ['qwen/qwen-image-2.1-pro', 'Qwen Image 2.1 Pro'],
   ['qwen/qwen-image-2.1-turbo', 'Qwen Image 2.1 Turbo'],
   ['qwen/qwen-image-3', 'Qwen Image 3'],
   ['qwen/qwen-image-3-pro', 'Qwen Image 3 Pro'],
+  ['recraft/recraft-v2', 'Recraft V2'],
   ['recraft/recraft-v3', 'Recraft V3'],
   ['recraft/recraft-v4', 'Recraft V4'],
   ['recraft/recraft-v4-pro', 'Recraft V4 Pro'],
@@ -792,23 +797,31 @@ const RAW_IMAGE_MODELS: [string, string][] = [
   ['recraft/recraft-v4.1', 'Recraft V4.1'],
   ['recraft/recraft-v4.1-flash', 'Recraft V4.1 Flash'],
   ['recraft/recraft-v4.1-flash-v2', 'Recraft V4.1 Flash V2'],
-  ['recraft/recraft-v4.1-flash-v2:free', 'Recraft V4.1 Flash V2 (Free)'],
   ['recraft/recraft-v4.1-pro', 'Recraft V4.1 Pro'],
   ['recraft/recraft-v4.1-pro-vector', 'Recraft V4.1 Pro Vector'],
   ['recraft/recraft-v4.1-utility', 'Recraft V4.1 Utility'],
   ['recraft/recraft-v4.1-utility-pro', 'Recraft V4.1 Utility Pro'],
   ['recraft/recraft-v4.1-vector', 'Recraft V4.1 Vector'],
+  ['recraft/remove-background', 'Remove Background'],
   ['sourceful/riverflow-v2-fast', 'Riverflow V2 Fast'],
   ['sourceful/riverflow-v2-pro', 'Riverflow V2 Pro'],
   ['sourceful/riverflow-v2.5-fast', 'Riverflow V2.5 Fast'],
   ['sourceful/riverflow-v2.5-pro', 'Riverflow V2.5 Pro'],
+  ['sourceful/riverflow-v2.6-pro', 'Riverflow V2.6 Pro'],
+  ['sourceful/riverflow-v2.7-pro', 'Riverflow V2.7 Pro'],
   ['tencent/hy-image-v3.5-preview', 'Hy Image 3.5 Preview'],
-  ['tencent/hy-world-2.1-panorama', 'Hy World 2.1 Panorama'],
+  ['tencent/hy-world-2.1-panorama', 'HY-World 2.1 Panorama'],
   ['x-ai/grok-imagine-image-2.0', 'Grok Imagine Image 2.0'],
+  ['x-ai/grok-imagine-image-2.0:batch', 'Grok Imagine Image 2.0 (batch)'],
 ];
 
-/** The only built-in image model that takes a text prompt alone. */
-const TEXT_ONLY_IMAGE_MODELS = new Set(['recraft/recraft-v4.1-flash']);
+/** Built-in image models that take a text prompt alone without image inputs. */
+const TEXT_ONLY_IMAGE_MODELS = new Set([
+  'recraft/recraft-v2',
+  'recraft/recraft-v4.1-flash',
+  'recraft/recraft-v4.1-flash-v2',
+  'tencent/hy-world-2.1-panorama',
+]);
 
 export const IMAGE_MODELS: PiImageModel[] = RAW_IMAGE_MODELS.map(([id, name]) => {
   const prefix = id.split('/')[0] ?? '';

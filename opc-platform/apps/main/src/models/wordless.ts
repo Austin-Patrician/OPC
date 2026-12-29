@@ -226,8 +226,8 @@ const WORDLESS_CHAT_SPECS: readonly ChatSpec[] = [
     id: 'kimi-k3.2-flash',
     name: 'Kimi K3.2 Flash',
     contextWindow: 1_048_576,
-    thinkingLevels: ['low', 'medium', 'high'],
-    price: [2, 8, 0.2, 0],
+    thinkingLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    price: [0.3, 1.2, 0.006, 0],
   },
   {
     id: 'kimi-k3.1-pro',
@@ -282,6 +282,13 @@ const WORDLESS_CHAT_SPECS: readonly ChatSpec[] = [
     price: [0.8, 3.1, 0.05, 0],
   },
   {
+    id: 'MiniMax-M4-Highspeed',
+    name: 'MiniMax M4 Highspeed',
+    contextWindow: 1_000_000,
+    thinkingLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    price: [1.6, 6.2, 0.1, 0],
+  },
+  {
     id: 'MiniMax-M3.1-Flash',
     name: 'MiniMax M3.1 Flash',
     contextWindow: 1_000_000,
@@ -312,6 +319,20 @@ const WORDLESS_CHAT_SPECS: readonly ChatSpec[] = [
   },
 
   // ── Anthropic Claude 最新全系列 ─────────────────────────────────────────
+  {
+    id: 'claude-opus-5-6',
+    name: 'Claude Opus 5.6',
+    contextWindow: 1_000_000,
+    thinkingLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    price: [4, 20, 0.2, 5],
+  },
+  {
+    id: 'claude-sonnet-5-6',
+    name: 'Claude Sonnet 5.6',
+    contextWindow: 1_000_000,
+    thinkingLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    price: [2, 10, 0.1, 2.5],
+  },
   {
     id: 'claude-opus-5-5',
     name: 'Claude Opus 5.5',
@@ -494,6 +515,13 @@ const WORDLESS_CHAT_SPECS: readonly ChatSpec[] = [
     price: [0.2, 1.2, 0.02, 0.25],
   },
   // ── Google Gemini 系列 (仅保留 Gemini 3 及以后) ─────────────────────────────
+  {
+    id: 'gemini-helium',
+    name: 'Gemini Helium',
+    contextWindow: 1_048_576,
+    thinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+    price: [1.5, 7.5, 0.075, 0],
+  },
   {
     id: 'gemini-4-carbon',
     name: 'Gemini 4 Carbon',

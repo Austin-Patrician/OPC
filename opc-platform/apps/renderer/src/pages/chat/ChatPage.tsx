@@ -3,7 +3,7 @@ import { useLocation, useNavigate, useOutletContext, useParams, useSearchParams 
 import { ChatPanel } from '@/features/chat/ui/ChatPanel';
 import { useChatRuntime } from '@/features/chat/model/useChatRuntime';
 import type { SearchFilterCriteria, SearchJumpTarget } from '@/features/chat/lib/searchHighlight';
-import type { ChatAttachmentRef, MessageQuoteMeta } from '@opc/shared/domain';
+import type { ChatAttachmentRef, MessageInlineQuote, MessageQuoteMeta } from '@opc/shared/domain';
 import type { AssistantActivity } from '@opc/shared/ipc';
 
 const EMPTY_TYPING_NAMES: readonly string[] = [];
@@ -168,9 +168,10 @@ export function ChatPage() {
       mentionIds: string[],
       attachments?: ChatAttachmentRef[],
       quoteMeta?: MessageQuoteMeta,
+      inlineQuotes?: MessageInlineQuote[],
     ) => {
       if (!activeId) return;
-      sendMessage({ conversationId: activeId, text, mentionIds, attachments, quoteMeta });
+      sendMessage({ conversationId: activeId, text, mentionIds, attachments, quoteMeta, inlineQuotes });
     },
     [activeId, sendMessage],
   );

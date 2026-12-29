@@ -1659,6 +1659,21 @@ export interface MessageQuoteMeta {
   messageId?: string;
 }
 
+export interface MessageInlineQuote {
+  /** UTF-16 start offset inside the message body (after any leading `> ...` reply quote). */
+  start: number;
+  /** UTF-16 exclusive end offset inside the message body covering the serialized `“...”` span. */
+  end: number;
+  /** Original untruncated quoted excerpt. */
+  text: string;
+  /** Optional author category of the quoted source. */
+  actor?: MessageQuoteActor;
+  /** Optional display name snapshot of the quoted source. */
+  sourceLabel?: string;
+  /** Optional originating message id for jumping back to the source message. */
+  messageId?: string;
+}
+
 export interface Message {
   id: string;
   kind: MessageKind;
@@ -1687,6 +1702,8 @@ export interface Message {
   reactions?: MessageReaction[];
   /** Optional source metadata for a leading quoted excerpt (`> ...`). */
   quoteMeta?: MessageQuoteMeta;
+  /** Optional inline selection-quote chips embedded in the message body. */
+  inlineQuotes?: MessageInlineQuote[];
 }
 
 /**

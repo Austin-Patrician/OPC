@@ -567,6 +567,7 @@ export function SelectionTranslateLayer() {
       }
       emitBuddySignal({
         kind: 'quote',
+        mode: 'inline',
         text: selection.text,
         ...(selection.quoteSource ? { sourceLabel: selection.quoteSource } : {}),
         ...(selection.quoteActor ? { actor: selection.quoteActor } : {}),

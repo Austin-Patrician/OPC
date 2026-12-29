@@ -103,17 +103,13 @@ function positionTooltipFallback(trigger: HTMLElement, tooltip: HTMLElement): vo
 }
 
 /**
- * Progressive-enhancement interaction wiring for a horizontal modal preview toolbar:
- * 1. Roving-tabindex fallback when native HTML `focusgroup` is unavailable.
- * 2. WCAG 1.4.13-compliant hover/focus/Escape Popover tooltip fallback when native
- *    `interestfor` is unavailable (while still using Top-Layer Popover + CSS Anchor Positioning).
+ * Roving-tabindex fallback for horizontal `role="toolbar"` containers when
+ * native HTML `focusgroup="toolbar wrap"` is unavailable.
  */
-export function usePreviewToolbarInteractions(
-  containerRef: RefObject<HTMLElement | null>,
+export function useToolbarFocusgroupFallback(
   toolbarRef: RefObject<HTMLElement | null>,
-  syncKey: string | number | boolean,
+  syncKey?: string | number | boolean,
 ): void {
-  // 1. Roving-tabindex fallback when native `focusgroup` is unavailable.
   useEffect(() => {
     const bar = toolbarRef.current;
     if (!bar || supportsNativeFocusgroup()) return undefined;
@@ -169,6 +165,21 @@ export function usePreviewToolbarInteractions(
       bar.removeEventListener('keydown', onKeyDown);
     };
   }, [toolbarRef, syncKey]);
+}
+
+/**
+ * Progressive-enhancement interaction wiring for a horizontal modal preview toolbar:
+ * 1. Roving-tabindex fallback when native HTML `focusgroup` is unavailable.
+ * 2. WCAG 1.4.13-compliant hover/focus/Escape Popover tooltip fallback when native
+ *    `interestfor` is unavailable (while still using Top-Layer Popover + CSS Anchor Positioning).
+ */
+export function usePreviewToolbarInteractions(
+  containerRef: RefObject<HTMLElement | null>,
+  toolbarRef: RefObject<HTMLElement | null>,
+  syncKey: string | number | boolean,
+): void {
+  // 1. Roving-tabindex fallback when native `focusgroup` is unavailable.
+  useToolbarFocusgroupFallback(toolbarRef, syncKey);
 
   // 2. Popover hint tooltip fallback when native `interestfor` is unavailable.
   useEffect(() => {

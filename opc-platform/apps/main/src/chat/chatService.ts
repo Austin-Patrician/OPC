@@ -8,6 +8,7 @@ import type {
   MessageReactionActor,
   WorkTask,
 } from '@opc/shared/domain';
+import { extractLeadingQuote, normalizeMessageInlineQuotes } from '@opc/shared/quotes';
 import { applyMessageReactionChange } from '@opc/shared/reactions';
 import type { CompanyDatabase } from '../data/companyDatabase';
 import type {
@@ -857,7 +858,7 @@ export class ChatService {
   };
 
   /** Stores one user-authored message, persists and notifies listeners. */
-  sendMessage = ({ conversationId, text, attachments, quoteMeta }: SendMessageInput): void => {
+  sendMessage = ({ conversationId, text, attachments, quoteMeta, inlineQuotes }: SendMessageInput): void => {
     const conversation = this.snapshot.conversations.find((item) => item.id === conversationId);
     if (!conversation) return;
 
@@ -876,6 +877,8 @@ export class ChatService {
               : {}),
           }
         : undefined;
+    const bodyLength = extractLeadingQuote(text).body.length;
+    const normalizedInlineQuotes = normalizeMessageInlineQuotes(inlineQuotes, bodyLength);
 
     const now = formatClock();
     const messageId = createId('msg');
@@ -890,6 +893,7 @@ export class ChatService {
         text,
         ...(attachments?.length ? { attachments } : {}),
         ...(normalizedQuoteMeta ? { quoteMeta: normalizedQuoteMeta } : {}),
+        ...(normalizedInlineQuotes ? { inlineQuotes: normalizedInlineQuotes } : {}),
       },
       { read: true },
     );

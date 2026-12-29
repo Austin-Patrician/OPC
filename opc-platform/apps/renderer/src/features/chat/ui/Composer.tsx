@@ -1,20 +1,29 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { ArrowUp, CornerDownRight, LoaderCircle, Mic, Paperclip, Square, X } from 'lucide-react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type KeyboardEvent,
+} from 'react';
+import { ArrowUp, LoaderCircle, MessageCircleMore, Mic, Paperclip, Square, X } from 'lucide-react';
 import {
   MAX_CHAT_ATTACHMENT_BYTES,
   MAX_CHAT_ATTACHMENTS_PER_MESSAGE,
   MAX_CHAT_ATTACHMENT_TOTAL_BYTES,
   hasProviderKeyForScope,
   type ChatAttachmentRef,
+  type MessageInlineQuote,
   type MessageQuoteMeta,
 } from '@opc/shared/domain';
 import { useTranslation } from 'react-i18next';
 import {
-  composeMessageWithQuote,
+  composeMessageWithQuotes,
   createComposerQuote,
   extractLeadingQuote,
   replaceComposerQuote,
-  toMessageQuoteMeta,
   type ComposerQuoteItem,
 } from '../model/composerQuotes';
 import { useVoiceRecorder } from '../model/useVoiceRecorder';
@@ -34,10 +43,18 @@ import { ComposerFestivalSurface } from './ComposerFestivalSurface';
 import { appendShortcutHint } from '@/shared/shortcuts/matcher';
 import { subscribeShortcutCommand } from '@/shared/shortcuts/shortcutEvents';
 import { useEffectiveShortcuts, useShortcuts } from '@/shared/shortcuts/useShortcuts';
+import {
+  InlineQuoteEditor,
+  type InlineQuoteDraft,
+  type InlineQuoteEditorHandle,
+} from './InlineQuoteEditor';
 import { VoiceWaveformBar } from './VoiceWaveformBar';
 
-/** Maximum visible rows before the composer starts scrolling. */
-const MAX_COMPOSER_ROWS = 6;
+export interface ComposerHistoryEntry {
+  text: string;
+  quoteMeta?: MessageQuoteMeta;
+  inlineQuotes?: readonly MessageInlineQuote[];
+}
 
 interface ComposerProps {
   onSend: (
@@ -45,26 +62,34 @@ interface ComposerProps {
     mentionIds: string[],
     attachments?: ChatAttachmentRef[],
     quoteMeta?: MessageQuoteMeta,
+    inlineQuotes?: MessageInlineQuote[],
   ) => void;
   /** Previously sent user messages, newest first. */
-  history: readonly string[];
+  history: readonly ComposerHistoryEntry[];
   /** True while Router or a background Worker is actively running. */
   busy?: boolean;
   /** Hard-stops active Router generation and running Workers. */
   onStop?: () => void;
 }
 
+const EMPTY_INLINE_DRAFT: InlineQuoteDraft = {
+  bodyText: '',
+  inlineQuotes: [],
+  linearText: '',
+  isEmpty: true,
+};
+
 /** Floating editorial two-row composer card aligned with the 760px message column. */
 export const Composer = memo(function Composer({ onSend, history, busy = false, onStop }: ComposerProps) {
   const { t } = useTranslation();
   const profile = useCompanyProfile();
   const currentAssistantName = assistantName(profile, t('company.assistantFallback'));
-  const [text, setText] = useState('');
+  const [draft, setDraft] = useState<InlineQuoteDraft>(EMPTY_INLINE_DRAFT);
   const [quote, setQuote] = useState<ComposerQuoteItem | null>(null);
   const [historyIndex, setHistoryIndex] = useState<number | null>(null);
-  const [historyDraft, setHistoryDraft] = useState('');
+  const [historyDraft, setHistoryDraft] = useState<InlineQuoteDraft | null>(null);
   const [historyQuoteDraft, setHistoryQuoteDraft] = useState<ComposerQuoteItem | null>(null);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const editorRef = useRef<InlineQuoteEditorHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [attachments, setAttachments] = useState<ChatAttachmentRef[]>([]);
   const [dragging, setDragging] = useState(false);
@@ -74,8 +99,8 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
   const [sendBurstNonce, setSendBurstNonce] = useState(0);
   const festivalTheme = useResolvedFestivalTheme();
   const lastTypingSignalRef = useRef(0);
-  const textRef = useRef('');
-  textRef.current = text;
+  const draftRef = useRef<InlineQuoteDraft>(draft);
+  draftRef.current = draft;
   const quoteRef = useRef<ComposerQuoteItem | null>(quote);
   quoteRef.current = quote;
   const attachmentsRef = useRef<ChatAttachmentRef[]>(attachments);
@@ -84,7 +109,9 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
     ? t('chat.quoteAskPlaceholder')
     : t('chat.inputPlaceholder', { name: currentAssistantName });
   const voiceDraftRef = useRef<LiveVoiceDraftState | null>(null);
-  const preVoiceTextRef = useRef<string | null>(null);
+  const preVoiceDraftRef = useRef<InlineQuoteDraft | null>(null);
+  const pendingInlineQuoteRef = useRef<ComposerQuoteItem | null>(null);
+  const pendingHydrateDraftRef = useRef<InlineQuoteDraft | null>(null);
   const stopIntentRef = useRef<'draft' | 'send' | null>(null);
   const voiceBarRef = useRef<HTMLDivElement>(null);
   const wasVoicePillRef = useRef(false);
@@ -94,20 +121,6 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
     const timeout = window.setTimeout(() => setVoiceError(null), 8_000);
     return () => window.clearTimeout(timeout);
   }, [voiceError]);
-
-  // Grow smoothly with content up to MAX_COMPOSER_ROWS, then scroll internally.
-  const resizeInput = useCallback(() => {
-    const input = inputRef.current;
-    if (!input) return;
-    input.style.height = 'auto';
-    const style = window.getComputedStyle(input);
-    const lineHeight = Number.parseFloat(style.lineHeight) || 22;
-    const verticalPadding =
-      (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
-    const maxHeight = lineHeight * MAX_COMPOSER_ROWS + verticalPadding;
-    input.style.height = `${Math.min(input.scrollHeight, maxHeight)}px`;
-    input.style.overflowY = input.scrollHeight > maxHeight ? 'auto' : 'hidden';
-  }, []);
 
   const [asrConfigured, setAsrConfigured] = useState(false);
   useEffect(() => {
@@ -144,19 +157,71 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
     };
   }, []);
 
-  /** Set text and put the caret at the end, used when recalling history or quoting. */
-  const applyComposerText = useCallback((value: string) => {
-    setText(value);
-    window.requestAnimationFrame(() => {
-      inputRef.current?.focus();
-      inputRef.current?.setSelectionRange(value.length, value.length);
-    });
-  }, []);
+  /** Replaces editor draft and places the caret at the end, used when recalling history. */
+  const applyComposerDraft = useCallback(
+    (bodyText: string, inlineQuotes?: readonly MessageInlineQuote[]) => {
+      if (editorRef.current) {
+        editorRef.current.setContent(bodyText, inlineQuotes);
+        window.requestAnimationFrame(() => editorRef.current?.focusAtEnd());
+        return;
+      }
+      const next: InlineQuoteDraft = {
+        bodyText,
+        inlineQuotes: inlineQuotes ? [...inlineQuotes] : [],
+        linearText: bodyText,
+        isEmpty: bodyText.length === 0 && (!inlineQuotes || inlineQuotes.length === 0),
+      };
+      pendingHydrateDraftRef.current = next;
+      draftRef.current = next;
+      setDraft(next);
+    },
+    [],
+  );
+
+  const handleDraftChange = useCallback(
+    (nextDraft: InlineQuoteDraft) => {
+      if (voiceDraftRef.current && nextDraft.linearText !== draftRef.current.linearText) {
+        voiceDraftRef.current = rebaseLiveVoiceDraft(voiceDraftRef.current, nextDraft.linearText);
+      }
+      draftRef.current = nextDraft;
+      setDraft(nextDraft);
+      const now = Date.now();
+      if (!nextDraft.isEmpty && now - lastTypingSignalRef.current >= 600) {
+        lastTypingSignalRef.current = now;
+        emitBuddySignal({ kind: 'typing' });
+      }
+      if (historyIndex !== null) {
+        setHistoryIndex(null);
+        setHistoryDraft(nextDraft);
+      }
+    },
+    [historyIndex],
+  );
 
   useEffect(() => {
     return subscribeBuddySignal((signal) => {
       if (signal.kind !== 'quote') return;
       if (!signal.text.trim()) return;
+
+      if (signal.mode === 'inline') {
+        const inlineItem = createComposerQuote(signal.text, signal.sourceLabel, {
+          actor: signal.actor,
+          messageId: signal.messageId,
+        });
+        if (!inlineItem) return;
+        setHistoryIndex(null);
+        setHistoryDraft(null);
+        setHistoryQuoteDraft(null);
+        if (editorRef.current) {
+          editorRef.current.insertInlineQuote(inlineItem);
+        } else {
+          pendingInlineQuoteRef.current = inlineItem;
+          // Force out of voice-pill collapse so the editor mounts and inserts the chip.
+          setDraft((current) => ({ ...current, isEmpty: false }));
+        }
+        return;
+      }
+
       setQuote((current) => {
         const next = replaceComposerQuote(current, signal.text, signal.sourceLabel, {
           actor: signal.actor,
@@ -166,29 +231,28 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
         return next;
       });
       setHistoryIndex(null);
-      setHistoryDraft('');
+      setHistoryDraft(null);
       setHistoryQuoteDraft(null);
       window.requestAnimationFrame(() => {
-        const input = inputRef.current;
-        if (!input) return;
-        input.focus();
-        const len = textRef.current.length;
-        input.setSelectionRange(len, len);
+        editorRef.current?.focusAtEnd();
       });
     });
   }, []);
+
   const resetHistory = () => {
     setHistoryIndex(null);
-    setHistoryDraft('');
+    setHistoryDraft(null);
     setHistoryQuoteDraft(null);
   };
+
   const applyLiveVoiceSegment = useCallback(
     (itemId: string, chunkText: string, committed: boolean) => {
       if (!voiceDraftRef.current) {
+        const sel = editorRef.current?.getLinearSelection();
         voiceDraftRef.current = createLiveVoiceDraft(
-          textRef.current,
-          inputRef.current?.selectionStart,
-          inputRef.current?.selectionEnd,
+          draftRef.current.linearText,
+          sel?.start,
+          sel?.end,
         );
       }
       const { nextText, caretOffset } = applyVoiceSegment(
@@ -197,34 +261,41 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
         chunkText,
         committed,
       );
-      textRef.current = nextText;
-      setText(nextText);
       setHistoryIndex(null);
-      setHistoryDraft('');
+      setHistoryDraft(null);
       setVoiceError(null);
-      window.requestAnimationFrame(() => {
-        const input = inputRef.current;
-        if (!input || document.activeElement !== input) return;
-        input.setSelectionRange(caretOffset, caretOffset);
-      });
+      if (editorRef.current) {
+        editorRef.current.applyLinearText(nextText, caretOffset);
+      } else {
+        const hydrated: InlineQuoteDraft = {
+          bodyText: nextText,
+          inlineQuotes: [],
+          linearText: nextText,
+          isEmpty: nextText.length === 0,
+        };
+        pendingHydrateDraftRef.current = hydrated;
+        draftRef.current = hydrated;
+        setDraft(hydrated);
+      }
     },
     [],
   );
 
   const handleVoiceStreamStart = useCallback(() => {
-    if (preVoiceTextRef.current === null) {
-      preVoiceTextRef.current = textRef.current;
+    if (preVoiceDraftRef.current === null) {
+      preVoiceDraftRef.current = draftRef.current;
     }
+    const sel = editorRef.current?.getLinearSelection();
     voiceDraftRef.current = createLiveVoiceDraft(
-      textRef.current,
-      inputRef.current?.selectionStart,
-      inputRef.current?.selectionEnd,
+      draftRef.current.linearText,
+      sel?.start,
+      sel?.end,
     );
     setHistoryIndex(null);
-    setHistoryDraft('');
+    setHistoryDraft(null);
     setVoiceError(null);
-    if (textRef.current.length > 0) {
-      inputRef.current?.focus();
+    if (!draftRef.current.isEmpty) {
+      editorRef.current?.focus();
     }
   }, []);
 
@@ -245,11 +316,7 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
   const handleVoiceStreamEnd = useCallback(() => {
     voiceDraftRef.current = null;
     window.requestAnimationFrame(() => {
-      const input = inputRef.current;
-      if (!input) return;
-      input.focus();
-      const len = textRef.current.length;
-      input.setSelectionRange(len, len);
+      editorRef.current?.focusAtEnd();
     });
   }, []);
 
@@ -263,30 +330,30 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
   });
   const voicePhase = voice.state === 'idle' ? null : voice.state;
   const isVoiceActive = voicePhase !== null;
-  const isVoicePill = isVoiceActive && text.length === 0;
-  const canSend = text.trim().length > 0 || attachments.length > 0 || quote !== null;
+  const isVoicePill = isVoiceActive && draft.isEmpty && quote === null;
+  const canSend =
+    draft.bodyText.trim().length > 0 ||
+    draft.inlineQuotes.length > 0 ||
+    attachments.length > 0 ||
+    quote !== null;
 
   useLayoutEffect(() => {
-    if (!isVoicePill) resizeInput();
-  }, [text, isVoicePill, resizeInput]);
-
-  useEffect(() => {
-    if (isVoicePill) return undefined;
-    const input = inputRef.current;
-    if (!input || typeof ResizeObserver === 'undefined') return undefined;
-    let lastWidth = input.clientWidth;
-    const observer = new ResizeObserver(() => {
-      if (input.clientWidth === lastWidth) return;
-      lastWidth = input.clientWidth;
-      resizeInput();
-    });
-    observer.observe(input);
-    return () => observer.disconnect();
-  }, [isVoicePill, resizeInput]);
+    if (isVoicePill || !editorRef.current) return;
+    if (pendingHydrateDraftRef.current) {
+      const pending = pendingHydrateDraftRef.current;
+      pendingHydrateDraftRef.current = null;
+      editorRef.current.setContent(pending.bodyText, pending.inlineQuotes);
+    }
+    if (pendingInlineQuoteRef.current) {
+      const pendingChip = pendingInlineQuoteRef.current;
+      pendingInlineQuoteRef.current = null;
+      editorRef.current.insertInlineQuote(pendingChip);
+    }
+  }, [isVoicePill, draft]);
 
   useEffect(() => {
     if (isVoicePill && !wasVoicePillRef.current) {
-      // Keep keyboard focus inside the composer pill when textarea collapses,
+      // Keep keyboard focus inside the composer pill when editor collapses,
       // without focusing an individual action button so plain Enter sends cleanly.
       voiceBarRef.current?.focus();
     }
@@ -343,24 +410,38 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
 
   const sendDraftNow = useCallback(
     (
-      rawText: string,
+      outgoingDraft: InlineQuoteDraft,
       outgoingAttachments: readonly ChatAttachmentRef[],
       outgoingQuote: ComposerQuoteItem | null = quoteRef.current,
     ): boolean => {
-      const value = composeMessageWithQuote(outgoingQuote, rawText);
-      if (!value && outgoingAttachments.length === 0) return false;
-      onSend(value, [], [...outgoingAttachments], toMessageQuoteMeta(outgoingQuote));
+      const composed = composeMessageWithQuotes(
+        outgoingQuote,
+        outgoingDraft.bodyText,
+        outgoingDraft.inlineQuotes,
+      );
+      if (!composed.text && outgoingAttachments.length === 0) return false;
+      onSend(
+        composed.text,
+        [],
+        [...outgoingAttachments],
+        composed.quoteMeta,
+        composed.inlineQuotes,
+      );
       emitBuddySignal({ kind: 'sent' });
       if (festivalTheme !== 'none') {
         setSendBurstNonce((count) => count + 1);
       }
-      textRef.current = '';
-      setText('');
+      if (editorRef.current) {
+        editorRef.current.setContent('');
+      } else {
+        draftRef.current = EMPTY_INLINE_DRAFT;
+        setDraft(EMPTY_INLINE_DRAFT);
+      }
       setAttachments([]);
       quoteRef.current = null;
       setQuote(null);
       resetHistory();
-      window.requestAnimationFrame(() => inputRef.current?.focus());
+      window.requestAnimationFrame(() => editorRef.current?.focus());
       return true;
     },
     [festivalTheme, onSend],
@@ -373,7 +454,7 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
       return;
     }
     if (voice.state !== 'idle') return;
-    preVoiceTextRef.current = textRef.current;
+    preVoiceDraftRef.current = draftRef.current;
     stopIntentRef.current = null;
     setStopIntent(null);
     void voice.start();
@@ -384,7 +465,7 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
     setVoiceError(null);
     stopIntentRef.current = 'draft';
     setStopIntent('draft');
-    preVoiceTextRef.current = null;
+    preVoiceDraftRef.current = null;
     await voice.stop();
     stopIntentRef.current = null;
     setStopIntent(null);
@@ -395,13 +476,14 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
     setVoiceError(null);
     stopIntentRef.current = 'send';
     setStopIntent('send');
-    preVoiceTextRef.current = null;
+    preVoiceDraftRef.current = null;
     const result = await voice.stop();
     const intent = stopIntentRef.current;
     stopIntentRef.current = null;
     setStopIntent(null);
     if (result.cancelled || intent !== 'send') return;
-    const sent = sendDraftNow(textRef.current, attachmentsRef.current, quoteRef.current);
+    const liveDraft = editorRef.current?.getDraft() ?? draftRef.current;
+    const sent = sendDraftNow(liveDraft, attachmentsRef.current, quoteRef.current);
     if (!sent && result.ok) {
       setVoiceError(t('chat.speech.emptyTranscript'));
     }
@@ -413,26 +495,25 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
     stopIntentRef.current = null;
     setStopIntent(null);
     voiceDraftRef.current = null;
-    const restore = preVoiceTextRef.current;
-    preVoiceTextRef.current = null;
+    const restore = preVoiceDraftRef.current;
+    preVoiceDraftRef.current = null;
     await voice.cancel();
     if (restore !== null) {
-      textRef.current = restore;
-      setText(restore);
+      applyComposerDraft(restore.bodyText, restore.inlineQuotes);
     }
-  }, [voice]);
+  }, [applyComposerDraft, voice]);
 
-  const submit = () => {
+  const submit = useCallback(() => {
     if (voice.state === 'recording') {
       void stopVoiceAndSend();
       return;
     }
     if (voice.state !== 'idle') return;
-    sendDraftNow(textRef.current, attachmentsRef.current, quoteRef.current);
-  };
+    const liveDraft = editorRef.current?.getDraft() ?? draftRef.current;
+    sendDraftNow(liveDraft, attachmentsRef.current, quoteRef.current);
+  }, [sendDraftNow, stopVoiceAndSend, voice.state]);
 
-  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.nativeEvent.isComposing) return;
+  const onSpecialKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Escape') {
       if (voice.state !== 'idle') {
         event.preventDefault();
@@ -445,37 +526,35 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
         return;
       }
     }
-    if (event.key === 'Enter') {
-      // Shift+Enter inserts a newline; plain Enter sends (or finishes voice & sends).
-      if (event.shiftKey) return;
-      event.preventDefault();
-      submit();
-      return;
-    }
     if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
-    // Leave modified arrows (selection, word jumps, shortcuts) to the input.
+    // Leave modified arrows (selection, word jumps, shortcuts) to the editor.
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (history.length === 0) return;
 
-    const recallHistoryEntry = (rawEntry: string) => {
-      const parsed = extractLeadingQuote(rawEntry);
-      const recalledQuote = parsed.quote ? createComposerQuote(parsed.quote) : null;
+    const recallHistoryEntry = (entry: ComposerHistoryEntry | undefined) => {
+      if (!entry) return;
+      const parsed = extractLeadingQuote(entry.text);
+      const recalledQuote = parsed.quote
+        ? createComposerQuote(parsed.quote, entry.quoteMeta?.sourceLabel, {
+            actor: entry.quoteMeta?.actor,
+            messageId: entry.quoteMeta?.messageId,
+          })
+        : null;
       quoteRef.current = recalledQuote;
       setQuote(recalledQuote);
-      applyComposerText(parsed.body);
+      applyComposerDraft(parsed.body, entry.inlineQuotes);
     };
 
-    const input = event.currentTarget;
     if (event.key === 'ArrowUp') {
       if (historyIndex === null) {
         // Enter history only when the caret sits at the very start, so normal
         // cursor movement inside a draft is untouched.
-        if (input.value.length > 0 && (input.selectionStart !== 0 || input.selectionEnd !== 0)) return;
+        if (!draftRef.current.isEmpty && !editorRef.current?.isCaretAtStart()) return;
         event.preventDefault();
-        setHistoryDraft(text);
+        setHistoryDraft(draftRef.current);
         setHistoryQuoteDraft(quote);
         setHistoryIndex(0);
-        recallHistoryEntry(history[0] ?? '');
+        recallHistoryEntry(history[0]);
         return;
       }
       if (historyIndex >= history.length - 1) {
@@ -485,7 +564,7 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
       event.preventDefault();
       const next = historyIndex + 1;
       setHistoryIndex(next);
-      recallHistoryEntry(history[next] ?? '');
+      recallHistoryEntry(history[next]);
       return;
     }
 
@@ -495,15 +574,56 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
       setHistoryIndex(null);
       quoteRef.current = historyQuoteDraft;
       setQuote(historyQuoteDraft);
-      applyComposerText(historyDraft);
-      setHistoryDraft('');
+      const restored = historyDraft ?? EMPTY_INLINE_DRAFT;
+      applyComposerDraft(restored.bodyText, restored.inlineQuotes);
+      setHistoryDraft(null);
       setHistoryQuoteDraft(null);
       return;
     }
     const next = historyIndex - 1;
     setHistoryIndex(next);
-    recallHistoryEntry(history[next] ?? '');
+    recallHistoryEntry(history[next]);
   };
+
+  const handlePasteFiles = useCallback(
+    (event: ClipboardEvent<HTMLDivElement>): boolean => {
+      const files = [...event.clipboardData.files];
+      const withPath = files.filter((file) => Boolean((file as File & { path?: string }).path));
+      if (withPath.length > 0) {
+        event.preventDefault();
+        void addFiles(withPath);
+        return true;
+      }
+      const item = [...event.clipboardData.items].find((entry) => entry.kind === 'file');
+      if (item) {
+        event.preventDefault();
+        const blob = item.getAsFile();
+        if (blob) {
+          if (blob.size > MAX_CHAT_ATTACHMENT_BYTES) {
+            setAttachmentError('单个附件不能超过 100MB');
+            return true;
+          }
+          setAttachmentError(null);
+          void blob
+            .arrayBuffer()
+            .then((bytes) =>
+              window.opc!.chat.materializeClipboardAttachment({
+                name: blob.name || `pasted-${Date.now()}`,
+                mimeType: blob.type,
+                bytes,
+              }),
+            )
+            .then((ref) => appendAttachments([ref]))
+            .catch((error) =>
+              setAttachmentError(error instanceof Error ? error.message : String(error)),
+            );
+        }
+        return true;
+      }
+      return false;
+    },
+    [addFiles, appendAttachments],
+  );
 
   const shortcuts = useEffectiveShortcuts();
 
@@ -537,10 +657,10 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
   useEffect(() => {
     return subscribeShortcutCommand((command) => {
       if (command === 'focus-composer') {
-        if (voiceStateRef.current !== 'idle' && textRef.current.length === 0) {
+        if (voiceStateRef.current !== 'idle' && draftRef.current.isEmpty && quoteRef.current === null) {
           voiceBarRef.current?.focus();
         } else {
-          inputRef.current?.focus();
+          editorRef.current?.focus();
         }
       } else if (command === 'attach-files') {
         openAttachmentPickerRef.current();
@@ -569,7 +689,11 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
       if (event.key === 'Enter' && voiceStateRef.current === 'recording') {
         // Let focused buttons/links handle native Enter activation instead of hijacking them.
         const target = event.target instanceof HTMLElement ? event.target : null;
-        if (target && target !== inputRef.current && target.closest('button, a, [role="button"]')) {
+        if (
+          target &&
+          !target.closest('[data-testid="composer-editor"]') &&
+          target.closest('button, a, [role="button"]')
+        ) {
           return;
         }
         event.preventDefault();
@@ -595,7 +719,7 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
     setQuote(null);
     if (historyIndex !== null) {
       setHistoryIndex(null);
-      setHistoryDraft(textRef.current);
+      setHistoryDraft(draftRef.current);
       setHistoryQuoteDraft(null);
     }
   }, [historyIndex]);
@@ -605,15 +729,8 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
       {attachments.length > 0 ? (
         <AttachmentTray
           attachments={attachments}
-          withExtraMargin={festivalTheme !== 'none' && quote === null}
-          onRemove={(id) => setAttachments((current) => current.filter((item) => item.id !== id))}
-        />
-      ) : null}
-      {quote ? (
-        <ComposerQuoteTray
-          quote={quote}
           withExtraMargin={festivalTheme !== 'none'}
-          onRemove={removeQuote}
+          onRemove={(id) => setAttachments((current) => current.filter((item) => item.id !== id))}
         />
       ) : null}
       {attachmentError ? <div className="buddy-attachment-error mx-auto mb-2 w-full max-w-[760px]" role="status">{attachmentError}</div> : null}
@@ -642,34 +759,19 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
         <ComposerFestivalSurface festivalTheme={festivalTheme} sendBurstNonce={sendBurstNonce} />
         {dragging ? <div className="buddy-composer-drop-hint" aria-hidden="true"><Paperclip size={15} />松开即可添加附件</div> : null}
         <input ref={fileInputRef} type="file" multiple hidden onChange={(event) => { void addFiles([...event.target.files ?? []]); event.currentTarget.value = ''; }} />
+        {quote ? <ComposerQuoteTray quote={quote} onRemove={removeQuote} /> : null}
         {!isVoicePill ? (
-          <textarea
-            ref={inputRef}
-            rows={1}
-            value={text}
-            onChange={(event) => {
-              const nextValue = event.target.value;
-              if (voiceDraftRef.current) {
-                voiceDraftRef.current = rebaseLiveVoiceDraft(voiceDraftRef.current, nextValue);
-              }
-              setText(nextValue);
-              const now = Date.now();
-              if (nextValue.length > 0 && now - lastTypingSignalRef.current >= 600) {
-                lastTypingSignalRef.current = now;
-                emitBuddySignal({ kind: 'typing' });
-              }
-              // Editing a recalled message turns it into a fresh draft.
-              if (historyIndex !== null) {
-                setHistoryIndex(null);
-                setHistoryDraft(nextValue);
-              }
-            }}
-            onKeyDown={onKeyDown}
-            onPaste={(event) => { const files = [...event.clipboardData.files]; const withPath = files.filter((file) => Boolean((file as File & { path?: string }).path)); if (withPath.length) { event.preventDefault(); void addFiles(withPath); } else { const item = [...event.clipboardData.items].find((entry) => entry.kind === 'file'); if (item) { event.preventDefault(); const blob = item.getAsFile(); if (blob) { if (blob.size > MAX_CHAT_ATTACHMENT_BYTES) { setAttachmentError('单个附件不能超过 100MB'); return; } setAttachmentError(null); void blob.arrayBuffer().then((bytes) => window.opc!.chat.materializeClipboardAttachment({ name: blob.name || `pasted-${Date.now()}`, mimeType: blob.type, bytes })).then((ref) => appendAttachments([ref])).catch((error) => setAttachmentError(error instanceof Error ? error.message : String(error))); } } } }}
-            autoFocus
+          <InlineQuoteEditor
+            ref={editorRef}
             placeholder={inputPlaceholder}
-            aria-label={inputPlaceholder}
-            className="buddy-composer-input relative z-10 w-full min-w-0 resize-none bg-transparent px-4 pt-3.5 pb-1.5 text-[14.5px] leading-[1.55] outline-none"
+            hasTopQuote={quote !== null}
+            removeChipLabel={t('chat.quoteTray.remove')}
+            formatSourceLabel={(source) => t('chat.quoteTray.fromSource', { source })}
+            autoFocus
+            onDraftChange={handleDraftChange}
+            onSubmit={submit}
+            onSpecialKeyDown={onSpecialKeyDown}
+            onPasteFiles={handlePasteFiles}
           />
         ) : null}
 
@@ -862,56 +964,53 @@ function AttachmentChip({ file, onRemove }: { file: ChatAttachmentRef; onRemove:
 
 export interface ComposerQuoteTrayProps {
   quote: ComposerQuoteItem | null;
-  withExtraMargin?: boolean;
   onRemove: () => void;
 }
 
 export function ComposerQuoteTray({
   quote,
-  withExtraMargin = false,
   onRemove,
 }: ComposerQuoteTrayProps) {
   const { t } = useTranslation();
 
   if (!quote) return null;
 
+  // Collapse line breaks into spaces for single-line rendering while preserving the full text in DOM.
+  const singleLineText = quote.text.replace(/\s*\n+\s*/g, ' ').trim();
+  const fullTooltip = quote.sourceLabel
+    ? `${t('chat.quoteTray.fromSource', { source: quote.sourceLabel })}: ${quote.text}`
+    : quote.text;
+
   return (
     <div
       data-testid="composer-quote-tray"
-      className={`buddy-quote-tray mx-auto ${withExtraMargin ? 'mb-4' : 'mb-2'} w-full max-w-[760px]`}
+      className="buddy-quote-tray relative z-10 flex min-w-0 items-center gap-1.5 px-4 pt-3 pb-1"
       aria-label={t('chat.quoteTray.regionLabel')}
     >
-      <div data-testid="composer-quote-card" className="buddy-quote-card group">
-        <span className="buddy-quote-icon" aria-hidden="true">
-          <CornerDownRight size={14} strokeWidth={2} />
-        </span>
+      <span className="buddy-quote-icon" aria-hidden="true">
+        <MessageCircleMore size={14} strokeWidth={1.85} />
+      </span>
 
-        <div className="min-w-0 flex-1">
-          {quote.sourceLabel ? (
-            <div className="mb-0.5 text-[11px] font-medium text-ink-tertiary">
-              {t('chat.quoteTray.fromSource', { source: quote.sourceLabel })}
-            </div>
-          ) : null}
-          <p
-            data-testid="composer-quote-text"
-            title={quote.text}
-            className="buddy-quote-clamp buddy-quote-text"
-          >
-            {quote.text}
-          </p>
-        </div>
+      <p
+        data-testid="composer-quote-text"
+        title={fullTooltip}
+        className="buddy-quote-inline-text"
+      >
+        <span className="buddy-quote-mark" aria-hidden="true">“</span>
+        <span className="buddy-quote-snippet">{singleLineText}</span>
+        <span className="buddy-quote-mark" aria-hidden="true">”</span>
+      </p>
 
-        <button
-          type="button"
-          data-testid="composer-quote-remove"
-          onClick={onRemove}
-          aria-label={t('chat.quoteTray.remove')}
-          title={t('chat.quoteTray.remove')}
-          className="buddy-quote-remove"
-        >
-          <X size={14} strokeWidth={2.2} aria-hidden="true" />
-        </button>
-      </div>
+      <button
+        type="button"
+        data-testid="composer-quote-remove"
+        onClick={onRemove}
+        aria-label={t('chat.quoteTray.remove')}
+        title={t('chat.quoteTray.remove')}
+        className="buddy-quote-remove"
+      >
+        <X size={13} strokeWidth={2} aria-hidden="true" />
+      </button>
     </div>
   );
 }

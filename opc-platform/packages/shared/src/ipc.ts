@@ -9,6 +9,7 @@ import type {
   BillingSettingsPatch,
   Conversation,
   Message,
+  MessageInlineQuote,
   MessageQuoteMeta,
   CreateTaskInput,
   CreateTaskResult,
@@ -586,6 +587,7 @@ export interface SendMessageInput {
   mentionIds?: string[];
   attachments?: ChatAttachmentRef[];
   quoteMeta?: MessageQuoteMeta;
+  inlineQuotes?: MessageInlineQuote[];
 }
 
 export interface ToggleMessageReactionInput {

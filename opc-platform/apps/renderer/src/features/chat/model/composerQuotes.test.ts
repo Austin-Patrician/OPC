@@ -3,8 +3,11 @@ import {
   MAX_COMPOSER_QUOTE_CHARS,
   clipQuoteText,
   composeMessageWithQuote,
+  composeMessageWithQuotes,
   createComposerQuote,
   extractLeadingQuote,
+  finalizeInlineDraft,
+  formatInlineQuoteToken,
   formatQuoteAsMarkdown,
   replaceComposerQuote,
   toMessageQuoteMeta,
@@ -108,5 +111,50 @@ describe('composerQuotes helpers', () => {
     expect(toMessageQuoteMeta(recalledQuote)).toEqual({
       actor: 'assistant',
     });
+  });
+
+  it('adjusts inline selection quote offsets after trimming and composes cleanly alongside a top reply quote', () => {
+    expect(formatInlineQuoteToken('第一行\n第二行')).toBe('“第一行 第二行”');
+
+    const rawBody = '  “写，告诉我它指” 和 “第二段”  ';
+    const token1 = '“写，告诉我它指”';
+    const token2 = '“第二段”';
+    const rawStart1 = rawBody.indexOf(token1);
+    const rawStart2 = rawBody.indexOf(token2);
+
+    const finalized = finalizeInlineDraft(rawBody, [
+      { start: rawStart1, end: rawStart1 + token1.length, text: '写，告诉我它指', messageId: 'm1' },
+      { start: rawStart2, end: rawStart2 + token2.length, text: '第二段', messageId: 'm2' },
+    ]);
+
+    expect(finalized.bodyText).toBe('“写，告诉我它指” 和 “第二段”');
+    expect(finalized.inlineQuotes).toHaveLength(2);
+    expect(
+      finalized.bodyText.slice(finalized.inlineQuotes![0]!.start, finalized.inlineQuotes![0]!.end),
+    ).toBe(token1);
+    expect(
+      finalized.bodyText.slice(finalized.inlineQuotes![1]!.start, finalized.inlineQuotes![1]!.end),
+    ).toBe(token2);
+
+    const topReply = createComposerQuote('整条消息内容', '小助', {
+      actor: 'assistant',
+      messageId: 'm-top',
+    });
+    const payload = composeMessageWithQuotes(topReply, rawBody, [
+      { start: rawStart1, end: rawStart1 + token1.length, text: '写，告诉我它指', messageId: 'm1' },
+      { start: rawStart2, end: rawStart2 + token2.length, text: '第二段', messageId: 'm2' },
+    ]);
+
+    expect(payload.text).toBe('> 整条消息内容\n\n“写，告诉我它指” 和 “第二段”');
+    expect(payload.quoteMeta).toEqual({
+      actor: 'assistant',
+      sourceLabel: '小助',
+      messageId: 'm-top',
+    });
+    expect(payload.inlineQuotes).toEqual(finalized.inlineQuotes);
+    const reparsedBody = extractLeadingQuote(payload.text).body;
+    expect(
+      reparsedBody.slice(payload.inlineQuotes![0]!.start, payload.inlineQuotes![0]!.end),
+    ).toBe(token1);
   });
 });

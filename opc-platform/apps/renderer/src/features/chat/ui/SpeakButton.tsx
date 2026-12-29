@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Loader2, Square, Volume2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { cn } from '@/shared/lib/cn';
 import { emitBuddySignal } from '@/shared/ui/buddyEvents';
 
 /** Guard against reading a whole long report on one click. */
@@ -16,13 +15,24 @@ type SpeakState = 'idle' | 'loading' | 'playing';
  * bytes into a blob URL and owns the audio element. Switching messages or
  * unmounting revokes the URL so a virtualized list cannot leak blobs.
  */
-export function SpeakButton({ text }: { text: string }) {
+export function SpeakButton({
+  text,
+  onError,
+}: {
+  text: string;
+  onError?: (error: string | null) => void;
+}) {
   const { t } = useTranslation();
   const [state, setState] = useState<SpeakState>('idle');
   const [error, setError] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const urlRef = useRef<string | null>(null);
   const isSpeakingRef = useRef(false);
+
+  const reportError = (nextError: string | null) => {
+    setError(nextError);
+    onError?.(nextError);
+  };
 
   const cleanup = () => {
     if (isSpeakingRef.current) {
@@ -55,6 +65,7 @@ export function SpeakButton({ text }: { text: string }) {
 
   const stop = () => {
     cleanup();
+    reportError(null);
     setState('idle');
   };
 
@@ -69,7 +80,7 @@ export function SpeakButton({ text }: { text: string }) {
     const content = text.trim().slice(0, MAX_SPEECH_CHARS);
     if (!bridge || !content) return;
 
-    setError(null);
+    reportError(null);
     setState('loading');
     try {
       const result = await bridge.synthesize({ text: content, format: 'mp3' });
@@ -89,7 +100,7 @@ export function SpeakButton({ text }: { text: string }) {
       };
       audio.onerror = () => {
         cleanup();
-        setError(t('chat.speech.synthesizeFailed'));
+        reportError(t('chat.speech.synthesizeFailed'));
         setState('idle');
       };
       await audio.play();
@@ -98,32 +109,36 @@ export function SpeakButton({ text }: { text: string }) {
       setState('playing');
     } catch (caught) {
       cleanup();
-      setError(caught instanceof Error ? caught.message : String(caught));
+      reportError(caught instanceof Error ? caught.message : String(caught));
       setState('idle');
     }
   };
 
+  const button = (
+    <button
+      type="button"
+      onClick={() => void speak()}
+      title={state === 'playing' ? t('chat.speech.stopReading') : t('chat.speech.readAloud')}
+      aria-label={t('chat.speech.readAloud')}
+      aria-pressed={state === 'playing'}
+      aria-busy={state === 'loading' || undefined}
+      className="buddy-message-action-btn"
+    >
+      {state === 'loading' ? (
+        <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+      ) : state === 'playing' ? (
+        <Square className="size-3 fill-current" aria-hidden="true" />
+      ) : (
+        <Volume2 className="size-3.5" aria-hidden="true" />
+      )}
+    </button>
+  );
+
+  if (onError) return button;
+
   return (
     <span className="inline-flex items-center gap-1">
-      <button
-        type="button"
-        onClick={() => void speak()}
-        title={state === 'playing' ? t('chat.speech.stopReading') : t('chat.speech.readAloud')}
-        aria-label={state === 'playing' ? t('chat.speech.stopReading') : t('chat.speech.readAloud')}
-        aria-pressed={state === 'playing'}
-        className={cn(
-          'inline-flex size-6 items-center justify-center rounded-md text-ink-quaternary transition-colors hover:bg-surface-hover hover:text-ink',
-          state === 'playing' && 'text-accent',
-        )}
-      >
-        {state === 'loading' ? (
-          <Loader2 className="size-3.5 animate-spin" />
-        ) : state === 'playing' ? (
-          <Square className="size-3 fill-current" />
-        ) : (
-          <Volume2 className="size-3.5" />
-        )}
-      </button>
+      {button}
       {error ? (
         <span className="max-w-[14rem] truncate text-2xs text-danger" title={error}>
           {error}

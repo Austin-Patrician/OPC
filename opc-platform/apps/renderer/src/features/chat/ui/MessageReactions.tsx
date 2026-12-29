@@ -421,7 +421,7 @@ export const ReactionPickerTrigger = memo(function ReactionPickerTrigger({
         aria-label={t('chat.reactions.add')}
         aria-expanded={isOpen}
         title={t('chat.reactions.add')}
-        className="inline-flex size-6 items-center justify-center rounded-md text-ink-quaternary transition-colors hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+        className="buddy-message-action-btn"
       >
         <SmilePlus className="size-3.5" aria-hidden="true" />
       </button>

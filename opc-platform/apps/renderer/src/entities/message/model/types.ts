@@ -3,6 +3,7 @@ export type {
   Deliverable,
   DeliverableMeta,
   Message,
+  MessageInlineQuote,
   MessageKind,
   MessageReaction,
   MessageReactionActor,

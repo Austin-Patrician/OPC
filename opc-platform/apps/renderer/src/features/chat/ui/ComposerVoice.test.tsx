@@ -31,12 +31,13 @@ function renderComposer(locale: 'zh-CN' | 'en-US' = 'zh-CN'): string {
 }
 
 describe('Composer voice waveform capsule UI', () => {
-  it('renders classic composer with textarea and mic button while idle', () => {
+  it('renders classic composer with inline editor and mic button while idle', () => {
     mockVoiceState = 'idle';
     mockVoiceMode = null;
 
     const html = renderComposer('zh-CN');
-    expect(html).toContain('<textarea');
+    expect(html).toContain('role="textbox"');
+    expect(html).toContain('data-testid="composer-editor"');
     expect(html).toContain('buddy-mic-button');
     expect(html).not.toContain('data-testid="voice-waveform-bar"');
     expect(html).not.toContain('buddy-composer-voice-pill');
@@ -55,8 +56,8 @@ describe('Composer voice waveform capsule UI', () => {
     expect(zhHtml).toContain('取消录音');
     expect(zhHtml).toContain('结束录音并填入输入框');
     expect(zhHtml).toContain('结束录音并发送');
-    // Collapses textarea into sleek pill while draft is empty.
-    expect(zhHtml).not.toContain('<textarea');
+    // Collapses editor into sleek pill while draft is empty.
+    expect(zhHtml).not.toContain('data-testid="composer-editor"');
     // Legacy bottom hints must never appear.
     expect(zhHtml).not.toContain('分句识别中');
     expect(zhHtml).not.toContain('停顿自动出字');

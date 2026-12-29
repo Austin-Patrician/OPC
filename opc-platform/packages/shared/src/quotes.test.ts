@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   extractLeadingQuote,
   formatQuotePreview,
+  normalizeMessageInlineQuotes,
   resolveQuotedMessageTarget,
+  splitBodyWithInlineQuotes,
   type QuoteLookupMessage,
 } from './quotes';
 
@@ -117,5 +119,39 @@ describe('shared quote helpers', () => {
     ];
     const clipped = `${original.slice(0, 32)}…`;
     expect(resolveQuotedMessageTarget(messages, 'm-u1', clipped)).toBe('m-a1');
+  });
+
+  it('normalizes and splits multiple non-overlapping inline selection quotes while rejecting invalid spans', () => {
+    const body = '帮我对比 “方案A” 和 “方案B” 的优缺点';
+    const startA = body.indexOf('“方案A”');
+    const endA = startA + '“方案A”'.length;
+    const startB = body.indexOf('“方案B”');
+    const endB = startB + '“方案B”'.length;
+
+    const normalized = normalizeMessageInlineQuotes(
+      [
+        { start: startB, end: endB, text: '方案B', actor: 'assistant', messageId: 'msg-2' },
+        { start: startA, end: endA, text: '方案A', actor: 'assistant', messageId: 'msg-1' },
+        // Overlapping & out-of-bounds spans are dropped safely.
+        { start: startA + 1, end: endA + 1, text: '重叠', actor: 'assistant' },
+        { start: 0, end: 999, text: '越界' },
+        { start: 2, end: 2, text: '空范围' },
+      ],
+      body.length,
+    );
+
+    expect(normalized).toEqual([
+      { start: startA, end: endA, text: '方案A', actor: 'assistant', messageId: 'msg-1' },
+      { start: startB, end: endB, text: '方案B', actor: 'assistant', messageId: 'msg-2' },
+    ]);
+
+    const segments = splitBodyWithInlineQuotes(body, normalized);
+    expect(segments).toEqual([
+      { kind: 'text', value: '帮我对比 ' },
+      { kind: 'inline-quote', quote: normalized![0]!, raw: '“方案A”' },
+      { kind: 'text', value: ' 和 ' },
+      { kind: 'inline-quote', quote: normalized![1]!, raw: '“方案B”' },
+      { kind: 'text', value: ' 的优缺点' },
+    ]);
   });
 });

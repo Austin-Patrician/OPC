@@ -8,6 +8,8 @@ export type BuddySignal =
   | { kind: 'brand-summon' }
   | {
       kind: 'quote';
+      /** `'reply'` attaches one message card quote to the top strip; `'inline'` inserts a selection chip into the draft flow. */
+      mode?: 'reply' | 'inline';
       text: string;
       sourceLabel?: string;
       actor?: MessageQuoteActor;

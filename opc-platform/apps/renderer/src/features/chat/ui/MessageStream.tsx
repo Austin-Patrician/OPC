@@ -1,15 +1,28 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { Virtuoso, type Components, type VirtuosoHandle } from 'react-virtuoso';
-import { ArrowDown, Check, ChevronDown, ChevronUp, Copy, LoaderCircle, Quote, Reply, RotateCw, Search, X } from 'lucide-react';
+import { ArrowDown, Check, ChevronDown, ChevronUp, Copy, LoaderCircle, MessageCircleMore, Quote, Reply, RotateCw, Search, X } from 'lucide-react';
 import { Avatar } from '@/entities/agent/ui/Avatar';
 import { assistantName, userName } from '@/entities/company/model/options';
 import { useCompanyProfile } from '@/entities/company/model/useCompany';
 import { BuddyMark } from '@/shared/ui/BuddyMark';
 import { emitBuddySignal } from '@/shared/ui/buddyEvents';
 import { useCopyFeedback } from '@/shared/ui/ChatEntityChips';
+import {
+  FOCUSGROUP_TOOLBAR_ATTR,
+  useToolbarFocusgroupFallback,
+} from '@/shared/ui/ToolbarTooltip';
 import type { Agent } from '@/entities/agent/model/types';
 import type { Message } from '@/entities/message/model/types';
-import type { ChatAttachmentRef, MessageQuoteActor, MessageQuoteMeta } from '@opc/shared/domain';
+import type { ChatAttachmentRef, MessageInlineQuote, MessageQuoteActor, MessageQuoteMeta } from '@opc/shared/domain';
 import type { ChatMessagePage } from '@opc/shared/ipc';
 import { formatFileSize, getFileIcon } from '@/shared/file-icon/file-icons';
 import { openDocPreview } from '@/shared/model/docPreviewStore';
@@ -18,6 +31,7 @@ import {
   extractLeadingQuote,
   formatQuotePreview,
   resolveQuotedMessageTarget,
+  splitBodyWithInlineQuotes,
 } from '../model/composerQuotes';
 import {
   filterResolvedActionBlocks,
@@ -970,7 +984,13 @@ export function MessageStream({
   );
 }
 
-const MessageRow = memo(function MessageRow({
+export function resolveUserQuoteText(text?: string): string | undefined {
+  if (!text?.trim()) return undefined;
+  const parsed = extractLeadingQuote(text);
+  return parsed.body.trim() || parsed.quote?.trim() || undefined;
+}
+
+export const MessageRow = memo(function MessageRow({
   conversationId,
   message,
   agent,
@@ -996,6 +1016,10 @@ const MessageRow = memo(function MessageRow({
   onToggleReaction?: (messageId: string, emoji: string) => void;
 }) {
   const { t } = useTranslation();
+  const [speakError, setSpeakError] = useState<string | null>(null);
+  useEffect(() => {
+    setSpeakError(null);
+  }, [message.id]);
   const handleToggleReaction = useCallback(
     (emoji: string) => {
       onToggleReaction?.(message.id, emoji);
@@ -1048,6 +1072,8 @@ const MessageRow = memo(function MessageRow({
 
   if (message.senderId === 'user') {
     const channelMeta = message.channelMeta;
+    const userQuoteText = resolveUserQuoteText(message.text);
+    const hasUserActions = Boolean(message.text?.trim() || onToggleReaction);
     return (
       <div className="min-w-0 max-w-full space-y-2.5">
         {message.timeHeader ? <TimeHeader value={message.timeHeader} /> : null}
@@ -1065,12 +1091,25 @@ const MessageRow = memo(function MessageRow({
             messageId={message.id}
             text={message.text}
             quoteMeta={message.quoteMeta}
+            inlineQuotes={message.inlineQuotes}
             attachments={message.attachments}
             userDisplayName={displayName}
             assistantDisplayName={assistantDisplayName}
             forceExpand={forceExpandUserText}
             jumpTargetMessageId={quoteJumpTargetId}
             onJumpToMessage={onJumpToMessage}
+            sideActions={
+              hasUserActions ? (
+                <UserMessageActions
+                  text={message.text?.trim() ? message.text : undefined}
+                  quoteText={userQuoteText}
+                  sourceLabel={displayName}
+                  messageId={message.id}
+                  activeUserEmojis={userReactedEmojis}
+                  onReact={onToggleReaction ? handleToggleReaction : undefined}
+                />
+              ) : null
+            }
           />
           {onToggleReaction ? (
             <MessageReactionsBar
@@ -1080,17 +1119,14 @@ const MessageRow = memo(function MessageRow({
               onToggle={handleToggleReaction}
             />
           ) : null}
-          {message.text?.trim() || onToggleReaction ? (
-            <UserMessageFooter
-              text={message.text?.trim() ? message.text : undefined}
-              activeUserEmojis={userReactedEmojis}
-              onReact={onToggleReaction ? handleToggleReaction : undefined}
-            />
-          ) : null}
         </div>
       </div>
     );
   }
+
+  const hasAssistantText = Boolean(message.text?.trim());
+  const canShowAssistantActions = !containsActionCard && hasAssistantText;
+  const showAssistantActions = canShowAssistantActions && !isStreaming;
 
   return (
     <div className="min-w-0 max-w-full space-y-1.5">
@@ -1122,47 +1158,79 @@ const MessageRow = memo(function MessageRow({
           ) : null}
           <span className="text-[11px] text-ink-quaternary">{message.timestamp}</span>
         </div>
-        <div
-          data-message-body="true"
-          data-translatable={isStreaming ? undefined : 'true'}
-          data-quotable={isStreaming ? undefined : 'true'}
-          data-quote-source={displayName}
-          data-quote-actor={isRouter ? 'assistant' : 'agent'}
-          data-quote-message-id={message.id}
-          className={
-            containsActionCard
-              ? 'w-full min-w-0 max-w-full overflow-hidden text-[15px] leading-[1.72] break-words text-ink'
-              : 'buddy-agent-bubble w-full min-w-0 max-w-full overflow-hidden text-[15px] leading-[1.72] break-words text-ink'
-          }
-        >
-          <AssistantContent
-            blocks={filteredBlocks}
-            streaming={isStreaming}
-            onActionCardResolved={onActionCardResolved}
-          />
-          {isStreaming ? (
-            <span
-              aria-label="正在生成"
-              className="ml-1 inline-block h-4 w-1.5 translate-y-0.5 animate-pulse rounded-sm bg-accent/80 align-middle"
+        {containsActionCard ? (
+          <div
+            data-message-body="true"
+            data-translatable={isStreaming ? undefined : 'true'}
+            data-quotable={isStreaming ? undefined : 'true'}
+            data-quote-source={displayName}
+            data-quote-actor={isRouter ? 'assistant' : 'agent'}
+            data-quote-message-id={message.id}
+            className="w-full min-w-0 max-w-full overflow-hidden text-[15px] leading-[1.72] break-words text-ink"
+          >
+            <AssistantContent
+              blocks={filteredBlocks}
+              streaming={isStreaming}
+              onActionCardResolved={onActionCardResolved}
             />
-          ) : null}
-        </div>
+            {isStreaming ? (
+              <span
+                aria-label="正在生成"
+                className="ml-1 inline-block h-4 w-1.5 translate-y-0.5 animate-pulse rounded-sm bg-accent/80 align-middle"
+              />
+            ) : null}
+          </div>
+        ) : (
+          <div className="buddy-agent-row flex w-full min-w-0 max-w-full items-end gap-2">
+            <div
+              data-message-body="true"
+              data-translatable={isStreaming ? undefined : 'true'}
+              data-quotable={isStreaming ? undefined : 'true'}
+              data-quote-source={displayName}
+              data-quote-actor={isRouter ? 'assistant' : 'agent'}
+              data-quote-message-id={message.id}
+              className={
+                canShowAssistantActions
+                  ? 'buddy-agent-bubble w-fit min-w-0 max-w-[min(calc(100%-7rem),37.5rem)] overflow-hidden text-[15px] leading-[1.72] break-words text-ink'
+                  : 'buddy-agent-bubble w-fit min-w-0 max-w-full overflow-hidden text-[15px] leading-[1.72] break-words text-ink'
+              }
+            >
+              <AssistantContent
+                blocks={filteredBlocks}
+                streaming={isStreaming}
+                onActionCardResolved={onActionCardResolved}
+              />
+              {isStreaming ? (
+                <span
+                  aria-label="正在生成"
+                  className="ml-1 inline-block h-4 w-1.5 translate-y-0.5 animate-pulse rounded-sm bg-accent/80 align-middle"
+                />
+              ) : null}
+            </div>
+            {showAssistantActions && message.text ? (
+              <AssistantMessageActions
+                text={message.text}
+                sourceLabel={displayName}
+                quoteActor={isRouter ? 'assistant' : 'agent'}
+                messageId={message.id}
+                activeUserEmojis={userReactedEmojis}
+                onReact={onToggleReaction ? handleToggleReaction : undefined}
+                onSpeakError={setSpeakError}
+              />
+            ) : null}
+          </div>
+        )}
+        {speakError ? (
+          <p role="status" className="mt-1 max-w-full text-2xs text-danger">
+            {speakError}
+          </p>
+        ) : null}
         {!isStreaming && onToggleReaction ? (
           <MessageReactionsBar
             reactions={message.reactions}
             align="start"
             assistantLabel={assistantDisplayName}
             onToggle={handleToggleReaction}
-          />
-        ) : null}
-        {!containsActionCard && message.text?.trim() && !isStreaming ? (
-          <AssistantMessageFooter
-            text={message.text}
-            sourceLabel={displayName}
-            quoteActor={isRouter ? 'assistant' : 'agent'}
-            messageId={message.id}
-            activeUserEmojis={userReactedEmojis}
-            onReact={onToggleReaction ? handleToggleReaction : undefined}
           />
         ) : null}
       </div>
@@ -1175,12 +1243,14 @@ export interface UserMessageBubbleStackProps {
   messageId: string;
   text?: string;
   quoteMeta?: MessageQuoteMeta;
+  inlineQuotes?: readonly MessageInlineQuote[];
   attachments?: readonly ChatAttachmentRef[];
   userDisplayName: string;
   assistantDisplayName: string;
   forceExpand?: boolean;
   jumpTargetMessageId?: string;
   onJumpToMessage?: (messageId: string) => void;
+  sideActions?: ReactNode;
 }
 
 export const UserMessageBubbleStack = memo(function UserMessageBubbleStack({
@@ -1188,12 +1258,14 @@ export const UserMessageBubbleStack = memo(function UserMessageBubbleStack({
   messageId,
   text,
   quoteMeta,
+  inlineQuotes,
   attachments,
   userDisplayName,
   assistantDisplayName,
   forceExpand = false,
   jumpTargetMessageId,
   onJumpToMessage,
+  sideActions,
 }: UserMessageBubbleStackProps) {
   const { t } = useTranslation();
   const parsed = useMemo(
@@ -1235,6 +1307,37 @@ export const UserMessageBubbleStack = memo(function UserMessageBubbleStack({
   const hasAttachments = Boolean(attachments?.length);
   const hasMainBubble = hasBody || hasAttachments || !parsed.quote;
 
+  const quoteBlock = parsed.quote ? (
+    <blockquote
+      data-testid="user-message-quote"
+      data-stacked={hasMainBubble ? 'true' : 'false'}
+      data-jumpable={isJumpable ? 'true' : undefined}
+      data-translatable="true"
+      data-quotable="true"
+      data-quote-source={quoteSourceAttr}
+      data-quote-actor={quoteActor}
+      data-quote-message-id={quoteMeta?.messageId}
+      title={isJumpable ? undefined : parsed.quote}
+      className="buddy-reply-quote-bubble"
+    >
+      {isJumpable ? (
+        <button
+          type="button"
+          data-testid="user-message-quote-jump"
+          data-allow-selection-actions="true"
+          aria-description={t('chat.quoteReplyHeader.jumpToOriginal')}
+          title={parsed.quote}
+          onClick={handleJumpToQuote}
+          className="buddy-reply-quote-trigger"
+        >
+          <span className="buddy-reply-quote-clamp">{quotePreview}</span>
+        </button>
+      ) : (
+        <div className="buddy-reply-quote-clamp">{quotePreview}</div>
+      )}
+    </blockquote>
+  ) : null;
+
   return (
     <div data-message-body="true" className="flex w-full min-w-0 max-w-full flex-col items-end">
       {parsed.quote ? (
@@ -1247,55 +1350,46 @@ export const UserMessageBubbleStack = memo(function UserMessageBubbleStack({
             <Reply className="size-3 shrink-0" strokeWidth={2} aria-hidden="true" />
             <span>{replyCaption}</span>
           </div>
-          <blockquote
-            data-testid="user-message-quote"
-            data-stacked={hasMainBubble ? 'true' : 'false'}
-            data-jumpable={isJumpable ? 'true' : undefined}
-            data-translatable="true"
-            data-quotable="true"
-            data-quote-source={quoteSourceAttr}
-            data-quote-actor={quoteActor}
-            data-quote-message-id={quoteMeta?.messageId}
-            title={isJumpable ? undefined : parsed.quote}
-            className="buddy-reply-quote-bubble"
-          >
-            {isJumpable ? (
-              <button
-                type="button"
-                data-testid="user-message-quote-jump"
-                data-allow-selection-actions="true"
-                aria-description={t('chat.quoteReplyHeader.jumpToOriginal')}
-                title={parsed.quote}
-                onClick={handleJumpToQuote}
-                className="buddy-reply-quote-trigger"
-              >
-                <span className="buddy-reply-quote-clamp">{quotePreview}</span>
-              </button>
-            ) : (
-              <div className="buddy-reply-quote-clamp">{quotePreview}</div>
-            )}
-          </blockquote>
+          {hasMainBubble ? (
+            quoteBlock
+          ) : (
+            <div
+              data-quote-only="true"
+              className="buddy-user-row flex w-full min-w-0 max-w-full items-end justify-end gap-1.5"
+            >
+              {sideActions}
+              {quoteBlock}
+            </div>
+          )}
         </>
       ) : null}
       {hasMainBubble ? (
         <div
           data-has-quote={parsed.quote ? 'true' : undefined}
-          className="buddy-user-bubble min-w-0 max-w-[min(82%,560px)] rounded-[20px] rounded-br-[6px] px-4 py-2.5 text-[14.5px] leading-[1.62] break-words"
+          className="buddy-user-row flex w-full min-w-0 max-w-full items-end justify-end gap-1.5"
         >
-          {hasBody ? (
-            <UserMessageText
-              text={parsed.body}
-              quoteSource={userDisplayName}
-              quoteActor="user"
-              quoteMessageId={messageId}
-              forceExpand={forceExpand}
+          {sideActions}
+          <div
+            data-has-quote={parsed.quote ? 'true' : undefined}
+            className="buddy-user-bubble min-w-0 max-w-[min(calc(100%-5.5rem),82%,560px)] rounded-[20px] rounded-br-[6px] px-4 py-2.5 text-[14.5px] leading-[1.62] break-words"
+          >
+            {hasBody ? (
+              <UserMessageText
+                text={parsed.body}
+                inlineQuotes={inlineQuotes}
+                quoteSource={userDisplayName}
+                quoteActor="user"
+                quoteMessageId={messageId}
+                forceExpand={forceExpand}
+                onJumpToMessage={onJumpToMessage}
+              />
+            ) : null}
+            <AttachmentList
+              conversationId={conversationId}
+              messageId={messageId}
+              attachments={attachments}
             />
-          ) : null}
-          <AttachmentList
-            conversationId={conversationId}
-            messageId={messageId}
-            attachments={attachments}
-          />
+          </div>
         </div>
       ) : null}
     </div>
@@ -1308,20 +1402,29 @@ function hasLikelyLongUserText(text: string): boolean {
 
 const UserMessageText = memo(function UserMessageText({
   text,
+  inlineQuotes,
   quoteSource,
   quoteActor,
   quoteMessageId,
   forceExpand = false,
+  onJumpToMessage,
 }: {
   text: string;
+  inlineQuotes?: readonly MessageInlineQuote[];
   quoteSource?: string;
   quoteActor?: MessageQuoteActor;
   quoteMessageId?: string;
   forceExpand?: boolean;
+  onJumpToMessage?: (messageId: string) => void;
 }) {
+  const { t } = useTranslation();
   const contentRef = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(forceExpand);
   const [isLong, setIsLong] = useState(() => hasLikelyLongUserText(text));
+  const bodySegments = useMemo(
+    () => splitBodyWithInlineQuotes(text, inlineQuotes),
+    [inlineQuotes, text],
+  );
 
   useEffect(() => {
     if (forceExpand) {
@@ -1341,7 +1444,18 @@ const UserMessageText = memo(function UserMessageText({
     const observer = new ResizeObserver(measure);
     observer.observe(content);
     return () => observer.disconnect();
-  }, [text]);
+  }, [text, inlineQuotes]);
+
+  const handleJumpInlineQuote = useCallback(
+    (targetId: string) => {
+      if (!onJumpToMessage) return;
+      const selected =
+        typeof window !== 'undefined' ? window.getSelection()?.toString().trim() : '';
+      if (selected) return;
+      onJumpToMessage(targetId);
+    },
+    [onJumpToMessage],
+  );
 
   return (
     <>
@@ -1355,7 +1469,58 @@ const UserMessageText = memo(function UserMessageText({
           data-quote-message-id={quoteMessageId}
           className={`min-w-0 w-full max-w-[42em] whitespace-pre-wrap [overflow-wrap:anywhere] ${isLong && !expanded ? 'max-h-48 overflow-hidden' : ''}`}
         >
-          <RichText text={text} />
+          {bodySegments.map((segment, index) => {
+            if (segment.kind === 'text') {
+              return <RichText key={`t-${index}`} text={segment.value} />;
+            }
+            const item = segment.quote;
+            const preview = formatQuotePreview(item.text);
+            const fullTitle = item.sourceLabel
+              ? `${t('chat.quoteTray.fromSource', { source: item.sourceLabel })}: ${item.text}`
+              : item.text;
+            const targetId =
+              item.messageId?.trim() && item.messageId.trim() !== quoteMessageId
+                ? item.messageId.trim()
+                : undefined;
+            const content = (
+              <>
+                <span className="buddy-sent-inline-quote-icon" aria-hidden="true">
+                  <MessageCircleMore className="size-3" strokeWidth={1.9} />
+                </span>
+                <span className="buddy-inline-quote-chip-text">
+                  <span className="buddy-quote-mark" aria-hidden="true">“</span>
+                  <span className="buddy-inline-quote-chip-snippet">{preview}</span>
+                  <span className="buddy-quote-mark" aria-hidden="true">”</span>
+                </span>
+              </>
+            );
+            if (targetId && onJumpToMessage) {
+              return (
+                <button
+                  key={`iq-${index}-${item.start}`}
+                  type="button"
+                  data-testid="user-inline-quote-jump"
+                  data-allow-selection-actions="true"
+                  aria-description={t('chat.quoteReplyHeader.jumpToOriginal')}
+                  title={fullTitle}
+                  onClick={() => handleJumpInlineQuote(targetId)}
+                  className="buddy-sent-inline-quote buddy-sent-inline-quote-jumpable"
+                >
+                  {content}
+                </button>
+              );
+            }
+            return (
+              <span
+                key={`iq-${index}-${item.start}`}
+                data-testid="user-inline-quote"
+                title={fullTitle}
+                className="buddy-sent-inline-quote"
+              >
+                {content}
+              </span>
+            );
+          })}
         </div>
         {isLong && !expanded ? (
           <div
@@ -1440,56 +1605,102 @@ const AttachmentList = memo(function AttachmentList({
   );
 });
 
-const UserMessageFooter = memo(function UserMessageFooter({
+const UserMessageActions = memo(function UserMessageActions({
   text,
+  quoteText,
+  sourceLabel,
+  messageId,
   activeUserEmojis,
   onReact,
 }: {
   text?: string;
+  quoteText?: string;
+  sourceLabel?: string;
+  messageId?: string;
   activeUserEmojis?: ReadonlySet<string>;
   onReact?: (emoji: string) => void;
 }) {
   const { t } = useTranslation();
+  const toolbarRef = useRef<HTMLDivElement>(null);
   const { state, announcement, triggerCopy } = useCopyFeedback(
     t('chat.entity.copied'),
     t('chat.entity.copyFailed'),
   );
+  useToolbarFocusgroupFallback(
+    toolbarRef,
+    `${Boolean(text)}:${Boolean(quoteText)}:${Boolean(onReact)}`,
+  );
 
   return (
-    <div className="buddy-message-actions pointer-events-none mt-1 flex h-6 items-center justify-end gap-1 opacity-0 transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
-      {onReact ? (
-        <ReactionPickerTrigger
-          align="end"
-          activeUserEmojis={activeUserEmojis}
-          onSelect={onReact}
-        />
-      ) : null}
-      {text ? (
-        <button
-          type="button"
-          onClick={() => void triggerCopy(text)}
-          data-copied={state === 'copied' ? '' : undefined}
-          aria-label={t('chat.copyMessage')}
-          title={t(state === 'copied' ? 'chat.entity.copied' : 'chat.copyMessage')}
-          className="inline-flex size-6 items-center justify-center rounded-md text-ink-quaternary transition-colors hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
-        >
-          {state === 'copied' ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
-        </button>
-      ) : null}
+    <>
+      <div
+        ref={toolbarRef}
+        role="toolbar"
+        aria-label={t('chat.messageActions')}
+        data-search-ignore="true"
+        data-testid="user-message-actions"
+        {...FOCUSGROUP_TOOLBAR_ATTR}
+        className="buddy-message-actions buddy-message-actions-user"
+      >
+        {text ? (
+          <button
+            type="button"
+            onClick={() => void triggerCopy(text)}
+            data-copied={state === 'copied' ? '' : undefined}
+            aria-label={t('chat.copyMessage')}
+            title={t(state === 'copied' ? 'chat.entity.copied' : 'chat.copyMessage')}
+            className="buddy-message-action-btn"
+          >
+            {state === 'copied' ? (
+              <Check className="size-3.5 text-success" aria-hidden="true" />
+            ) : (
+              <Copy className="size-3.5" aria-hidden="true" />
+            )}
+          </button>
+        ) : null}
+        {quoteText ? (
+          <button
+            type="button"
+            onClick={() =>
+              emitBuddySignal({
+                kind: 'quote',
+                mode: 'reply',
+                text: quoteText,
+                ...(sourceLabel ? { sourceLabel } : {}),
+                actor: 'user',
+                ...(messageId ? { messageId } : {}),
+              })
+            }
+            aria-label={t('chat.quoteReply')}
+            title={t('chat.quoteReply')}
+            className="buddy-message-action-btn"
+          >
+            <Quote className="size-3.5 -scale-x-100" aria-hidden="true" />
+          </button>
+        ) : null}
+        {onReact ? (
+          <ReactionPickerTrigger
+            align="end"
+            activeUserEmojis={activeUserEmojis}
+            onSelect={onReact}
+          />
+        ) : null}
+      </div>
       <span className="sr-only" role="status">
         {announcement}
       </span>
-    </div>
+    </>
   );
 });
 
-const AssistantMessageFooter = memo(function AssistantMessageFooter({
+const AssistantMessageActions = memo(function AssistantMessageActions({
   text,
   sourceLabel,
   quoteActor,
   messageId,
   activeUserEmojis,
   onReact,
+  onSpeakError,
 }: {
   text: string;
   sourceLabel?: string;
@@ -1497,54 +1708,72 @@ const AssistantMessageFooter = memo(function AssistantMessageFooter({
   messageId?: string;
   activeUserEmojis?: ReadonlySet<string>;
   onReact?: (emoji: string) => void;
+  onSpeakError: (error: string | null) => void;
 }) {
   const { t } = useTranslation();
+  const toolbarRef = useRef<HTMLDivElement>(null);
   const { state, announcement, triggerCopy } = useCopyFeedback(
     t('chat.responseCopied'),
     t('chat.entity.copyFailed'),
   );
+  useToolbarFocusgroupFallback(toolbarRef, Boolean(onReact));
 
   return (
-    <div className="buddy-message-actions pointer-events-none mt-1.5 flex h-6 w-full items-center justify-start gap-1 opacity-0 transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
-      <button
-        type="button"
-        onClick={() => void triggerCopy(text)}
-        data-copied={state === 'copied' ? '' : undefined}
-        aria-label={t(state === 'copied' ? 'chat.responseCopied' : 'chat.copyResponse')}
-        title={t(state === 'copied' ? 'chat.responseCopied' : 'chat.copyResponse')}
-        className="inline-flex size-6 items-center justify-center rounded-md text-ink-quaternary transition-colors hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+    <>
+      <div
+        ref={toolbarRef}
+        role="toolbar"
+        aria-label={t('chat.messageActions')}
+        data-search-ignore="true"
+        data-testid="assistant-message-actions"
+        {...FOCUSGROUP_TOOLBAR_ATTR}
+        className="buddy-message-actions buddy-message-actions-agent"
       >
-        {state === 'copied' ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
-      </button>
-      <button
-        type="button"
-        onClick={() =>
-          emitBuddySignal({
-            kind: 'quote',
-            text,
-            ...(sourceLabel ? { sourceLabel } : {}),
-            ...(quoteActor ? { actor: quoteActor } : {}),
-            ...(messageId ? { messageId } : {}),
-          })
-        }
-        aria-label={t('chat.quoteReply')}
-        title={t('chat.quoteReply')}
-        className="inline-flex size-6 items-center justify-center rounded-md text-ink-quaternary transition-colors hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
-      >
-        <Quote className="size-3.5" />
-      </button>
-      <SpeakButton text={text} />
-      {onReact ? (
-        <ReactionPickerTrigger
-          align="start"
-          activeUserEmojis={activeUserEmojis}
-          onSelect={onReact}
-        />
-      ) : null}
+        <button
+          type="button"
+          onClick={() => void triggerCopy(text)}
+          data-copied={state === 'copied' ? '' : undefined}
+          aria-label={t('chat.copyResponse')}
+          title={t(state === 'copied' ? 'chat.responseCopied' : 'chat.copyResponse')}
+          className="buddy-message-action-btn"
+        >
+          {state === 'copied' ? (
+            <Check className="size-3.5 text-success" aria-hidden="true" />
+          ) : (
+            <Copy className="size-3.5" aria-hidden="true" />
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            emitBuddySignal({
+              kind: 'quote',
+              mode: 'reply',
+              text,
+              ...(sourceLabel ? { sourceLabel } : {}),
+              ...(quoteActor ? { actor: quoteActor } : {}),
+              ...(messageId ? { messageId } : {}),
+            })
+          }
+          aria-label={t('chat.quoteReply')}
+          title={t('chat.quoteReply')}
+          className="buddy-message-action-btn"
+        >
+          <Quote className="size-3.5" aria-hidden="true" />
+        </button>
+        <SpeakButton text={text} onError={onSpeakError} />
+        {onReact ? (
+          <ReactionPickerTrigger
+            align="start"
+            activeUserEmojis={activeUserEmojis}
+            onSelect={onReact}
+          />
+        ) : null}
+      </div>
       <span className="sr-only" role="status">
         {announcement}
       </span>
-    </div>
+    </>
   );
 });
 

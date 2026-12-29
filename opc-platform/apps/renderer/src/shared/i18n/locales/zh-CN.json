@@ -160,6 +160,7 @@
     "responseCopied": "回复已复制",
     "copyMessage": "复制消息",
     "quoteReply": "引用回复",
+    "messageActions": "消息操作",
     "reactions": {
       "groupLabel": "消息表情回应",
       "add": "添加表情回应",

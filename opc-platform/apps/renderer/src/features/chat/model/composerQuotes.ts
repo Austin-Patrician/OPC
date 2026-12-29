@@ -1,15 +1,23 @@
-import type { MessageQuoteActor, MessageQuoteMeta } from '@opc/shared/domain';
+import type { MessageInlineQuote, MessageQuoteActor, MessageQuoteMeta } from '@opc/shared/domain';
 import {
+  MAX_MESSAGE_INLINE_QUOTES,
   extractLeadingQuote,
   formatQuotePreview,
+  normalizeMessageInlineQuotes,
   resolveQuotedMessageTarget,
+  splitBodyWithInlineQuotes,
+  type BodyInlineSegment,
   type ParsedQuotedMessage,
 } from '@opc/shared/quotes';
 
 export {
+  MAX_MESSAGE_INLINE_QUOTES,
   extractLeadingQuote,
   formatQuotePreview,
+  normalizeMessageInlineQuotes,
   resolveQuotedMessageTarget,
+  splitBodyWithInlineQuotes,
+  type BodyInlineSegment,
   type ParsedQuotedMessage,
 };
 
@@ -137,6 +145,59 @@ export function formatQuoteAsMarkdown(text: string): string {
     .split('\n')
     .map((line) => (line.length > 0 ? `> ${line}` : '>'))
     .join('\n');
+}
+
+/** Formats an inline selection quote chip into natural quoted text inside the message body. */
+export function formatInlineQuoteToken(text: string): string {
+  const preview = formatQuotePreview(text);
+  return preview ? `“${preview}”` : '';
+}
+
+/**
+ * Trims surrounding whitespace on the composed message body and shifts all
+ * inline quote offsets by the exact number of trimmed leading characters.
+ */
+export function finalizeInlineDraft(
+  rawBodyText: string,
+  rawInlineQuotes: readonly MessageInlineQuote[],
+): { bodyText: string; inlineQuotes?: MessageInlineQuote[] } {
+  const trimmedStart = rawBodyText.trimStart();
+  const leadingTrim = rawBodyText.length - trimmedStart.length;
+  const bodyText = trimmedStart.trimEnd();
+  if (!bodyText || rawInlineQuotes.length === 0) {
+    return { bodyText };
+  }
+
+  const shifted = rawInlineQuotes
+    .map((quote) => ({
+      ...quote,
+      start: quote.start - leadingTrim,
+      end: quote.end - leadingTrim,
+    }))
+    .filter((quote) => quote.start >= 0 && quote.end <= bodyText.length && quote.end > quote.start);
+
+  const inlineQuotes = normalizeMessageInlineQuotes(shifted, bodyText.length);
+  return inlineQuotes ? { bodyText, inlineQuotes } : { bodyText };
+}
+
+/** Composes an optional top reply quote, inline selection chips, and user body text into one outbound payload. */
+export function composeMessageWithQuotes(
+  replyQuote: ComposerQuoteItem | null,
+  rawBodyText: string,
+  rawInlineQuotes: readonly MessageInlineQuote[] = [],
+): {
+  text: string;
+  quoteMeta?: MessageQuoteMeta;
+  inlineQuotes?: MessageInlineQuote[];
+} {
+  const { bodyText, inlineQuotes } = finalizeInlineDraft(rawBodyText, rawInlineQuotes);
+  const text = composeMessageWithQuote(replyQuote, bodyText);
+  const quoteMeta = toMessageQuoteMeta(replyQuote);
+  return {
+    text,
+    ...(quoteMeta ? { quoteMeta } : {}),
+    ...(inlineQuotes ? { inlineQuotes } : {}),
+  };
 }
 
 /** Composes the optional attached quote and the user's question into one outbound message. */

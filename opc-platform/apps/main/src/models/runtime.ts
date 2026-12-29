@@ -107,7 +107,8 @@ const REASONING_FAMILY_PATTERNS = [
   /^o[134](?:[.-]|$)/i,
   /^grok-4(?:[.-]|$)/i,
   /^claude-(?:opus|sonnet|haiku|fable)-[45](?:[.-]|$)/i,
-  /^gemini-(?:2\.5|3|4)(?:[.-]|$)/i,
+  /^gemini-(?:2\.5|3|4|helium|argon|carbon|neon|hydrogen)(?:[.-]|$)/i,
+  /^mistral-5(?:[.-]|$)/i,
 ] as const;
 
 /**

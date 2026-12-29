@@ -13,6 +13,7 @@ import type {
   WorkThread,
 } from '@opc/shared/domain';
 import { MAX_CHAT_ATTACHMENTS_PER_MESSAGE, MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENT_TOTAL_BYTES } from '@opc/shared/domain';
+import { extractLeadingQuote, normalizeMessageInlineQuotes } from '@opc/shared/quotes';
 import type {
   AndroidApkReleaseInfo,
   AppInfo,
@@ -236,11 +237,16 @@ export class CoreRpcRouter {
         if (clientMessageId && this.checkAndRecordClientMessage(ctx.deviceId, clientMessageId)) {
           return { ok: true, deduplicated: true };
         }
+        const inlineQuotes = normalizeMessageInlineQuotes(
+          p.inlineQuotes,
+          extractLeadingQuote(text).body.length,
+        );
         const input: SendMessageInput = {
           conversationId,
           text,
           ...(attachments && attachments.length > 0 ? { attachments } : {}),
           ...(quoteMeta ? { quoteMeta } : {}),
+          ...(inlineQuotes ? { inlineQuotes } : {}),
         };
         this.deps.chat.sendMessage(input);
         return { ok: true };

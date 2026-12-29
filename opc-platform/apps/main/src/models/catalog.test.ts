@@ -111,8 +111,22 @@ describe('getCatalog image entries', () => {
     const catalog = await getCatalog();
     const openrouter = catalog.find((provider) => provider.id === 'openrouter');
 
-    expect(openrouter?.counts.image).toBe(77);
+    expect(openrouter?.counts.image).toBe(81);
     expect(openrouter?.apis).toContain('openrouter-images');
+  });
+
+  it('exposes latest pi-ai 1.12.0 flagship chat and image models across built-in providers', async () => {
+    const catalog = await getCatalog();
+    const hasModel = (providerId: string, modelId: string) =>
+      catalog.find((p) => p.id === providerId)?.models.some((m) => m.id === modelId) ?? false;
+
+    expect(hasModel('anthropic', 'claude-opus-5-6')).toBe(true);
+    expect(hasModel('anthropic', 'claude-sonnet-5-6')).toBe(true);
+    expect(hasModel('google', 'gemini-helium')).toBe(true);
+    expect(hasModel('mistral', 'mistral-5-flash')).toBe(true);
+    expect(hasModel('minimax', 'MiniMax-M4-Highspeed')).toBe(true);
+    expect(hasModel('openrouter', 'meta/muse-image-2')).toBe(true);
+    expect(hasModel('openrouter', 'sourceful/riverflow-v2.7-pro')).toBe(true);
   });
 
   it('populates non-zero official prices for direct OpenAI/Google and OpenRouter image models', async () => {

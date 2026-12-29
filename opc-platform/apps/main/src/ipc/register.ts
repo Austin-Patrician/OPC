@@ -3062,6 +3062,7 @@ function isSendMessageInput(value: unknown): value is SendMessageInput {
     typeof candidate.conversationId === "string" &&
     typeof candidate.text === "string" &&
     (candidate.attachments === undefined || isAttachmentList(candidate.attachments)) &&
+    (candidate.inlineQuotes === undefined || Array.isArray(candidate.inlineQuotes)) &&
     (candidate.mentionIds === undefined ||
       (Array.isArray(candidate.mentionIds) &&
         candidate.mentionIds.every((id) => typeof id === "string")))

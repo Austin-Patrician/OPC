@@ -1,6 +1,119 @@
+import type { MessageInlineQuote, MessageQuoteActor } from './domain';
+
 export interface ParsedQuotedMessage {
   quote: string | null;
   body: string;
+}
+
+export const MAX_MESSAGE_INLINE_QUOTES = 20;
+export const MAX_INLINE_QUOTE_TEXT_CHARS = 1200;
+
+export type BodyInlineSegment =
+  | { kind: 'text'; value: string }
+  | { kind: 'inline-quote'; quote: MessageInlineQuote; raw: string };
+
+function isValidQuoteActor(value: unknown): value is MessageQuoteActor {
+  return value === 'assistant' || value === 'user' || value === 'agent';
+}
+
+/**
+ * Validates, clips, sorts, and de-overlaps inline selection quote spans.
+ * Safe to invoke on untrusted IPC/RPC payloads and persisted messages.
+ */
+export function normalizeMessageInlineQuotes(
+  raw: unknown,
+  bodyLength?: number,
+): MessageInlineQuote[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+
+  const candidates: MessageInlineQuote[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as Record<string, unknown>;
+    const start = item.start;
+    const end = item.end;
+    if (
+      typeof start !== 'number' ||
+      typeof end !== 'number' ||
+      !Number.isInteger(start) ||
+      !Number.isInteger(end) ||
+      start < 0 ||
+      end <= start
+    ) {
+      continue;
+    }
+    if (bodyLength !== undefined && end > bodyLength) continue;
+    if (typeof item.text !== 'string') continue;
+    const cleanText = item.text.replace(/\r\n?/g, '\n').trim();
+    if (!cleanText) continue;
+    const clippedText =
+      Array.from(cleanText).length > MAX_INLINE_QUOTE_TEXT_CHARS
+        ? `${Array.from(cleanText).slice(0, MAX_INLINE_QUOTE_TEXT_CHARS).join('').trimEnd()}…`
+        : cleanText;
+    const sourceLabel =
+      typeof item.sourceLabel === 'string' && item.sourceLabel.trim()
+        ? item.sourceLabel.trim().slice(0, 80)
+        : undefined;
+    const messageId =
+      typeof item.messageId === 'string' && item.messageId.trim()
+        ? item.messageId.trim().slice(0, 120)
+        : undefined;
+
+    candidates.push({
+      start,
+      end,
+      text: clippedText,
+      ...(isValidQuoteActor(item.actor) ? { actor: item.actor } : {}),
+      ...(sourceLabel ? { sourceLabel } : {}),
+      ...(messageId ? { messageId } : {}),
+    });
+    if (candidates.length >= MAX_MESSAGE_INLINE_QUOTES) break;
+  }
+
+  if (candidates.length === 0) return undefined;
+
+  candidates.sort((a, b) => a.start - b.start || a.end - b.end);
+  const resolved: MessageInlineQuote[] = [];
+  let cursor = 0;
+  for (const item of candidates) {
+    if (item.start < cursor) continue;
+    resolved.push(item);
+    cursor = item.end;
+  }
+  return resolved.length > 0 ? resolved : undefined;
+}
+
+/**
+ * Splits a user message body into alternating plain-text chunks and validated
+ * inline selection-quote chips without dropping or duplicating any characters.
+ */
+export function splitBodyWithInlineQuotes(
+  body: string,
+  inlineQuotes?: readonly MessageInlineQuote[],
+): BodyInlineSegment[] {
+  if (!body) return [];
+  const valid = normalizeMessageInlineQuotes(inlineQuotes, body.length);
+  if (!valid || valid.length === 0) {
+    return [{ kind: 'text', value: body }];
+  }
+
+  const segments: BodyInlineSegment[] = [];
+  let cursor = 0;
+  for (const quote of valid) {
+    if (quote.start > cursor) {
+      segments.push({ kind: 'text', value: body.slice(cursor, quote.start) });
+    }
+    segments.push({
+      kind: 'inline-quote',
+      quote,
+      raw: body.slice(quote.start, quote.end),
+    });
+    cursor = quote.end;
+  }
+  if (cursor < body.length) {
+    segments.push({ kind: 'text', value: body.slice(cursor) });
+  }
+  return segments;
 }
 
 export interface QuoteLookupMessage {

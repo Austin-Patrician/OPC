@@ -160,6 +160,7 @@
     "responseCopied": "Response copied",
     "copyMessage": "Copy message",
     "quoteReply": "Quote reply",
+    "messageActions": "Message actions",
     "reactions": {
       "groupLabel": "Message reactions",
       "add": "Add reaction",

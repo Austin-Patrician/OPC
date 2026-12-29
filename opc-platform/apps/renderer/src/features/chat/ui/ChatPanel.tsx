@@ -3,7 +3,7 @@ import { ArrowRight, Compass, Layers, Lightbulb, ListChecks } from 'lucide-react
 import { useTranslation } from 'react-i18next';
 import type { Agent } from '@/entities/agent/model/types';
 import type { Conversation } from '@/entities/conversation/model/types';
-import { Composer } from './Composer';
+import { Composer, type ComposerHistoryEntry } from './Composer';
 import { MessageStream } from './MessageStream';
 import {
   INITIAL_FIRST_ITEM_INDEX,
@@ -25,7 +25,7 @@ import { getFestivalThemePreset } from '@/shared/theme/presets';
 import { useResolvedFestivalTheme } from '@/shared/theme/useResolvedFestivalTheme';
 import { BuddyMark } from '@/shared/ui/BuddyMark';
 import { subscribeShortcutCommand } from '@/shared/shortcuts/shortcutEvents';
-import type { ChatAttachmentRef, MessageQuoteMeta } from '@opc/shared/domain';
+import type { ChatAttachmentRef, MessageInlineQuote, MessageQuoteMeta } from '@opc/shared/domain';
 import { applyMessageReactionChange } from '@opc/shared/reactions';
 import type { AssistantActivityPhase, ChatMessagePage, ChatSearchResult } from '@opc/shared/ipc';
 
@@ -48,6 +48,7 @@ interface ChatPanelProps {
     mentionIds: string[],
     attachments?: ChatAttachmentRef[],
     quoteMeta?: MessageQuoteMeta,
+    inlineQuotes?: MessageInlineQuote[],
   ) => void;
   onToggleReaction?: (messageId: string, emoji: string) => void;
 }
@@ -357,9 +358,10 @@ export function ChatPanel({
       mentionIds: string[],
       attachments?: ChatAttachmentRef[],
       quoteMeta?: MessageQuoteMeta,
+      inlineQuotes?: MessageInlineQuote[],
     ) => {
       handleClearJump();
-      onSend(text, mentionIds, attachments, quoteMeta);
+      onSend(text, mentionIds, attachments, quoteMeta, inlineQuotes);
     },
     [handleClearJump, onSend],
   );
@@ -400,15 +402,31 @@ export function ChatPanel({
   // Newest first; the composer walks it backwards on ArrowUp / ArrowDown.
   // Keep a stable array reference across assistant streaming updates so memoized
   // `Composer` never re-renders while the assistant streams tokens.
-  const sentHistoryRef = useRef<readonly string[]>([]);
+  const sentHistoryRef = useRef<readonly ComposerHistoryEntry[]>([]);
   const sentHistory = useMemo(() => {
-    const next = streamState.messages
+    const next: ComposerHistoryEntry[] = streamState.messages
       .flatMap((message) =>
-        message.senderId === 'user' && message.kind === 'text' && message.text?.trim() ? [message.text] : [],
+        message.senderId === 'user' && message.kind === 'text' && message.text?.trim()
+          ? [
+              {
+                text: message.text,
+                ...(message.quoteMeta ? { quoteMeta: message.quoteMeta } : {}),
+                ...(message.inlineQuotes?.length ? { inlineQuotes: message.inlineQuotes } : {}),
+              },
+            ]
+          : [],
       )
       .reverse();
     const prev = sentHistoryRef.current;
-    if (prev.length === next.length && prev.every((entry, idx) => entry === next[idx])) {
+    if (
+      prev.length === next.length &&
+      prev.every(
+        (entry, idx) =>
+          entry.text === next[idx]?.text &&
+          entry.quoteMeta?.messageId === next[idx]?.quoteMeta?.messageId &&
+          (entry.inlineQuotes?.length ?? 0) === (next[idx]?.inlineQuotes?.length ?? 0),
+      )
+    ) {
       return prev;
     }
     sentHistoryRef.current = next;

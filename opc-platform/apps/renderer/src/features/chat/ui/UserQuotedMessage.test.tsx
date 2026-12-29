@@ -146,4 +146,33 @@ describe('UserMessageBubbleStack (Muse stacked quote UI)', () => {
     expect(nonJumpable).not.toContain('data-jumpable="true"');
     expect(nonJumpable).not.toContain('data-testid="user-message-quote-jump"');
   });
+
+  it('renders multiple inline selection quote chips inside the user bubble and coexists with a top reply quote', () => {
+    const body = '对比 “写，告诉我它指” 和 “第二段重点” 怎么理解';
+    const s1 = body.indexOf('“写，告诉我它指”');
+    const e1 = s1 + '“写，告诉我它指”'.length;
+    const s2 = body.indexOf('“第二段重点”');
+    const e2 = s2 + '“第二段重点”'.length;
+
+    const html = renderStack({
+      text: `> 顶部的整条消息引用\n\n${body}`,
+      quoteMeta: { actor: 'assistant', messageId: 'msg-top' },
+      inlineQuotes: [
+        { start: s1, end: e1, text: '写，告诉我它指', actor: 'assistant', sourceLabel: '小助', messageId: 'msg-a1' },
+        { start: s2, end: e2, text: '第二段重点', actor: 'assistant', sourceLabel: '小助' },
+      ],
+      onJumpToMessage: () => {},
+    });
+
+    expect(html).toContain('data-testid="user-reply-caption"');
+    expect(html).toContain('data-testid="user-message-quote"');
+    // Chip 1 has messageId -> renders as jumpable button; chip 2 has no messageId -> static inline chip.
+    expect(html).toContain('data-testid="user-inline-quote-jump"');
+    expect(html).toContain('data-testid="user-inline-quote"');
+    expect(html).toContain('buddy-sent-inline-quote');
+    expect(html).toContain('写，告诉我它指');
+    expect(html).toContain('第二段重点');
+    expect(html).toContain('对比 ');
+    expect(html).toContain(' 怎么理解');
+  });
 });

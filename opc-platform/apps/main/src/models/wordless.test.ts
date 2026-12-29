@@ -79,8 +79,11 @@ describe('wordless baseUrl protocol adaptation', () => {
   it('assigns native chat protocols by model family on Wordless catalog models', () => {
     const provider = buildWordlessCatalogProvider();
     const apiOf = (id: string) => provider.models.find((model) => model.id === id)?.api;
+    expect(apiOf('claude-opus-5-6')).toBe('anthropic-messages');
+    expect(apiOf('claude-sonnet-5-6')).toBe('anthropic-messages');
     expect(apiOf('claude-opus-5-5')).toBe('anthropic-messages');
     expect(apiOf('claude-sonnet-4-6')).toBe('anthropic-messages');
+    expect(apiOf('gemini-helium')).toBe('google-generative-ai');
     expect(apiOf('gemini-4-carbon')).toBe('google-generative-ai');
     expect(apiOf('gemini-4-argon')).toBe('google-generative-ai');
     expect(apiOf('gemini-3.8-flash')).toBe('google-generative-ai');
@@ -89,6 +92,8 @@ describe('wordless baseUrl protocol adaptation', () => {
     expect(apiOf('gpt-6.3-astra')).toBe('openai-completions');
     expect(apiOf('gpt-6.2-sol')).toBe('openai-completions');
     expect(apiOf('MiniMax-M4')).toBe('openai-completions');
+    expect(apiOf('MiniMax-M4-Highspeed')).toBe('openai-completions');
+    expect(apiOf('kimi-k3.2-flash')).toBe('openai-completions');
     expect(apiOf('kimi-k3.1-pro')).toBe('openai-completions');
     expect(apiOf('grok-4.7')).toBe('openai-completions');
   });
