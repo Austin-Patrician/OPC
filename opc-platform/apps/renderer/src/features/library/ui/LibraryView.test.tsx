@@ -186,10 +186,24 @@ describe('Desktop LibraryView & NavRail integration', () => {
     expect(zhHtml).toContain('src="opc-media://asset/cover-token"');
     expect(zhHtml).toContain('100%');
     expect(zhHtml).toContain('1 / 2');
-    expect(zhHtml).toContain('>置顶<');
-    expect(zhHtml).toContain('>另存为<');
-    expect(zhHtml).toContain('>用默认应用打开<');
-    expect(zhHtml).toContain('>在文件夹中显示<');
+    expect(zhHtml).toContain('role="toolbar"');
+    expect(zhHtml).toContain('focusgroup="toolbar wrap"');
+    expect(zhHtml).toContain('aria-label="置顶"');
+    expect(zhHtml).toContain('aria-pressed="false"');
+    expect(zhHtml).toContain('aria-label="另存为"');
+    expect(zhHtml).toContain('aria-label="用默认应用打开"');
+    expect(zhHtml).toContain('aria-label="在文件夹中显示"');
+    expect(zhHtml).not.toContain('<span>另存为</span>');
+    expect(zhHtml).not.toContain('<span>用默认应用打开</span>');
+    expect(zhHtml).not.toContain('<span>在文件夹中显示</span>');
+    expect(zhHtml).toContain('popover="hint"');
+    expect(zhHtml).toContain('role="tooltip"');
+    expect(zhHtml).toContain('interestfor=');
+    expect(zhHtml).toContain('aria-describedby=');
+    expect(zhHtml).toContain('固定到产出库顶部，方便随时查看');
+    expect(zhHtml).toContain('导出并保存副本到电脑指定位置');
+    expect(zhHtml).toContain('使用系统默认程序打开此文件');
+    expect(zhHtml).toContain('在文件管理器中定位原文件');
     expect(zhHtml).toContain('aria-label="上一个媒体"');
     expect(zhHtml).toContain('aria-label="下一个媒体"');
     expect(zhHtml).toContain('4 KB');
@@ -210,10 +224,18 @@ describe('Desktop LibraryView & NavRail integration', () => {
         />
       </I18nextProvider>,
     );
-    expect(enHtml).toContain('>Unpin<');
-    expect(enHtml).toContain('>Save as…<');
-    expect(enHtml).toContain('>Open with default app<');
-    expect(enHtml).toContain('>Reveal in folder<');
+    expect(enHtml).toContain('aria-label="Pin"');
+    expect(enHtml).toContain('aria-pressed="true"');
+    expect(enHtml).toContain('Unpin');
+    expect(enHtml).toContain('Pinned at the top — click to unpin');
+    expect(enHtml).toContain('aria-label="Save as…"');
+    expect(enHtml).toContain('Save a copy to a chosen folder');
+    expect(enHtml).toContain('aria-label="Open with default app"');
+    expect(enHtml).toContain('Open this file with your system default app');
+    expect(enHtml).toContain('aria-label="Reveal in folder"');
+    expect(enHtml).toContain('Locate the original file in your file manager');
+    expect(enHtml).not.toContain('<span>Save as…</span>');
+    expect(enHtml).not.toContain('<span>Open with default app</span>');
     expect(enHtml).toContain('aria-label="Previous media"');
     expect(enHtml).toContain('aria-label="Next media"');
     expect(enHtml).toContain('aria-label="Close media preview"');
@@ -293,7 +315,8 @@ describe('Desktop LibraryView & NavRail integration', () => {
       </I18nextProvider>,
     );
     expect(previewWithDelete).toContain('aria-label="移到回收站"');
-    expect(previewWithDelete).toContain('>删除<');
+    expect(previewWithDelete).toContain('移入系统回收站，可随时还原');
+    expect(previewWithDelete).not.toContain('>删除<');
 
     const singleFileTrash = renderToStaticMarkup(
       <I18nextProvider i18n={zh}>

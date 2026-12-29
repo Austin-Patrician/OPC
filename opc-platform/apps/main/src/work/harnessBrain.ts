@@ -39,7 +39,7 @@ import {
   diffTokenDetails,
   readConversationUsage,
 } from './usage';
-import { normalizeWorkspaceRelPath, stageAttachmentsToWorkspaceAsync } from './workspace';
+import { stageAttachmentsToWorkspaceAsync } from './workspace';
 
 /**
  * Stable static Worker execution discipline mounted once in `opc.work`'s system
@@ -48,9 +48,9 @@ import { normalizeWorkspaceRelPath, stageAttachmentsToWorkspaceAsync } from './w
  */
 export const WORKER_ROLE_SECTION = [
   '## 执行体工作规范',
-  '1. **按契约交付**：严格按交付契约目标与输出要求完成工作，不要为了满足系统要求创建无关文件；在同一工作区内可增量迭代并保留先前有用产物。',
+  '1. **工作区私有、成品显式发布**：工作区内的脚本、抓取数据与草稿均为私有工作文件，系统不会自动推送给用户或写入产出库。当交付形式为「文本回答」时，直接把完整、结构清晰的 Markdown 结论写在最终回答里即可，无需创建汇报文档；当需要向用户交付成品文件（PDF/Office/CSV/图片/音视频/独立 HTML/代码工程/用户明确要求的文档等）时，生成后调用 `publish_artifact` 发布最终成品（`generate_image` / `generate_video` / `text_to_speech` 默认 `publish=true` 自动发布，用作 PPT 底图或视频首帧等中间素材时传 `publish=false`）。',
   '2. **离线自检**：用 `bash` 做离线检查（例如 `node --check server.js`）；**不要**启动长驻服务、不要访问网络——沙箱会阻断出网，系统会在沙箱外运行真实验收。',
-  '3. **最短路径直出**：确认无误后立即结束（若要求文本回答，把结论直接写在最终回答里）。声明文件输出时直接写入目标工作区相对路径，大文件/脚本请分步落盘避免单次输出超长截断。已有专用生成工具（`generate_image` / `generate_video` / `text_to_speech`）时，直接一步传入目标工作区相对路径生成；落盘成功后立即结束汇报，不要再 `read` 大图自检，也不要写额外脚本重复核验或格式转换。',
+  '3. **最短路径直出**：确认无误后立即结束。大文件/脚本请分步落盘避免单次输出超长截断；专用生成工具（`generate_image` / `generate_video` / `text_to_speech`）落盘并发布成功后立即结束汇报，不要再 `read` 大图自检，也不要写额外脚本重复核验或格式转换。',
   '4. **工具边界与止损**：可用工具仅限当前已挂载工具（外部 MCP 服务通过 `mcp_discover` / `mcp_call` / `mcp_read_resource` 调用）；严禁用 `bash` 翻查 OPC 程序目录、数据库或扫描本机端口去寻找工具。若缺少所需能力或同一方向连续失败 2 次，立即如实汇报或改换思路，禁止无意义空转。',
   '5. **合并批量调用、禁止串行空转**：彼此独立的多个文件写入（`write`）、生图（`generate_image`）、检索（`web_search({ queries })` / `web_read({ urls })`）或检查命令务必在同一回合并发调用或合并进单个脚本/批量调用，禁止拆成多轮逐个串行；确需视觉自检多页成品（如 PPT/PDF 预览）时，先用脚本把多页拼成 1 张 1600px 宽的 JPEG 拼图再 `read` 1 次，禁止逐页反复 `read` 多张高分辨率 PNG。',
 ].join('\n');
@@ -598,7 +598,7 @@ export class HarnessBrain implements TaskBrain {
         }
       }
       if (isPerfDebugEnabled()) {
-        console.info(
+        console.warn(
           `[perf:worker] task=${task.id} scope=${scopeKey} ` +
             `harnessMs=${harnessReadyMs} prepMs=${submitStartedAt - executeStartedAt} ` +
             `llmLoopMs=${Date.now() - submitStartedAt} tools=${recordedTools}`,
@@ -733,12 +733,11 @@ export function buildPrompt(
 ): string {
   const contract = task.contract ?? {
     objective: task.brief,
-    deliverable: task.deliverableSpec,
-    outputs: [],
+    delivery: task.deliverableSpec?.trim() ? ('files' as const) : ('text' as const),
+    ...(task.deliverableSpec?.trim() ? { expectedFiles: [task.deliverableSpec.trim()] } : {}),
   };
   const objectiveText = contract.objective.trim();
   const briefText = task.brief.trim();
-  const deliverableText = contract.deliverable.trim();
   const lines: string[] = [];
 
   // Place cross-task stable user/workspace standing blocks BEFORE task-specific contract
@@ -753,23 +752,21 @@ export function buildPrompt(
   }
 
   lines.push(
-    `你要完成下面的交付契约。可以自由选择工具、文件和最终回答来完成，不要为了满足系统要求创建无关文件。`,
+    '你要完成下面的任务。',
     '',
     `任务：${task.title}`,
     ...(objectiveText && objectiveText !== briefText ? [`目标：${contract.objective}`] : []),
     ...(briefText ? [`说明：${task.brief}`] : []),
-    ...(deliverableText && deliverableText !== objectiveText && deliverableText !== briefText
-      ? [`交付物：${contract.deliverable}`]
-      : []),
-    '输出：',
+    contract.delivery === 'files'
+      ? '交付形式：文件成品（生成最终成品后调用 publish_artifact 发布）'
+      : '交付形式：文本回答（直接把完整、结构清晰的 Markdown 结论写在最终回答里）',
   );
 
-  for (const output of contract.outputs) {
-    lines.push(
-      output.kind === 'file'
-        ? `- 文件 ${normalizeWorkspaceRelPath(output.path)}：${output.description}`
-        : `- 文本回答：${output.description}`,
-    );
+  if (contract.expectedFiles && contract.expectedFiles.length > 0) {
+    lines.push('期望成品：');
+    for (const item of contract.expectedFiles) {
+      lines.push(`- ${item}`);
+    }
   }
 
   if (contract.attachments?.length) {
@@ -877,8 +874,8 @@ export function buildPrompt(
 export function buildRetryFeedbackPrompt(task: WorkTask, feedback: AcceptanceFeedback): string {
   const contract = task.contract ?? {
     objective: task.brief,
-    deliverable: task.deliverableSpec,
-    outputs: [],
+    delivery: task.deliverableSpec?.trim() ? ('files' as const) : ('text' as const),
+    ...(task.deliverableSpec?.trim() ? { expectedFiles: [task.deliverableSpec.trim()] } : {}),
   };
   const lines = [
     `上一轮（第 ${feedback.attempt} 次尝试）未通过系统验收：${feedback.reason}`,
@@ -889,19 +886,17 @@ export function buildRetryFeedbackPrompt(task: WorkTask, feedback: AcceptanceFee
       '纠偏提醒：上一轮模型思考过长触及输出上限被截断，未调用任何工具。请简短思考，立即调用工具分步写入文件或检查工作区，不要在思考中草拟整篇脚本或内容。',
     );
   }
-  if (contract.outputs.length > 0) {
-    lines.push('', '契约要求最终交付：');
-    for (const output of contract.outputs) {
-      lines.push(
-        output.kind === 'file'
-          ? `- 文件 ${normalizeWorkspaceRelPath(output.path)}：${output.description}`
-          : `- 文本回答：${output.description}`,
-      );
-    }
+  if (contract.delivery === 'files') {
+    lines.push(
+      '',
+      contract.expectedFiles?.length
+        ? `交付形式：文件成品（期望：${contract.expectedFiles.join('、')}），请确认已通过 publish_artifact 发布最终成品。`
+        : '交付形式：文件成品，请确认已通过 publish_artifact 发布最终成品。',
+    );
   }
   if (feedback.existingFiles && feedback.existingFiles.length > 0) {
     lines.push('', `当前工作区已检测到的文件：${feedback.existingFiles.join('、')}`);
-    lines.push('如果最终产物已在上述文件中但路径/文件名与契约不一致，可直接移动或复制到声明路径，无需从头重做。');
+    lines.push('如果最终成品已在上述文件中，直接调用 publish_artifact 发布即可，无需从头重做。');
   }
   if (feedback.evidence.command[0] !== 'opc') {
     lines.push(
@@ -926,8 +921,7 @@ export function buildDeltaPrompt(
 ): string {
   const contract = task.contract ?? {
     objective: task.brief,
-    deliverable: task.deliverableSpec,
-    outputs: [],
+    delivery: 'text' as const,
   };
   const header =
     task.turnMode === 'pivot'
@@ -941,16 +935,14 @@ export function buildDeltaPrompt(
     header,
     '',
     `新指令：${contract.objective}`,
-    ...(contract.deliverable && contract.deliverable !== contract.objective ? [`期望交付：${contract.deliverable}`] : []),
+    contract.delivery === 'files'
+      ? '交付形式：文件成品（生成或更新最终成品后调用 publish_artifact 发布）'
+      : '交付形式：文本回答（直接把完整结论写在最终回答里）',
   );
-  if (contract.outputs.length > 0) {
-    lines.push('更新后的输出要求：');
-    for (const output of contract.outputs) {
-      lines.push(
-        output.kind === 'file'
-          ? `- 文件 ${output.path}：${output.description}`
-          : `- 文本回答：${output.description}`,
-      );
+  if (contract.expectedFiles && contract.expectedFiles.length > 0) {
+    lines.push('期望成品：');
+    for (const item of contract.expectedFiles) {
+      lines.push(`- ${item}`);
     }
   }
   if (contract.attachments?.length) {

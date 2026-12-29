@@ -698,4 +698,32 @@ describe('ModelRuntime.createModels', () => {
       expect(officialClaude.thinkingLevelMap).toEqual(builtinOfficial.thinkingLevelMap);
     }
   });
+
+  it('infers reasoning=true for Wordless catalog and newly released point-version reasoning models without overriding explicit false', async () => {
+    const configs: ProviderConfig[] = [
+      {
+        id: 'wordless',
+        name: 'Wordless',
+        baseUrl: 'https://newapi.example/v1',
+        api: 'openai-completions',
+        isCustom: false,
+        hasKey: true,
+        models: [
+          { id: 'kimi-k3.2-flash', name: 'kimi-k3.2-flash', capability: 'chat', contextWindow: 1_048_576 },
+          { id: 'deepseek-v4.2-flash', name: 'deepseek-v4.2-flash', capability: 'chat', contextWindow: 1_000_000 },
+          { id: 'custom-non-reasoning-v1', name: 'NonReasoning', capability: 'chat', contextWindow: 128_000 },
+          { id: 'kimi-k3.9-explicit-off', name: 'ExplicitOff', capability: 'chat', reasoning: false, contextWindow: 128_000 },
+        ],
+        updatedAt: 0,
+      },
+    ];
+    const repository = { listProviders: () => configs } as unknown as ModelConfigRepository;
+    const runtime = new ModelRuntime(repository, () => 'wordless-key');
+    const models = await runtime.createModels();
+
+    expect(models.getModel('wordless', 'kimi-k3.2-flash')?.reasoning).toBe(true);
+    expect(models.getModel('wordless', 'deepseek-v4.2-flash')?.reasoning).toBe(true);
+    expect(models.getModel('wordless', 'custom-non-reasoning-v1')?.reasoning).toBe(false);
+    expect(models.getModel('wordless', 'kimi-k3.9-explicit-off')?.reasoning).toBe(false);
+  });
 });

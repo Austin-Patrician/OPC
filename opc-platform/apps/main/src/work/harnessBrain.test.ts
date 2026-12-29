@@ -250,22 +250,23 @@ describe('执行体看到的提示词', () => {
     expect(prompt.indexOf('先给最小可运行版本')).toBeLessThan(prompt.indexOf('再加一个 /health'));
   });
 
-  it('当 objective/brief/deliverable 完全相同时自动去重，不重复拼接 3 遍', () => {
-    const body = '将输入的英文简历翻译为中文 PDF 并输出到 output/resume.pdf';
+  it('当 objective 与 brief 相同时自动去重，并清晰展示文件交付形式与期望成品', () => {
+    const body = '将输入的英文简历翻译为中文 PDF';
     const prompt = buildPrompt(
       task({
         brief: body,
-        deliverableSpec: body,
+        deliverableSpec: '中文简历 PDF',
         contract: {
           objective: body,
-          deliverable: body,
-          outputs: [{ kind: 'file', path: 'output\\resume.pdf', description: '中文简历 PDF' }],
+          delivery: 'files',
+          expectedFiles: ['中文简历 PDF (.pdf)'],
         },
       }),
     );
 
     expect(prompt.split(body)).toHaveLength(2);
-    expect(prompt).toContain('- 文件 output/resume.pdf：中文简历 PDF');
+    expect(prompt).toContain('交付形式：文件成品');
+    expect(prompt).toContain('- 中文简历 PDF (.pdf)');
   });
 
   it('buildRetryFeedbackPrompt 精简输出截断纠偏与工作区已有文件列表', () => {
@@ -273,13 +274,13 @@ describe('执行体看到的提示词', () => {
       task({
         contract: {
           objective: '翻译简历',
-          deliverable: '中文 PDF',
-          outputs: [{ kind: 'file', path: 'output/resume.pdf', description: '中文简历' }],
+          delivery: 'files',
+          expectedFiles: ['中文简历 PDF'],
         },
       }),
       {
         attempt: 1,
-        reason: '缺少文件交付物：output/resume.pdf',
+        reason: '本任务为文件交付模式，尚未调用 publish_artifact 发布最终成品',
         evidence: { command: ['opc', 'output-contract'], exitCode: 1, stdoutTail: '', stderrTail: '' },
         truncatedNoTools: true,
         existingFiles: ['output/中文版.pdf'],
@@ -289,7 +290,7 @@ describe('执行体看到的提示词', () => {
     expect(retryPrompt).toContain('上一轮（第 1 次尝试）未通过系统验收');
     expect(retryPrompt).toContain('思考过长触及输出上限被截断');
     expect(retryPrompt).toContain('output/中文版.pdf');
-    expect(retryPrompt).toContain('- 文件 output/resume.pdf：中文简历');
+    expect(retryPrompt).toContain('publish_artifact');
     expect(retryPrompt).not.toContain('验收命令退出码');
   });
 });
@@ -511,8 +512,7 @@ describe('把话插进正在跑的活', () => {
       task: task({
         contract: {
           objective: '打开 https://stripe.com/pricing 对比企业版价格',
-          deliverable: '价格对比结论',
-          outputs: [{ kind: 'text', description: '结论' }],
+          delivery: 'text',
         },
       }),
       workspaceDir: tmpdir(),
@@ -538,5 +538,47 @@ describe('把话插进正在跑的活', () => {
     const updatedDelta = buildDeltaPrompt(task({ turnMode: 'append' }), [], '- [铁律] 新增规范');
     expect(updatedDelta).toContain('[上下文更新]');
     expect(updatedDelta).toContain('新增规范');
+  });
+
+  it('WORKER_ROLE_SECTION、buildPrompt 与 buildDeltaPrompt 清晰区分私有工作区与 publish_artifact 显式发布协议', () => {
+    expect(WORKER_ROLE_SECTION).toContain('工作区私有、成品显式发布');
+    expect(WORKER_ROLE_SECTION).toContain('publish_artifact');
+    expect(WORKER_ROLE_SECTION).toContain('publish=false');
+
+    const textPrompt = buildPrompt(
+      task({
+        contract: {
+          objective: '对比 Meta Muse 与 Buddy 的架构差异',
+          delivery: 'text',
+        },
+      }),
+    );
+    expect(textPrompt).toContain('交付形式：文本回答');
+    expect(textPrompt).not.toContain('publish_artifact');
+
+    const filePrompt = buildPrompt(
+      task({
+        contract: {
+          objective: '生成一份 PPT',
+          delivery: 'files',
+          expectedFiles: ['演示文稿 (.pptx)'],
+        },
+      }),
+    );
+    expect(filePrompt).toContain('交付形式：文件成品');
+    expect(filePrompt).toContain('publish_artifact');
+    expect(filePrompt).toContain('- 演示文稿 (.pptx)');
+
+    const textDelta = buildDeltaPrompt(
+      task({
+        turnMode: 'append',
+        contract: {
+          objective: '补充一下缓存命中对比',
+          delivery: 'text',
+        },
+      }),
+      [],
+    );
+    expect(textDelta).toContain('交付形式：文本回答');
   });
 });

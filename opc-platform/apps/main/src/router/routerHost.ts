@@ -22,6 +22,7 @@ import {
 } from "@opc/shared/domain";
 import type { CompanyDatabase } from "../data/companyDatabase";
 import type { RouterScheduleRepository } from "../data/routerScheduleRepository";
+import type { TodoRepository } from "../data/todoRepository";
 import type { UsageRepository } from "../data/usageRepository";
 import type { FaultSink } from "../data/systemEventRepository";
 import { buildRouterCompactionSettings } from "../work/contextHygiene";
@@ -144,7 +145,8 @@ export interface RouterHostDeps {
     note: string,
     options?: {
       updatedObjective?: string;
-      updatedOutputs?: TaskContract["outputs"];
+      delivery?: TaskContract["delivery"];
+      expectedFiles?: TaskContract["expectedFiles"];
       attachments?: ChatAttachmentRef[];
     },
   ) => Promise<{ ok: boolean; reason?: string; live: number; queued: number; continuedTaskId?: string }>;
@@ -153,7 +155,8 @@ export interface RouterHostDeps {
     threadId: string;
     instruction: string;
     mode: "append" | "pivot";
-    updatedOutputs?: TaskContract["outputs"];
+    delivery?: TaskContract["delivery"];
+    expectedFiles?: TaskContract["expectedFiles"];
     acceptance?: TaskContract["acceptance"];
     attachments?: ChatAttachmentRef[];
   }) => Promise<
@@ -196,6 +199,7 @@ export interface RouterHostDeps {
   usageRepository?: UsageRepository;
   pricingMode?: () => PricingMode;
   schedules?: RouterScheduleRepository;
+  todos?: TodoRepository;
   realtimeFlows?: RealtimeFlowService;
 }
 
@@ -224,8 +228,9 @@ export function shouldRepairMissingReply(
   openedLine: boolean,
   hasDirectText = false,
   hasReaction = false,
+  handledSilentCheckin = false,
 ): boolean {
-  return !hasResponse && !openedLine && !hasDirectText && !hasReaction;
+  return !hasResponse && !openedLine && !hasDirectText && !hasReaction && !handledSilentCheckin;
 }
 
 export function createRouterHost(deps: RouterHostDeps): RouterHost {
@@ -262,10 +267,14 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
   let activeReplyTargets: readonly TriggerReplyTarget[] = [];
   let activeReactableTargets: readonly ReactableMessageTarget[] = [];
   let activeTurnHasReports = false;
+  let activeTurnIsCheckinOnly = false;
   let openedLineThisTurn = false;
   let handledAsyncActionThisTurn = false;
+  let handledSilentCheckinThisTurn = false;
   let reactedThisTurn = false;
   let reactedEmojisThisTurn: string[] = [];
+  let turnFirstTokenAt: number | null = null;
+  let turnToolRounds = 0;
   /** Attachments belonging to the current Router input. They are copied into
    * every newly opened line unless the model already supplied the same refs. */
   let activeInputAttachments: readonly ChatAttachmentRef[] = [];
@@ -293,11 +302,13 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
     contextWindow: routerContextWindow,
     compaction: () => deps.modelConfig?.getCompaction() ?? DEFAULT_COMPACTION_SETTINGS,
     onText: (text) => {
+      if (turnFirstTokenAt === null) turnFirstTokenAt = Date.now();
       if (activeReplyTargets.length > 0) return;
       deps.onActivity?.("typing");
       deps.streamReply?.({ type: "delta", text });
     },
     onToolRound: () => {
+      turnToolRounds += 1;
       traceCollector.setPhase("thinking");
       deps.onActivity?.("thinking");
       deps.streamReply?.({ type: "clear" });
@@ -552,7 +563,7 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
         `状态 ${task.status} · 线 ${task.threadId ?? "（无）"} · 执行体 ${task.workerId ?? task.assigneeId}`,
         `当前待用户审批：${pendingApproval ? `是（${pendingApproval.id} · ${pendingApproval.title}）` : "否"}`,
         `目标：${task.contract?.objective ?? task.brief}`,
-        `交付：${task.contract?.deliverable ?? task.deliverableSpec}`,
+        `交付形式：${task.contract?.delivery === "files" ? "文件成品" : "文本回答"}${task.contract?.expectedFiles?.length ? `（${task.contract.expectedFiles.join("、")}）` : ""}`,
         task.answer ? `执行体回答：${task.answer}` : "执行体回答：无",
         task.artifacts.length > 0
           ? `产出：${task.artifacts.map((artifact) => artifact.relPath).join("、")}`
@@ -795,7 +806,7 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
                 reactedThisTurn = true;
                 reactedEmojisThisTurn.push(emoji);
                 const shouldTerminate =
-                  (Boolean(input.endTurn) && !activeTurnHasReports) ||
+                  !activeTurnHasReports ||
                   openedLineThisTurn ||
                   handledAsyncActionThisTurn ||
                   Boolean(pendingResponse);
@@ -862,6 +873,39 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
           list: () => deps.schedules!.list(),
           update: (id, patch) => deps.schedules!.update(id, patch),
           cancel: (id) => deps.schedules!.cancel(id),
+        } : undefined,
+        todos: deps.todos ? {
+          list: () => deps.todos!.list(),
+          create: (draft) => deps.todos!.create(draft),
+          update: (id, patch) => {
+            const updated = deps.todos!.update(id, patch);
+            if (activeTurnIsCheckinOnly && !activeTurnHasReports) {
+              handledSilentCheckinThisTurn = true;
+            }
+            return updated;
+          },
+          complete: (id) => {
+            const completed = deps.todos!.complete(id);
+            if (activeTurnIsCheckinOnly && !activeTurnHasReports) {
+              handledSilentCheckinThisTurn = true;
+            }
+            return completed;
+          },
+          snooze: (id, untilMs) => {
+            const snoozed = deps.todos!.snooze(id, untilMs);
+            if (activeTurnIsCheckinOnly && !activeTurnHasReports) {
+              handledSilentCheckinThisTurn = true;
+            }
+            return snoozed;
+          },
+          drop: (id) => {
+            const dropped = deps.todos!.drop(id);
+            if (activeTurnIsCheckinOnly && !activeTurnHasReports) {
+              handledSilentCheckinThisTurn = true;
+            }
+            return dropped;
+          },
+          shouldTerminateSilentCheckin: () => activeTurnIsCheckinOnly && !activeTurnHasReports,
         } : undefined,
         realtimeFlows: deps.realtimeFlows ? {
           test: (spec) => deps.realtimeFlows!.test(spec),
@@ -996,16 +1040,65 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
       }
     }
 
+    const board = buildActiveLinesBoard();
+    const todos = buildActiveTodosBlock();
+    const schedules = buildActiveSchedulesBlock();
+
     return {
       ...memoryParts,
       ...(facts ? { facts } : {}),
       ...(mcpAlerts ? { mcpAlerts } : {}),
+      ...(board ? { board } : {}),
+      ...(todos ? { todos } : {}),
+      ...(schedules ? { schedules } : {}),
     };
   };
 
-  /** Live active-lines board attached per-turn (keeps system prompt prefix cacheable). */
+  /** Compact active/paused schedules summary tracked via RouterContextDeltaTracker (0 bytes when unchanged). */
+  const buildActiveSchedulesBlock = (): string | undefined => {
+    if (!deps.schedules) return undefined;
+    const active = deps.schedules
+      .list()
+      .filter((row) => row.status === "active" || row.status === "paused")
+      .slice(0, 10);
+    if (active.length === 0) return undefined;
+    const rows = active.map((row) => {
+      const nextRun = row.nextRunAt
+        ? new Date(row.nextRunAt).toLocaleString("zh-CN", { timeZone: row.timezone })
+        : "无下次执行";
+      return `- ${row.id} · 「${row.title}」 · ${row.status} · 下次=${nextRun} (${row.timezone})`;
+    });
+    return [
+      "## 当前生效定时计划摘要（常规查询安排直接作答，需看某条详细指令再调 schedule list）",
+      ...rows,
+    ].join("\n");
+  };
+
+  /** Compact open-todos summary tracked via RouterContextDeltaTracker (0 bytes when unchanged). */
+  const buildActiveTodosBlock = (): string | undefined => {
+    if (!deps.todos) return undefined;
+    const open = deps.todos.listActiveForContext(8);
+    if (open.length === 0) return undefined;
+    const rows = open.map((item) => {
+      const kindTag = item.kind === "follow_up" ? "[跟进]" : "[待办]";
+      const remindTag = item.remindAt
+        ? ` · 提醒=${new Date(item.remindAt).toLocaleString("zh-CN")}`
+        : "";
+      const threadTag = item.threadId ? ` · 线=${item.threadId}` : "";
+      const noteTag = item.note ? ` · ${item.note.replace(/\s+/g, " ").slice(0, 60)}` : "";
+      return `- ${item.id} ${kindTag} 「${item.title}」${remindTag}${threadTag}${noteTag}`;
+    });
+    return [
+      "## 当前未闭环待办（对话中用户提到已办妥/放弃或关联线已交付时请主动 todo complete/drop 自动核销）",
+      ...rows,
+    ].join("\n");
+  };
+
+  /** Live active-lines board tracked via RouterContextDeltaTracker (emits 0 bytes when unchanged). */
   const buildActiveLinesBoard = (): string | undefined => {
-    const recent = threads.listThreads({ limit: 8 }).filter((t) => t.state !== "archived");
+    const recent = threads
+      .listThreads({ limit: 8 })
+      .filter((t) => t.state !== "archived" && t.state !== "done");
     if (recent.length === 0) return undefined;
     const rows = recent.map((thread) => {
       const latest = tasks.latestBoardSummaryForThread(thread.id);
@@ -1062,13 +1155,20 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
       activeReplyTargets = targets;
       activeReactableTargets = context.reactableTargets ?? [];
       activeTurnHasReports = Boolean(context.hasUnannouncedReports);
+      activeTurnIsCheckinOnly = Boolean(context.hasTodoCheckinOnly);
       activeInputAttachments = context.attachments;
       pendingResponse = null;
       openedLineThisTurn = false;
       handledAsyncActionThisTurn = false;
+      handledSilentCheckinThisTurn = false;
       reactedThisTurn = false;
       reactedEmojisThisTurn = [];
+      turnFirstTokenAt = null;
+      turnToolRounds = 0;
       const turnStartedAt = Date.now();
+      let deliverStartedAt = turnStartedAt;
+      let payloadChars = 0;
+      let perfOutcome = "unknown";
       const firstLine = text.split("\n").find((line) => line.trim())?.trim() ?? "";
       traceCollector.setPhase("thinking", { error: null });
       traceCollector.record({
@@ -1087,8 +1187,9 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
       try {
         const baselineKey = await session.activeBaselineKey().catch(() => "empty");
         const delta = contextDelta.prepare(baselineKey, await buildDynamicContextBlocks());
-        const board = buildActiveLinesBoard();
-        const turnPayload = [delta.prefix, board, text].filter(Boolean).join("\n\n");
+        const turnPayload = [delta.prefix, text].filter(Boolean).join("\n\n");
+        payloadChars = turnPayload.length;
+        deliverStartedAt = Date.now();
         let directText = (await session.deliver(turnPayload)).trim();
         delta.commit();
         if (baselineKey === "empty") {
@@ -1096,12 +1197,14 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
           contextDelta.bindBaselineKey(settledKey);
         }
         const canSettleByReaction = reactedThisTurn && !activeTurnHasReports;
+        const canSettleSilentCheckin = handledSilentCheckinThisTurn && activeTurnIsCheckinOnly && !activeTurnHasReports;
         if (
           shouldRepairMissingReply(
             Boolean(pendingResponse),
             openedLineThisTurn || handledAsyncActionThisTurn,
             directText.length > 0,
             canSettleByReaction,
+            canSettleSilentCheckin,
           )
         ) {
           directText = (
@@ -1111,6 +1214,7 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
           ).trim();
         }
         if (!pendingResponse && (openedLineThisTurn || handledAsyncActionThisTurn)) {
+          perfOutcome = "dispatch";
           deps.streamReply?.({ type: "clear" });
           traceCollector.setPhase("idle", { error: null });
           traceCollector.record({
@@ -1122,7 +1226,22 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
           });
           return;
         }
+        if (!pendingResponse && directText.length === 0 && canSettleSilentCheckin) {
+          perfOutcome = "checkin_silent";
+          deps.streamReply?.({ type: "clear" });
+          deps.onActivity?.("completed");
+          traceCollector.setPhase("idle", { error: null });
+          traceCollector.record({
+            kind: "turn",
+            name: "checkin_silent",
+            summary: "待办轻关心已静默处理，未打扰用户",
+            ok: true,
+            ms: Date.now() - turnStartedAt,
+          });
+          return;
+        }
         if (!pendingResponse && directText.length === 0 && reactedThisTurn && !activeTurnHasReports) {
+          perfOutcome = "reaction";
           deps.streamReply?.({ type: "clear" });
           deps.onActivity?.("completed");
           traceCollector.setPhase("idle", { error: null });
@@ -1148,6 +1267,7 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
               }
             : null);
         if (!response) {
+          perfOutcome = "protocol_error";
           deps.faults?.recordSafely({
             kind: "router.protocol_error",
             severity: "error",
@@ -1212,6 +1332,7 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
           await deps.reply(finalResponse);
           deps.onActivity?.("completed");
         }
+        perfOutcome = usedDirectTextStream ? "text" : "reply_tool";
         traceCollector.setPhase("idle", { error: null });
         traceCollector.record({
           kind: "turn",
@@ -1221,6 +1342,7 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
           ms: Date.now() - turnStartedAt,
         });
       } catch (error) {
+        perfOutcome = "error";
         const message = error instanceof Error ? error.message : String(error);
         traceCollector.setPhase("error", { error: message });
         traceCollector.record({
@@ -1232,15 +1354,30 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
         });
         throw error;
       } finally {
+        if (process.env.OPC_DEBUG_PERF === "1") {
+          const finishedAt = Date.now();
+          const prepMs = deliverStartedAt - turnStartedAt;
+          const totalMs = finishedAt - turnStartedAt;
+          const llmMs = finishedAt - deliverStartedAt;
+          const ttftMs =
+            turnFirstTokenAt !== null ? Math.max(0, turnFirstTokenAt - deliverStartedAt) : null;
+          console.warn(
+            `[perf:router] outcome=${perfOutcome} prepMs=${prepMs} ttftMs=${ttftMs ?? "n/a"} llmMs=${llmMs} totalMs=${totalMs} toolRounds=${turnToolRounds} payloadChars=${payloadChars}`,
+          );
+        }
         activeReplyTargets = [];
         activeReactableTargets = [];
         activeTurnHasReports = false;
+        activeTurnIsCheckinOnly = false;
         activeInputAttachments = [];
         pendingResponse = null;
         openedLineThisTurn = false;
         handledAsyncActionThisTurn = false;
+        handledSilentCheckinThisTurn = false;
         reactedThisTurn = false;
         reactedEmojisThisTurn = [];
+        turnFirstTokenAt = null;
+        turnToolRounds = 0;
       }
     },
     /**
@@ -1263,10 +1400,7 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
       const result = dispatchLine({
         contract: {
           objective,
-          deliverable: objective,
-          outputs: [
-            { kind: "text", description: "给出完成这条工作线后的简短结论。" },
-          ],
+          delivery: "text",
           ...(intent.event.source === "im"
             ? attachmentsForPayload(payload)
             : {}),
@@ -1582,13 +1716,15 @@ async function openRouterHarness(
     {
       models,
       registry,
-      ...(deps.modelConfig
-        ? {
-            settings: () => ({
-              compaction: getCachedRouterCompaction(),
-            }),
-          }
-        : {}),
+      settings: () => ({
+        stream: { cacheRetention: "long" as const },
+        progress: {
+          partialIntervalMs: 50,
+          outputIntervalMs: 100,
+          persistWithinMs: 1_000,
+        },
+        ...(deps.modelConfig ? { compaction: getCachedRouterCompaction() } : {}),
+      }),
       env: ({ cwd }: { cwd?: string }) => {
         const resolvedCwd = cwd ?? deps.workspaceDir;
         let cached = envCache.get(resolvedCwd);

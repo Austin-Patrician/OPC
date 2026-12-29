@@ -455,6 +455,19 @@ const bridge: OpcBridge = {
       ipcRenderer.on(IPC.router.realtimeFlowChangedEvent, handler);
       return () => ipcRenderer.removeListener(IPC.router.realtimeFlowChangedEvent, handler);
     },
+    listTodos: () => ipcRenderer.invoke(IPC.router.listTodos),
+    createTodo: (draft: unknown) => ipcRenderer.invoke(IPC.router.createTodo, draft),
+    updateTodo: (id: string, patch: unknown) => ipcRenderer.invoke(IPC.router.updateTodo, id, patch),
+    completeTodo: (id: string) => ipcRenderer.invoke(IPC.router.completeTodo, id),
+    reopenTodo: (id: string) => ipcRenderer.invoke(IPC.router.reopenTodo, id),
+    snoozeTodo: (id: string, untilMs: number) => ipcRenderer.invoke(IPC.router.snoozeTodo, id, untilMs),
+    dropTodo: (id: string) => ipcRenderer.invoke(IPC.router.dropTodo, id),
+    deleteTodo: (id: string) => ipcRenderer.invoke(IPC.router.deleteTodo, id),
+    onTodoChanged: (listener: () => void) => {
+      const handler = () => listener();
+      ipcRenderer.on(IPC.router.todoChangedEvent, handler);
+      return () => ipcRenderer.removeListener(IPC.router.todoChangedEvent, handler);
+    },
   },
   watchdog: {
     incidents: () => ipcRenderer.invoke(IPC.watchdog.incidents),

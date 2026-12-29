@@ -93,6 +93,7 @@ describe('WorkService.capabilities', () => {
       'opc.trace',
       'opc.context-hygiene',
       'coding-tools',
+      'opc.publish-artifact',
       'opc.sandbox',
       'opc.escalate',
       'opc.handback',
@@ -105,12 +106,13 @@ describe('WorkService.capabilities', () => {
       reason: 'desktop-not-installed-or-disabled',
     });
     // 三个「嘴」之外的执行体能力：`recall` 回源头（§3.3），`escalate` 请示、
-    // `hand_back` 交回（§2.2 / §3.2）——它们以前都不在，执行体卡住时只能猜或失败。
+    // `hand_back` 交回（§2.2 / §3.2），以及显式交付发布 `publish_artifact`。
     expect(agent.tools.map((tool) => tool.name).sort()).toEqual([
       'bash',
       'edit',
       'escalate',
       'hand_back',
+      'publish_artifact',
       'read',
       'recall',
       'write',
@@ -133,6 +135,7 @@ describe('WorkService.capabilities', () => {
       },
     ]);
     expect(capabilities[0]?.tools).not.toContain('recall');
+    expect(capabilities[0]?.tools).not.toContain('publish_artifact');
     expect(capabilities[0]).not.toHaveProperty('workerId', workerId);
   });
 

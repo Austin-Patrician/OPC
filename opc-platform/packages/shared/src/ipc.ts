@@ -29,6 +29,9 @@ import type {
   RouterScheduleDraft,
   RouterScheduleOccurrence,
   RouterSchedulePatch,
+  TodoDraft,
+  TodoItem,
+  TodoPatch,
   RealtimeFlow,
   RealtimeFlowCheckRecord,
   RealtimeFlowDraft,
@@ -208,6 +211,15 @@ export const IPC = {
     listRealtimeFlowChecks: "router:listRealtimeFlowChecks",
     getRealtimeWebhookBaseUrl: "router:getRealtimeWebhookBaseUrl",
     realtimeFlowChangedEvent: "router:realtimeFlowChanged",
+    listTodos: "router:listTodos",
+    createTodo: "router:createTodo",
+    updateTodo: "router:updateTodo",
+    completeTodo: "router:completeTodo",
+    reopenTodo: "router:reopenTodo",
+    snoozeTodo: "router:snoozeTodo",
+    dropTodo: "router:dropTodo",
+    deleteTodo: "router:deleteTodo",
+    todoChangedEvent: "router:todoChanged",
   },
   channels: {
     list: "channels:list",
@@ -1159,6 +1171,15 @@ export interface RouterBridge {
   listRealtimeFlowChecks(id: string, limit?: number): Promise<RealtimeFlowCheckRecord[]>;
   getRealtimeWebhookBaseUrl(): Promise<string | null>;
   onRealtimeFlowChanged(listener: () => void): () => void;
+  listTodos(): Promise<TodoItem[]>;
+  createTodo(draft: TodoDraft): Promise<TodoItem>;
+  updateTodo(id: string, patch: TodoPatch): Promise<TodoItem>;
+  completeTodo(id: string): Promise<TodoItem>;
+  reopenTodo(id: string): Promise<TodoItem>;
+  snoozeTodo(id: string, untilMs: number): Promise<TodoItem>;
+  dropTodo(id: string): Promise<TodoItem>;
+  deleteTodo(id: string): Promise<void>;
+  onTodoChanged(listener: () => void): () => void;
 }
 
 /**

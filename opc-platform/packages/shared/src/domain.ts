@@ -1504,15 +1504,24 @@ export type AcceptanceTemplate =
   | 'image-200'
   | 'review-verdict';
 
-export type TaskOutputSpec =
-  | { kind: 'text'; description: string }
-  | { kind: 'file'; description: string; path: string };
+export type TaskDeliveryMode = 'text' | 'files';
 
-/** Router's explicit task contract. It constrains completion, not implementation. */
+/**
+ * Router's semantic task contract: communicates user intent and expected delivery form,
+ * without forcing Router to pre-guess workspace file paths.
+ */
 export interface TaskContract {
+  /** What problem to solve or goal to achieve. */
   objective: string;
-  deliverable: string;
-  outputs: TaskOutputSpec[];
+  /**
+   * Expected delivery form:
+   * - `'text'` (default): conversational answer returned in text;
+   * - `'files'`: explicit file deliverable(s) published via `publish_artifact`
+   *   (or dedicated media tools `generate_image` / `generate_video` / `text_to_speech`).
+   */
+  delivery: TaskDeliveryMode;
+  /** Optional human-readable expected file descriptions/names when `delivery === 'files'`. */
+  expectedFiles?: string[];
   attachments?: ChatAttachmentRef[];
   acceptance?: {
     command: string[];
@@ -1788,6 +1797,47 @@ export interface RouterScheduleOccurrence {
   eventId: string;
   missedCount: number;
   triage: TriageState;
+}
+
+/** Stateful todo or open-loop follow-up tracked until resolved (`open` -> `done` | `dropped`). */
+export type TodoKind = 'personal' | 'follow_up';
+export type TodoStatus = 'open' | 'done' | 'dropped';
+
+export interface TodoItem {
+  id: string;
+  title: string;
+  note: string;
+  kind: TodoKind;
+  status: TodoStatus;
+  /** Optional linked work thread for follow-up / `continue_line` handoff. */
+  threadId: string | null;
+  /** Optional exact reminder timestamp (ms); null items follow presence-gated check-in. */
+  remindAt: number | null;
+  /** Optional snooze deadline (ms) before which proactive check-ins stay silent. */
+  snoozedUntil: number | null;
+  lastMentionedAt: number | null;
+  mentionCount: number;
+  createdAt: number;
+  updatedAt: number;
+  completedAt: number | null;
+}
+
+export interface TodoDraft {
+  title: string;
+  note?: string;
+  kind?: TodoKind;
+  threadId?: string | null;
+  remindAt?: number | null;
+}
+
+export interface TodoPatch {
+  title?: string;
+  note?: string;
+  kind?: TodoKind;
+  status?: TodoStatus;
+  threadId?: string | null;
+  remindAt?: number | null;
+  snoozedUntil?: number | null;
 }
 
 /** Generic scalar value extracted by a domain-agnostic real-time workflow. */
@@ -2386,8 +2436,6 @@ export type ObservatoryRouterEvent =
       phase: RouterObservatoryPhase;
       activeTool?: string;
     };
-
-export { partitionTaskArtifacts, type PartitionedArtifacts } from './artifacts';
 
 /** ── High-fidelity System Wallpaper ─────────────────────────────────────── */
 

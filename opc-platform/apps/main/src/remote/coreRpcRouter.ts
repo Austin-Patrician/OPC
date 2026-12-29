@@ -697,7 +697,13 @@ export class CoreRpcRouter {
         const taskId = String(p.taskId ?? '').trim();
         const relPath = String(p.relPath ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
         const task = this.deps.work.getTask(taskId);
-        if (!task || !task.artifacts.some((a) => a.relPath.replace(/\\/g, '/').replace(/^\.\//, '') === relPath)) {
+        const authorized =
+          typeof this.deps.work.isAuthorizedTaskMedia === 'function'
+            ? this.deps.work.isAuthorizedTaskMedia(taskId, relPath)
+            : Boolean(
+                task?.artifacts.some((a) => a.relPath.replace(/\\/g, '/').replace(/^\.\//, '') === relPath),
+              );
+        if (!task || !authorized) {
           return { ok: false, error: '任务产物未登记' };
         }
         localUri = registerArtifactMedia(taskId, task.workspaceRelPath, relPath, kind, this.deps.workspaceRoot);

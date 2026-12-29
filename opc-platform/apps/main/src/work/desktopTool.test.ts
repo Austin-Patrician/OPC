@@ -134,7 +134,7 @@ describe('opc.desktop curated tool extension', () => {
 
     expect(ext.name).toBe('opc.desktop');
     expect(ext.tools).toHaveLength(11);
-    expect(ext.tools?.every((tool) => tool.deferred === true)).toBe(true);
+    expect(ext.tools?.every((tool) => !tool.deferred)).toBe(true);
 
     const listTool = getTool(ext, 'desktop_list');
     const appsRes = await listTool.execute({ kind: 'apps' });
@@ -240,8 +240,7 @@ describe('opc.desktop curated tool extension', () => {
       title: thread.title,
       contract: {
         objective: thread.goal,
-        deliverable: 'output/done.txt',
-        outputs: [],
+        delivery: 'text',
       },
       assigneeId: template.id,
       threadId: thread.id,

@@ -9,7 +9,6 @@ import type { TriggerReplyTarget } from '@opc/shared/domain';
 import { inferTemplate } from '../work/workerPool';
 import { UNVERIFIED_GATE } from '../work/acceptanceGate';
 import type { ThreadRepository } from '../data/threadRepository';
-import path from 'node:path';
 
 /**
  * 把一句话变成一条在跑的工作线。
@@ -77,22 +76,27 @@ const DEFAULT_EST_TOKENS = 20_000;
 export function createLineOpener(deps: LineOpenerDeps) {
   return (input: OpenLineInput): OpenLineResult => {
     const objective = input.contract.objective.trim();
-    const deliverable = input.contract.deliverable.trim();
     if (!objective) return { ok: false, reason: 'objective 为空，不知道该做什么' };
-    if (!deliverable) return { ok: false, reason: 'deliverable 为空，不知道要交付什么' };
-    if (!Array.isArray(input.contract.outputs) || input.contract.outputs.length === 0) {
-      return { ok: false, reason: 'outputs 不能为空，必须明确交付文本或文件' };
+    const delivery = input.contract.delivery ?? 'text';
+    if (delivery !== 'text' && delivery !== 'files') {
+      return { ok: false, reason: 'delivery 必须是 text 或 files' };
     }
-    for (const output of input.contract.outputs) {
-      if (!output || (output.kind !== 'text' && output.kind !== 'file')) {
-        return { ok: false, reason: '输出类型必须是 text 或 file' };
-      }
-      if (output.kind === 'file' && (!output.path.trim() || output.path.includes('..') || path.isAbsolute(output.path))) {
-        return { ok: false, reason: '文件交付路径必须是工作区内的相对路径' };
-      }
-      if (!output.description.trim()) return { ok: false, reason: '每个交付输出都要有 description' };
-    }
-    const goal = `${objective}\n交付：${deliverable}`;
+    const expectedFiles = input.contract.expectedFiles
+      ?.map((item) => item.trim())
+      .filter(Boolean);
+    const normalizedContract: TaskContract = {
+      ...input.contract,
+      objective,
+      delivery,
+      ...(delivery === 'files' && expectedFiles && expectedFiles.length > 0
+        ? { expectedFiles }
+        : {}),
+    };
+    if (delivery === 'text') delete normalizedContract.expectedFiles;
+    const goal =
+      normalizedContract.expectedFiles && normalizedContract.expectedFiles.length > 0
+        ? `${objective}\n期望成品：${normalizedContract.expectedFiles.join('、')}`
+        : objective;
 
     // 同一个环境身份上已经有线，就并进去，不开第二条：你在同一个话题里连说三句话，
     // 应该是同一条线的三段上下文，而不是三件互相不知道对方存在的事。
@@ -137,7 +141,7 @@ export function createLineOpener(deps: LineOpenerDeps) {
 
     const created = deps.createTask({
       title: thread.title,
-      contract: input.contract,
+      contract: normalizedContract,
       assigneeId: picked.ownerId,
       workerId: picked.workerId,
       estTokens: deps.estTokens ?? DEFAULT_EST_TOKENS,

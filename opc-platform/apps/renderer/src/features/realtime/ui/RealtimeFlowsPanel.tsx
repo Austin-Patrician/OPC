@@ -298,7 +298,7 @@ export function RealtimeFlowsPanel({
       {error && !dialogOpen ? (
         <p
           role="alert"
-          className="mb-3 rounded-2xl border border-danger/35 bg-danger/10 px-4 py-2.5 text-xs text-danger backdrop-blur-sm"
+          className="mb-3 rounded-xl border border-danger/35 bg-danger/10 px-4 py-2.5 text-xs text-danger backdrop-blur-sm"
         >
           {error}
         </p>
@@ -320,7 +320,7 @@ export function RealtimeFlowsPanel({
           ))}
         </div>
       ) : flows.length === 0 ? (
-        <div className="rounded-3xl border border-line/75 bg-surface/82 px-6 py-10 backdrop-blur-md">
+        <div className="rounded-xl border border-line/75 bg-surface/82 px-6 py-10 backdrop-blur-md">
           <div className="mx-auto flex max-w-md flex-col items-center text-center">
             <BuddyMark size="lg" phase="idle" interactive />
             <h2 className="mt-2.5 text-base font-semibold text-ink">
@@ -343,7 +343,7 @@ export function RealtimeFlowsPanel({
           </div>
         </div>
       ) : (
-        <div className="flex flex-col items-center justify-center rounded-3xl border border-line/75 bg-surface/82 px-6 py-12 text-center backdrop-blur-md">
+        <div className="flex flex-col items-center justify-center rounded-xl border border-line/75 bg-surface/82 px-6 py-12 text-center backdrop-blur-md">
           <span className="mb-3 grid size-10 place-items-center rounded-full bg-surface-muted text-ink-quaternary">
             <SearchX size={18} aria-hidden="true" />
           </span>

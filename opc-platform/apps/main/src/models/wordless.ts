@@ -223,6 +223,13 @@ const WORDLESS_CHAT_SPECS: readonly ChatSpec[] = [
 
   // ── 国模：Kimi K3 系列 ──────────────────────────────────────────────────
   {
+    id: 'kimi-k3.2-flash',
+    name: 'Kimi K3.2 Flash',
+    contextWindow: 1_048_576,
+    thinkingLevels: ['low', 'medium', 'high'],
+    price: [2, 8, 0.2, 0],
+  },
+  {
     id: 'kimi-k3.1-pro',
     name: 'Kimi K3.1 Pro',
     contextWindow: 1_048_576,

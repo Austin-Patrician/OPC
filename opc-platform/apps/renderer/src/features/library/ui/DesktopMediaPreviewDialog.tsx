@@ -35,6 +35,14 @@ import {
   IMAGE_MIN_ZOOM,
 } from '@/shared/ui/imageZoom';
 import {
+  FOCUSGROUP_TOOLBAR_ATTR,
+  makeTooltipBinding,
+  ToolbarIconButton,
+  ToolbarTooltipLayer,
+  usePreviewToolbarInteractions,
+  type PreviewTooltipItem,
+} from '@/shared/ui/ToolbarTooltip';
+import {
   ZoomableImageViewport,
   type ImageZoomController,
   type ImageZoomSnapshot,
@@ -269,10 +277,12 @@ export function DesktopMediaPreviewDialog({
 }: DesktopMediaPreviewDialogProps) {
   const { t } = useTranslation();
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
   const controllerRef = useRef<ImageZoomController | null>(null);
   const pressedOutsideRef = useRef(false);
   const closingInternallyRef = useRef(false);
   const titleId = useId();
+  const tooltipPrefix = useId();
   const [zoomState, setZoomState] = useState<{ key: string | null; snapshot: ImageZoomSnapshot }>(
     () => ({
       key: item?.key ?? null,
@@ -321,6 +331,12 @@ export function DesktopMediaPreviewDialog({
   }, [hasItem]);
 
   const itemKey = item?.key ?? null;
+  usePreviewToolbarInteractions(
+    dialogRef,
+    toolbarRef,
+    `${itemKey ?? 'closed'}:${Boolean(src)}:${Boolean(failed)}:${Boolean(onDelete)}:${Boolean(onOpenExternal)}`,
+  );
+
   const handleZoomState = useCallback(
     (next: ImageZoomSnapshot) => {
       setZoomState({ key: itemKey, snapshot: next });
@@ -427,7 +443,19 @@ export function DesktopMediaPreviewDialog({
       }
     }
 
-    if (!hasPrimaryMod && noAlt && !event.shiftKey && onSelectItem && !(event.target instanceof HTMLMediaElement)) {
+    const inToolbar = Boolean(
+      toolbarRef.current &&
+        event.target instanceof Node &&
+        toolbarRef.current.contains(event.target),
+    );
+    if (
+      !inToolbar &&
+      !hasPrimaryMod &&
+      noAlt &&
+      !event.shiftKey &&
+      onSelectItem &&
+      !(event.target instanceof HTMLMediaElement)
+    ) {
       if (event.key === 'ArrowLeft' && prevItem) {
         event.preventDefault();
         event.stopPropagation();
@@ -439,6 +467,90 @@ export function DesktopMediaPreviewDialog({
       }
     }
   };
+
+  const isArtifact = isLibraryTaskArtifact(item);
+  const deleteLabel = isArtifact
+    ? t('library.actions.moveToTrash')
+    : t('library.actions.removeFromLibrary');
+  const deleteDescription = isArtifact
+    ? t('library.actionDescriptions.moveToTrash')
+    : t('library.actionDescriptions.removeFromLibrary');
+
+  const tooltipItems: PreviewTooltipItem[] = [];
+  if (isImageReady) {
+    tooltipItems.push(
+      {
+        key: 'zoom-out',
+        title: t('chat.zoomOut'),
+        description: t('chat.imagePreview.zoomOutDesc'),
+      },
+      {
+        key: 'zoom-reset',
+        title: t('chat.zoomReset'),
+        description: t('chat.imagePreview.zoomResetDesc'),
+      },
+      {
+        key: 'zoom-in',
+        title: t('chat.zoomIn'),
+        description: t('chat.imagePreview.zoomInDesc'),
+      },
+    );
+    if (showActualSizeToggle) {
+      tooltipItems.push({
+        key: 'actual-size',
+        title: t('chat.imagePreview.actualSizeShort'),
+        description: t('chat.imagePreview.actualSize'),
+      });
+    }
+  }
+  tooltipItems.push({
+    key: 'pin',
+    title: pinned ? t('library.actions.unpin') : t('library.actions.pin'),
+    description: pinned
+      ? t('library.actionDescriptions.unpin')
+      : t('library.actionDescriptions.pin'),
+  });
+  if (canSaveAs) {
+    tooltipItems.push({
+      key: 'save-as',
+      title: t('library.actions.saveAs'),
+      description: t('library.actionDescriptions.saveAs'),
+    });
+  }
+  if (canOpenExternal) {
+    tooltipItems.push({
+      key: 'open-external',
+      title: t('library.actions.openExternal'),
+      description: t('library.actionDescriptions.openExternal'),
+    });
+  }
+  if (canReveal) {
+    tooltipItems.push({
+      key: 'reveal-folder',
+      title: t('library.actions.revealInFolder'),
+      description: t('library.actionDescriptions.revealInFolder'),
+    });
+  }
+  if (onDelete) {
+    tooltipItems.push({
+      key: 'delete',
+      title: deleteLabel,
+      description: deleteDescription,
+    });
+  }
+  tooltipItems.push(
+    {
+      key: 'reload',
+      title: t('library.actions.reload'),
+      description: t('library.actionDescriptions.reload'),
+    },
+    {
+      key: 'close',
+      title: t('library.media.closePreview'),
+      description: t('library.actionDescriptions.closePreview'),
+    },
+  );
+  const bindTooltip = (key: string) => makeTooltipBinding(tooltipPrefix, key);
 
   const dialogElement = (
     <dialog
@@ -496,7 +608,13 @@ export function DesktopMediaPreviewDialog({
           ) : null}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div
+          ref={toolbarRef}
+          role="toolbar"
+          aria-label={t('chat.imagePreview.toolbarLabel')}
+          {...FOCUSGROUP_TOOLBAR_ATTR}
+          className="buddy-preview-toolbar flex shrink-0 items-center gap-1"
+        >
           {isImageReady ? (
             <>
               <div
@@ -504,162 +622,171 @@ export function DesktopMediaPreviewDialog({
                 aria-label={t('chat.imagePreview.zoomControls')}
                 className="inline-flex items-center gap-0.5 rounded-lg border border-line bg-surface-muted/65 p-0.5"
               >
-                <button
-                  type="button"
-                  aria-disabled={atMinZoom}
-                  onClick={() => {
-                    if (!atMinZoom) controllerRef.current?.zoomOut();
-                  }}
-                  aria-label={t('chat.zoomOut')}
-                  title={t('chat.zoomOut')}
-                  className={`inline-flex min-h-7 min-w-7 items-center justify-center rounded-md text-ink-secondary transition hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
-                    atMinZoom
-                      ? 'cursor-not-allowed opacity-40 hover:bg-transparent hover:text-ink-secondary'
-                      : ''
-                  }`}
+                <ToolbarIconButton
+                  binding={bindTooltip('zoom-out')}
+                  ariaLabel={t('chat.zoomOut')}
+                  fallbackTitle={`${t('chat.zoomOut')} — ${t('chat.imagePreview.zoomOutDesc')}`}
+                  hasDescription
+                  disabled={atMinZoom}
+                  onClick={() => controllerRef.current?.zoomOut()}
                 >
                   <ZoomOut className="size-3.5" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
+                </ToolbarIconButton>
+                <ToolbarIconButton
+                  binding={bindTooltip('zoom-reset')}
+                  ariaLabel={t('chat.imagePreview.zoomPercentReset', { percent })}
+                  fallbackTitle={`${t('chat.zoomReset')} — ${t('chat.imagePreview.zoomResetDesc')}`}
+                  hasDescription
                   onClick={() => controllerRef.current?.reset()}
-                  aria-label={t('chat.imagePreview.zoomPercentReset', { percent })}
-                  title={t('chat.zoomReset')}
-                  className="inline-flex min-h-7 min-w-[3.25rem] items-center justify-center rounded-md px-1.5 font-mono text-[11.5px] tabular-nums text-ink-secondary transition hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                  className="min-w-[3.25rem] px-1.5 font-mono text-[11.5px] tabular-nums"
                 >
                   {percent}%
-                </button>
-                <button
-                  type="button"
-                  aria-disabled={atMaxZoom}
-                  onClick={() => {
-                    if (!atMaxZoom) controllerRef.current?.zoomIn();
-                  }}
-                  aria-label={t('chat.zoomIn')}
-                  title={t('chat.zoomIn')}
-                  className={`inline-flex min-h-7 min-w-7 items-center justify-center rounded-md text-ink-secondary transition hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
-                    atMaxZoom
-                      ? 'cursor-not-allowed opacity-40 hover:bg-transparent hover:text-ink-secondary'
-                      : ''
-                  }`}
+                </ToolbarIconButton>
+                <ToolbarIconButton
+                  binding={bindTooltip('zoom-in')}
+                  ariaLabel={t('chat.zoomIn')}
+                  fallbackTitle={`${t('chat.zoomIn')} — ${t('chat.imagePreview.zoomInDesc')}`}
+                  hasDescription
+                  disabled={atMaxZoom}
+                  onClick={() => controllerRef.current?.zoomIn()}
                 >
                   <ZoomIn className="size-3.5" aria-hidden="true" />
-                </button>
+                </ToolbarIconButton>
                 {showActualSizeToggle ? (
                   <>
-                    <span className="mx-0.5 h-3.5 w-px bg-line" aria-hidden="true" />
-                    <button
-                      type="button"
-                      aria-pressed={activeSnapshot.isActualSize}
+                    <span
+                      role="separator"
+                      aria-orientation="vertical"
+                      className="mx-0.5 h-3.5 shrink-0 border-l border-line"
+                    />
+                    <ToolbarIconButton
+                      binding={bindTooltip('actual-size')}
+                      ariaLabel={t('chat.imagePreview.actualSizeShort')}
+                      fallbackTitle={t('chat.imagePreview.actualSize')}
+                      hasDescription
+                      pressed={activeSnapshot.isActualSize}
                       onClick={() => controllerRef.current?.toggleActualSize()}
-                      aria-label={t('chat.imagePreview.actualSize')}
-                      title={t('chat.imagePreview.actualSize')}
-                      className={`inline-flex min-h-7 items-center justify-center rounded-md px-2 font-mono text-[11px] font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
-                        activeSnapshot.isActualSize
-                          ? 'bg-accent-soft text-accent-ink'
-                          : 'text-ink-secondary hover:bg-surface-hover hover:text-ink'
-                      }`}
+                      className="px-2 font-mono text-[11px] font-medium"
                     >
                       1:1
-                    </button>
+                    </ToolbarIconButton>
                   </>
                 ) : null}
               </div>
-              <span className="mx-0.5 h-4 w-px bg-line" aria-hidden="true" />
+              <span
+                role="separator"
+                aria-orientation="vertical"
+                className="mx-1 h-4 shrink-0 border-l border-line"
+              />
             </>
           ) : null}
 
-          <button
-            type="button"
-            onClick={onTogglePin}
-            aria-label={pinned ? t('library.actions.unpin') : t('library.actions.pin')}
-            title={pinned ? t('library.actions.unpin') : t('library.actions.pin')}
-            className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-surface-muted/70 px-2.5 text-xs font-medium text-ink-secondary transition hover:border-line-strong hover:text-ink"
+          <div
+            role="group"
+            aria-label={t('chat.imagePreview.actionsLabel')}
+            className="inline-flex items-center gap-0.5"
           >
-            {pinned ? <PinOff size={13} /> : <Pin size={13} />}
-            <span>{pinned ? t('library.actions.unpin') : t('library.actions.pin')}</span>
-          </button>
-
-          {canSaveAs ? (
-            <button
-              type="button"
-              onClick={() => onSaveAs(item, src)}
-              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-surface-muted/70 px-2.5 text-xs font-medium text-ink-secondary transition hover:border-line-strong hover:text-ink"
-            >
-              <Download size={13} />
-              <span>{t('library.actions.saveAs')}</span>
-            </button>
-          ) : null}
-
-          {canOpenExternal ? (
-            <button
-              type="button"
-              onClick={() => onOpenExternal?.(item)}
-              className="hidden h-7 items-center gap-1.5 rounded-md border border-line bg-surface-muted/70 px-2.5 text-xs font-medium text-ink-secondary transition hover:border-line-strong hover:text-ink md:inline-flex"
-            >
-              <ExternalLink size={13} />
-              <span>{t('library.actions.openExternal')}</span>
-            </button>
-          ) : null}
-
-          {canReveal ? (
-            <button
-              type="button"
-              onClick={() => onReveal(item)}
-              className="hidden h-7 items-center gap-1.5 rounded-md border border-line bg-surface-muted/70 px-2.5 text-xs font-medium text-ink-secondary transition hover:border-line-strong hover:text-ink sm:inline-flex"
-            >
-              <FolderOpen size={13} />
-              <span>{t('library.actions.revealInFolder')}</span>
-            </button>
-          ) : null}
-
-          {onDelete ? (
-            <button
-              type="button"
-              onClick={() => onDelete(item)}
-              aria-label={
-                isLibraryTaskArtifact(item)
-                  ? t('library.actions.moveToTrash')
-                  : t('library.actions.removeFromLibrary')
+            <ToolbarIconButton
+              binding={bindTooltip('pin')}
+              ariaLabel={t('library.actions.pin')}
+              fallbackTitle={
+                pinned
+                  ? `${t('library.actions.unpin')} — ${t('library.actionDescriptions.unpin')}`
+                  : `${t('library.actions.pin')} — ${t('library.actionDescriptions.pin')}`
               }
-              title={
-                isLibraryTaskArtifact(item)
-                  ? t('library.actions.moveToTrash')
-                  : t('library.actions.removeFromLibrary')
-              }
-              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-surface-muted/70 px-2.5 text-xs font-medium text-ink-secondary transition hover:border-danger/40 hover:bg-danger/10 hover:text-danger"
+              hasDescription
+              pressed={pinned}
+              onClick={onTogglePin}
             >
-              <Trash2 size={13} />
-              <span className="hidden sm:inline">
-                {isLibraryTaskArtifact(item)
-                  ? t('library.actions.delete')
-                  : t('library.actions.remove')}
-              </span>
-            </button>
-          ) : null}
+              {pinned ? (
+                <PinOff className="size-4" aria-hidden="true" />
+              ) : (
+                <Pin className="size-4" aria-hidden="true" />
+              )}
+            </ToolbarIconButton>
 
-          <button
-            type="button"
-            onClick={retryLoad}
-            aria-label={t('library.actions.reload')}
-            title={t('library.actions.reload')}
-            className="inline-flex size-7 items-center justify-center rounded-md text-ink-tertiary transition hover:bg-surface-hover hover:text-ink"
-          >
-            <RefreshCw size={14} />
-          </button>
+            {canSaveAs ? (
+              <ToolbarIconButton
+                binding={bindTooltip('save-as')}
+                ariaLabel={t('library.actions.saveAs')}
+                fallbackTitle={`${t('library.actions.saveAs')} — ${t('library.actionDescriptions.saveAs')}`}
+                hasDescription
+                onClick={() => onSaveAs(item, src)}
+              >
+                <Download className="size-4" aria-hidden="true" />
+              </ToolbarIconButton>
+            ) : null}
 
-          <button
-            type="button"
+            {canOpenExternal ? (
+              <ToolbarIconButton
+                binding={bindTooltip('open-external')}
+                ariaLabel={t('library.actions.openExternal')}
+                fallbackTitle={`${t('library.actions.openExternal')} — ${t('library.actionDescriptions.openExternal')}`}
+                hasDescription
+                onClick={() => onOpenExternal?.(item)}
+              >
+                <ExternalLink className="size-4" aria-hidden="true" />
+              </ToolbarIconButton>
+            ) : null}
+
+            {canReveal ? (
+              <ToolbarIconButton
+                binding={bindTooltip('reveal-folder')}
+                ariaLabel={t('library.actions.revealInFolder')}
+                fallbackTitle={`${t('library.actions.revealInFolder')} — ${t('library.actionDescriptions.revealInFolder')}`}
+                hasDescription
+                onClick={() => onReveal(item)}
+              >
+                <FolderOpen className="size-4" aria-hidden="true" />
+              </ToolbarIconButton>
+            ) : null}
+
+            {onDelete ? (
+              <ToolbarIconButton
+                binding={bindTooltip('delete')}
+                ariaLabel={deleteLabel}
+                fallbackTitle={`${deleteLabel} — ${deleteDescription}`}
+                hasDescription
+                tone="danger"
+                onClick={() => onDelete(item)}
+              >
+                <Trash2 className="size-4" aria-hidden="true" />
+              </ToolbarIconButton>
+            ) : null}
+
+            <ToolbarIconButton
+              binding={bindTooltip('reload')}
+              ariaLabel={t('library.actions.reload')}
+              fallbackTitle={`${t('library.actions.reload')} — ${t('library.actionDescriptions.reload')}`}
+              hasDescription
+              onClick={retryLoad}
+              className="text-ink-tertiary"
+            >
+              <RefreshCw className="size-3.5" aria-hidden="true" />
+            </ToolbarIconButton>
+          </div>
+
+          <span
+            role="separator"
+            aria-orientation="vertical"
+            className="mx-1 h-4 shrink-0 border-l border-line"
+          />
+
+          <ToolbarIconButton
+            binding={bindTooltip('close')}
             autoFocus
+            ariaLabel={t('library.media.closePreview')}
+            fallbackTitle={`${t('library.media.closePreview')} — ${t('library.actionDescriptions.closePreview')}`}
+            hasDescription
             onClick={requestUserClose}
-            aria-label={t('library.media.closePreview')}
-            title={t('library.media.closePreview')}
-            className="inline-flex size-7 items-center justify-center rounded-md text-ink-tertiary transition hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            className="text-ink-tertiary"
           >
-            <X size={16} />
-          </button>
+            <X className="size-4" aria-hidden="true" />
+          </ToolbarIconButton>
         </div>
       </header>
+
+      <ToolbarTooltipLayer prefix={tooltipPrefix} items={tooltipItems} />
 
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {failed ? (

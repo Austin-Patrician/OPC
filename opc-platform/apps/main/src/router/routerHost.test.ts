@@ -22,6 +22,7 @@ import { createRouterHost, resolveOpenLineAttachments, shouldRepairMissingReply 
 let dir: string;
 let db: CompanyDatabase;
 let threads: ThreadRepository;
+const openedHosts: Array<ReturnType<typeof createRouterHost>> = [];
 
 beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), 'opc-router-host-'));
@@ -29,15 +30,16 @@ beforeEach(() => {
   threads = new ThreadRepository(db);
 });
 
-afterEach(() => {
+afterEach(async () => {
+  while (openedHosts.length > 0) {
+    await openedHosts.pop()!.close().catch(() => undefined);
+  }
   db.close();
-  // 已知的 Windows 环境问题：harness 打开的那个 sqlite 句柄在本进程内不会释放，
-  // 所以这两个用到会话的用例在收尾时会 EBUSY。与 HEAD 上其它四个文件同一个原因。
   rmSync(dir, { recursive: true, force: true });
 });
 
 function host(policy: TriagePolicy = DEFAULT_TRIAGE_POLICY) {
-  return createRouterHost({
+  const created = createRouterHost({
     db,
     agentsDir: dir,
     workspaceDir: dir,
@@ -47,6 +49,8 @@ function host(policy: TriagePolicy = DEFAULT_TRIAGE_POLICY) {
     reply: () => undefined,
     policy: () => policy,
   });
+  openedHosts.push(created);
+  return created;
 }
 
 describe('静默派活回复契约', () => {
@@ -55,6 +59,7 @@ describe('静默派活回复契约', () => {
     expect(shouldRepairMissingReply(false, false, false)).toBe(true);
     expect(shouldRepairMissingReply(false, false, false, false)).toBe(true);
     expect(shouldRepairMissingReply(false, false, false, true)).toBe(false);
+    expect(shouldRepairMissingReply(false, false, false, false, true)).toBe(false);
     expect(shouldRepairMissingReply(false, false, true)).toBe(false);
     expect(shouldRepairMissingReply(false, true)).toBe(false);
     expect(shouldRepairMissingReply(true, true)).toBe(false);

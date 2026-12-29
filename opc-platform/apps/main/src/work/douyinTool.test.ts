@@ -87,8 +87,7 @@ describe('opc.douyin tool extension', () => {
       title: thread.title,
       contract: {
         objective: thread.goal,
-        deliverable: 'output/result.md',
-        outputs: [{ kind: 'file', path: 'output/result.md', description: '发布回执' }],
+        delivery: 'text',
       },
       assigneeId: worker.id,
       threadId: thread.id,
@@ -146,7 +145,7 @@ describe('opc.douyin tool extension', () => {
 
     expect(ext.name).toBe('opc.douyin');
     expect(ext.tools).toHaveLength(4);
-    expect(ext.tools?.every((tool) => tool.deferred === true)).toBe(true);
+    expect(ext.tools?.every((tool) => !tool.deferred)).toBe(true);
 
     const loginTool = getTool(ext, 'douyin_auth_login');
     const result = await loginTool.execute({ reason: '发布前需要扫码授权' });
@@ -188,8 +187,7 @@ describe('opc.douyin tool extension', () => {
       title: thread.title,
       contract: {
         objective: thread.goal,
-        deliverable: 'output/ok.txt',
-        outputs: [{ kind: 'file', path: 'output/ok.txt', description: '回执' }],
+        delivery: 'text',
       },
       assigneeId: worker.id,
       threadId: thread.id,

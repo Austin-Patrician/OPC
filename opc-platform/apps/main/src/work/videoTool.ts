@@ -18,6 +18,12 @@ export interface VideoToolDeps {
   generate: (input: VideoGenerateBytesInput) => Promise<VideoGenerateBytesResult>;
   /** Fallback workspace root when the active session has no explicit cwd. */
   defaultRoot: string;
+  /** Publishes the generated video as a task artifact when `publish !== false`. */
+  onPublishArtifact?: (input: {
+    relPath: string;
+    absolutePath: string;
+    conversationId?: unknown;
+  }) => void | Promise<void>;
 }
 
 /**
@@ -92,6 +98,12 @@ export function createVideoToolExtension(deps: VideoToolDeps) {
               description: 'Optional explicit video model id override.',
             }),
           ),
+          publish: Type.Optional(
+            Type.Boolean({
+              description:
+                'Whether to publish the generated video as a user-facing deliverable (default true). Set false for intermediate clips.',
+            }),
+          ),
         }),
         execute: async (args, api, context): Promise<ToolExecutionResult> => {
           const env = api.env;
@@ -162,11 +174,20 @@ export function createVideoToolExtension(deps: VideoToolDeps) {
             return fail(`写入视频文件失败：${outName.path}`);
           }
 
+          const shouldPublish = args.publish !== false;
+          if (shouldPublish && deps.onPublishArtifact) {
+            await deps.onPublishArtifact({
+              relPath: outName.path,
+              absolutePath: path.resolve(root, outName.path),
+              conversationId: api.conversationId,
+            });
+          }
+
           return {
             output: [
               {
                 type: 'text' as const,
-                text: `已生成 ${outName.path}（${formatBytes(generated.bytes.byteLength)}，模型 ${generated.providerId}/${generated.model}${generated.durationSeconds ? `，${generated.durationSeconds}s` : ''}）`,
+                text: `已生成 ${outName.path}（${formatBytes(generated.bytes.byteLength)}，模型 ${generated.providerId}/${generated.model}${generated.durationSeconds ? `，${generated.durationSeconds}s` : ''}${shouldPublish ? '，已发布为交付物' : '，仅落盘作中间素材'}）`,
               },
             ],
             details: {
@@ -175,6 +196,7 @@ export function createVideoToolExtension(deps: VideoToolDeps) {
               mimeType: generated.mimeType,
               providerId: generated.providerId,
               modelId: generated.model,
+              published: shouldPublish,
               ...(generated.durationSeconds !== undefined
                 ? { durationSeconds: generated.durationSeconds }
                 : {}),

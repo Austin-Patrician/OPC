@@ -209,9 +209,22 @@
       "open": "放大查看图片",
       "openNamed": "放大查看图片：{{name}}",
       "close": "关闭预览",
+      "closeDesc": "关闭当前预览窗口（Esc）",
+      "toolbarLabel": "预览操作栏",
+      "actionsLabel": "文件操作",
       "zoomControls": "缩放控制",
+      "zoomOutDesc": "缩小画面（快捷键 -）",
+      "zoomResetDesc": "恢复适应窗口大小（快捷键 0）",
+      "zoomInDesc": "放大画面（快捷键 +）",
       "zoomPercentReset": "当前缩放 {{percent}}%，点击重置为适应窗口",
+      "actualSizeShort": "原始尺寸 1:1",
       "actualSize": "切换 1:1 原始尺寸与适应窗口",
+      "downloadDesc": "保存图片副本到电脑",
+      "refreshing": "刷新中…",
+      "refreshQr": "刷新二维码",
+      "refreshQrDesc": "重新截取最新二维码画面",
+      "refreshScreenshot": "刷新截图",
+      "refreshScreenshotDesc": "重新截取当前浏览器页面画面",
       "hint": "Ctrl + 滚轮局部放大 · 拖拽平移 · 双击切换",
       "hintMac": "⌘/Ctrl + 滚轮或双指捏合缩放 · 拖拽平移 · 双击切换"
     },
@@ -3310,10 +3323,44 @@
       }
     }
   },
+  "todos": {
+    "title": "待办与跟进",
+    "subtitle": "{{assistant}} 会记住未了结的事与跟进项，聊到办妥自动核销。",
+    "newTodo": "新建待办",
+    "openSectionTitle": "未完成待办",
+    "finishedSectionTitle": "已完成与已放弃",
+    "kindFollowUp": "工作线跟进",
+    "snoozeTomorrow": "明天再说",
+    "snoozedUntil": "推迟至 {{time}}",
+    "markDone": "将「{{title}}」标记为已完成",
+    "reopenItem": "将「{{title}}」恢复为未完成",
+    "deleteItem": "删除「{{title}}」",
+    "delete": "删除",
+    "statusDropped": "已放弃",
+    "emptyTitle": "手头的事都很清爽",
+    "emptySubtitle": "点击新建待办，或在聊天里直接告诉 {{assistant}}，办完后聊到会自动划掉。",
+    "dialog": {
+      "title": "新建待办",
+      "subtitle": "也可以直接在聊天里告诉 {{assistant}}，办完后聊到会自动划掉。",
+      "titleLabel": "待办事项",
+      "titlePlaceholder": "比如：明天下午确认报价单",
+      "noteLabel": "备注",
+      "optional": "选填",
+      "notePlaceholder": "补充背景、链接或关键细节",
+      "remindLabel": "到点提醒",
+      "quickIn2h": "2 小时后",
+      "quickTomorrowMorning": "明天 09:00",
+      "clearRemind": "清除",
+      "remindHint": "不设提醒时，{{assistant}} 会在你回到桌面时自然跟进。",
+      "remindPastError": "提醒时间需要晚于当前时间",
+      "submit": "添加待办"
+    }
+  },
   "schedules": {
     "title": "定时计划",
     "subtitle": "{{assistant}} 会在约定时间自动执行提醒、巡检或整理任务。",
     "tabs": {
+      "todos": "待办与跟进",
       "plans": "定时计划",
       "realtime": "实时监听"
     },
@@ -3709,6 +3756,17 @@
       "selectedCount": "已选 {{count}} 项",
       "deleteSelected": "删除所选",
       "done": "完成"
+    },
+    "actionDescriptions": {
+      "pin": "固定到产出库顶部，方便随时查看",
+      "unpin": "已固定在顶部，点击取消置顶",
+      "saveAs": "导出并保存副本到电脑指定位置",
+      "openExternal": "使用系统默认程序打开此文件",
+      "revealInFolder": "在文件管理器中定位原文件",
+      "moveToTrash": "移入系统回收站，可随时还原",
+      "removeFromLibrary": "仅从产出库隐藏，不删除原文件",
+      "reload": "重新拉取并刷新当前预览",
+      "closePreview": "关闭当前预览窗口（Esc）"
     },
     "deleteConfirm": {
       "singleFileTrashTitle": "将此文件移到回收站？",

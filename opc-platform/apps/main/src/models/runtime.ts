@@ -97,6 +97,30 @@ function extractIntrinsicCompat(
 
 const CLAUDE_MODEL_ID_PATTERN = /(?:^|\/)claude-/i;
 const DEEPSEEK_MODEL_ID_PATTERN = /(?:^|\/)deepseek-/i;
+const REASONING_FAMILY_PATTERNS = [
+  /^kimi-k[23](?:[.-]|$)/i,
+  /^deepseek-(?:r1|v4)(?:[.-]|$)/i,
+  /^deepseek-reasoner(?:[.-]|$)/i,
+  /^glm-5(?:[.-]|$)/i,
+  /^minimax-m[34](?:[.-]|$)/i,
+  /^gpt-[56](?:[.-]|$)/i,
+  /^o[134](?:[.-]|$)/i,
+  /^grok-4(?:[.-]|$)/i,
+  /^claude-(?:opus|sonnet|haiku|fable)-[45](?:[.-]|$)/i,
+  /^gemini-(?:2\.5|3|4)(?:[.-]|$)/i,
+] as const;
+
+/**
+ * Fallback inference for newly released point-version reasoning models on third-party
+ * relays (e.g. `kimi-k3.2-flash`, `deepseek-v4.2-flash`) when neither the stored row
+ * nor built-in catalogs declare `reasoning` explicitly. Never overrides an explicit
+ * `false` from stored config or catalog metadata.
+ */
+export function inferReasoningByModelFamily(modelId: string): boolean {
+  const normalized = normalizeModelId(modelId);
+  const bare = normalized.includes('/') ? normalized.slice(normalized.lastIndexOf('/') + 1) : normalized;
+  return REASONING_FAMILY_PATTERNS.some((pattern) => pattern.test(bare));
+}
 const KNOWN_DIRECT_OPENAI_COMPAT_HOSTS = [
   'api.openai.com',
   'openrouter.ai',
@@ -497,11 +521,29 @@ export class ModelRuntime {
             );
             const builtin = builtinModel;
             const normalizedKey = normalizeModelId(model.id);
+            const wordlessCatalogModel =
+              config.id === WORDLESS_PROVIDER_ID
+                ? WORDLESS_CATALOG_MODELS.find(
+                    (entry) =>
+                      entry.type === 'chat' &&
+                      (entry.id === model.id || normalizeModelId(entry.id) === normalizedKey),
+                  )
+                : undefined;
             const known =
               globalCapabilities?.get(`${modelApi}::${normalizedKey}`) ??
               globalCapabilities?.get(normalizedKey);
-            const vision = model.vision ?? builtin?.input?.includes('image') ?? known?.vision ?? false;
-            const reasoning = model.reasoning ?? builtin?.reasoning ?? known?.reasoning ?? false;
+            const vision =
+              model.vision ??
+              builtin?.input?.includes('image') ??
+              wordlessCatalogModel?.vision ??
+              known?.vision ??
+              false;
+            const reasoning =
+              model.reasoning ??
+              builtin?.reasoning ??
+              wordlessCatalogModel?.reasoning ??
+              known?.reasoning ??
+              inferReasoningByModelFamily(model.id);
             const fallbackCost = hasPositiveBuiltinCost(builtin?.cost)
               ? builtin?.cost
               : hasPositiveBuiltinCost(known?.cost)

@@ -209,9 +209,22 @@
       "open": "Expand image",
       "openNamed": "Expand image: {{name}}",
       "close": "Close preview",
+      "closeDesc": "Close preview window (Esc)",
+      "toolbarLabel": "Preview toolbar",
+      "actionsLabel": "File actions",
       "zoomControls": "Zoom controls",
+      "zoomOutDesc": "Shrink image view (-)",
+      "zoomResetDesc": "Fit image to viewport (0)",
+      "zoomInDesc": "Enlarge image view (+)",
       "zoomPercentReset": "Zoom {{percent}}%, click to fit",
+      "actualSizeShort": "Actual size 1:1",
       "actualSize": "Toggle 1:1 actual size and fit",
+      "downloadDesc": "Save a copy of this image to your computer",
+      "refreshing": "Refreshing…",
+      "refreshQr": "Refresh QR code",
+      "refreshQrDesc": "Capture the latest QR code screen",
+      "refreshScreenshot": "Refresh screenshot",
+      "refreshScreenshotDesc": "Capture the latest browser page view",
       "hint": "Ctrl + wheel to zoom at pointer · Drag to pan · Double-click to toggle",
       "hintMac": "⌘/Ctrl + wheel or pinch to zoom · Drag to pan · Double-click to toggle"
     },
@@ -3310,10 +3323,44 @@
       }
     }
   },
+  "todos": {
+    "title": "Todos & Follow-ups",
+    "subtitle": "{{assistant}} tracks open loops and follow-ups, clearing them naturally in chat.",
+    "newTodo": "New todo",
+    "openSectionTitle": "Open todos",
+    "finishedSectionTitle": "Completed & dropped",
+    "kindFollowUp": "Follow-up",
+    "snoozeTomorrow": "Tomorrow",
+    "snoozedUntil": "Snoozed until {{time}}",
+    "markDone": "Mark \"{{title}}\" as done",
+    "reopenItem": "Reopen \"{{title}}\"",
+    "deleteItem": "Delete \"{{title}}\"",
+    "delete": "Delete",
+    "statusDropped": "Dropped",
+    "emptyTitle": "All clear for now",
+    "emptySubtitle": "Click New todo or mention anything to {{assistant}} in chat—completed items clear themselves naturally.",
+    "dialog": {
+      "title": "New todo",
+      "subtitle": "Or simply mention it to {{assistant}} in chat—completed items clear themselves.",
+      "titleLabel": "Todo",
+      "titlePlaceholder": "e.g. Confirm vendor quote tomorrow afternoon",
+      "noteLabel": "Note",
+      "optional": "Optional",
+      "notePlaceholder": "Add context, links, or key details",
+      "remindLabel": "Reminder time",
+      "quickIn2h": "In 2h",
+      "quickTomorrowMorning": "Tomorrow 09:00",
+      "clearRemind": "Clear",
+      "remindHint": "Leave blank for {{assistant}} to check in naturally when you return.",
+      "remindPastError": "Reminder time must be in the future.",
+      "submit": "Add todo"
+    }
+  },
   "schedules": {
     "title": "Schedules",
     "subtitle": "{{assistant}} runs reminders, check-ins and recurring tasks on time automatically.",
     "tabs": {
+      "todos": "Todos & Follow-ups",
       "plans": "Schedules",
       "realtime": "Live Watchers"
     },
@@ -3709,6 +3756,17 @@
       "selectedCount": "{{count}} selected",
       "deleteSelected": "Delete selected",
       "done": "Done"
+    },
+    "actionDescriptions": {
+      "pin": "Pin to the top of Library for quick access",
+      "unpin": "Pinned at the top — click to unpin",
+      "saveAs": "Save a copy to a chosen folder",
+      "openExternal": "Open this file with your system default app",
+      "revealInFolder": "Locate the original file in your file manager",
+      "moveToTrash": "Move to system Trash; can be restored anytime",
+      "removeFromLibrary": "Hide from Library only; original file stays intact",
+      "reload": "Reload and refresh the current preview",
+      "closePreview": "Close preview window (Esc)"
     },
     "deleteConfirm": {
       "singleFileTrashTitle": "Move this file to Trash?",

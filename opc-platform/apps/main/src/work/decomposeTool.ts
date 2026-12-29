@@ -27,35 +27,36 @@ export function createDecomposeToolExtension(deps: DecomposeToolDeps) {
       defineTool({
         name: 'decompose_task',
         description:
-          'Split your task into subtasks assigned to other executors in this company. Each subtask needs a deliverable and an estimated token budget that fits inside your task.',
+          'Split your task into subtasks assigned to other executors in this company. Each subtask specifies its objective, optional delivery mode ("text" by default or "files"), and an estimated token budget that fits inside your task.',
         parameters: Type.Object({
           subtasks: Type.Array(
             Type.Object({
               title: Type.String(),
-              contract: Type.Object({
-                objective: Type.String(),
-                deliverable: Type.String(),
-                outputs: Type.Array(
-                  Type.Union([
-                    Type.Object({ kind: Type.Literal('text'), description: Type.String() }),
-                    Type.Object({ kind: Type.Literal('file'), description: Type.String(), path: Type.String() }),
-                  ]),
-                  { minItems: 1 },
-                ),
-                acceptance: Type.Optional(
-                  Type.Object({
-                    command: Type.Array(Type.String(), { minItems: 1 }),
-                    template: Type.Optional(
-                      Type.Union([
-                        Type.Literal('http-ok'),
-                        Type.Literal('node-test'),
-                        Type.Literal('image-200'),
-                        Type.Literal('review-verdict'),
-                      ]),
-                    ),
-                  }),
-                ),
-              }),
+              objective: Type.String({ description: 'Subtask goal and requirements.' }),
+              delivery: Type.Optional(
+                Type.Union([Type.Literal('text'), Type.Literal('files')], {
+                  description: 'Delivery form: "text" (default) or "files".',
+                }),
+              ),
+              expected_files: Type.Optional(
+                Type.Array(Type.String(), {
+                  minItems: 1,
+                  description: 'Optional expected deliverable descriptions/names when delivery="files".',
+                }),
+              ),
+              acceptance: Type.Optional(
+                Type.Object({
+                  command: Type.Array(Type.String(), { minItems: 1 }),
+                  template: Type.Optional(
+                    Type.Union([
+                      Type.Literal('http-ok'),
+                      Type.Literal('node-test'),
+                      Type.Literal('image-200'),
+                      Type.Literal('review-verdict'),
+                    ]),
+                  ),
+                }),
+              ),
               assigneeId: Type.String({ description: 'id of a direct report' }),
               estTokens: Type.Number({ minimum: 100 }),
               acceptanceTemplate: Type.Optional(
@@ -78,7 +79,19 @@ export function createDecomposeToolExtension(deps: DecomposeToolDeps) {
             typeof deps.requesterId === 'function'
               ? (convId !== undefined ? deps.requesterId(convId) : deps.requesterId())
               : deps.requesterId;
-          const result = deps.decompose(parentTaskId, requesterId, args.subtasks);
+          const drafts: SubtaskDraft[] = args.subtasks.map((item) => ({
+            title: item.title,
+            contract: {
+              objective: item.objective,
+              delivery: item.delivery ?? 'text',
+              ...(item.expected_files?.length ? { expectedFiles: item.expected_files } : {}),
+              ...(item.acceptance ? { acceptance: item.acceptance } : {}),
+            },
+            assigneeId: item.assigneeId,
+            estTokens: item.estTokens,
+            ...(item.acceptanceTemplate ? { acceptanceTemplate: item.acceptanceTemplate } : {}),
+          }));
+          const result = deps.decompose(parentTaskId, requesterId, drafts);
           if (!result.ok) {
             return {
               isError: true,

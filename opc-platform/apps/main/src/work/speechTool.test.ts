@@ -184,6 +184,33 @@ describe('text_to_speech tool', () => {
     expect(output.isError).toBe(true);
     expect(output.output?.[0]?.text).toContain('不能为空');
   });
+
+  it('publishes synthesized speech by default and skips publishing when publish is false', async () => {
+    const published: Array<{ relPath: string; absolutePath: string }> = [];
+    const extension = createSpeechToolExtension({
+      synthesize: async () => ({ ok: true, bytes: new Uint8Array([4, 5, 6]), mimeType: 'audio/mpeg', model: 'tts-1' }),
+      defaultRoot: root,
+      onPublishArtifact: (entry) => {
+        published.push({ relPath: entry.relPath, absolutePath: entry.absolutePath });
+      },
+    });
+    const tool = (extension.tools ?? [])[0] as unknown as FakeTool;
+    const { api } = fakeApi();
+
+    const defaultOut = await tool.execute({ text: '播报一段摘要', filename: 'brief.mp3' }, api, {});
+    expect(defaultOut.isError).toBeUndefined();
+    expect(defaultOut.details?.published).toBe(true);
+    expect(published).toEqual([{ relPath: 'brief.mp3', absolutePath: path.resolve(root, 'brief.mp3') }]);
+
+    const privateOut = await tool.execute(
+      { text: '中间配音素材', filename: 'clip.mp3', publish: false },
+      api,
+      {},
+    );
+    expect(privateOut.isError).toBeUndefined();
+    expect(privateOut.details?.published).toBe(false);
+    expect(published).toHaveLength(1);
+  });
 });
 
 describe('createSpeechToolExtension', () => {

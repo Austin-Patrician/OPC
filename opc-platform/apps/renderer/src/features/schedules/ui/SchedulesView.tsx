@@ -6,6 +6,8 @@ import type {
   RouterSchedule,
   RouterScheduleDraft,
   RouterScheduleOccurrence,
+  TodoDraft,
+  TodoItem,
 } from '@opc/shared/domain';
 import { assistantName } from '@/entities/company/model/options';
 import { useCompanyProfile } from '@/entities/company/model/useCompany';
@@ -33,8 +35,14 @@ import { ScheduleDetailDrawer } from './ScheduleDetailDrawer';
 import { ScheduleDialog, type ScheduleDraftSource } from './ScheduleDialog';
 import { isAttentionOrErrorFlow } from '../../realtime/lib/realtimeTemplates';
 import { RealtimeFlowsPanel } from '../../realtime/ui/RealtimeFlowsPanel';
+import { TodoDialog } from './TodoDialog';
+import { TodoPanel } from './TodoPanel';
 
-export function SchedulesView() {
+export type SchedulesTab = 'todos' | 'schedules' | 'realtime';
+
+const TAB_ORDER: readonly SchedulesTab[] = ['todos', 'schedules', 'realtime'];
+
+export function SchedulesView({ initialTab = 'todos' }: { initialTab?: SchedulesTab } = {}) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const isZh = locale.startsWith('zh');
@@ -43,18 +51,23 @@ export function SchedulesView() {
 
   const [schedules, setSchedules] = useState<RouterSchedule[]>([]);
   const [occurrences, setOccurrences] = useState<Record<string, RouterScheduleOccurrence[]>>({});
+  const [todos, setTodos] = useState<TodoItem[]>([]);
   const [realtimeFlows, setRealtimeFlows] = useState<RealtimeFlow[]>([]);
   const [webhookBaseUrl, setWebhookBaseUrl] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'schedules' | 'realtime'>('schedules');
+  const [activeTab, setActiveTab] = useState<SchedulesTab>(initialTab);
   const [realtimeCreateNonce, setRealtimeCreateNonce] = useState(0);
+  const todosTabId = useId();
   const plansTabId = useId();
   const realtimeTabId = useId();
+  const todosTabRef = useRef<HTMLButtonElement | null>(null);
   const plansTabRef = useRef<HTMLButtonElement | null>(null);
   const realtimeTabRef = useRef<HTMLButtonElement | null>(null);
   const [detailScheduleId, setDetailScheduleId] = useState<string | null>(null);
   const [editing, setEditing] = useState<RouterSchedule | null>(null);
   const [seed, setSeed] = useState<ScheduleTemplatePreset | ScheduleDraftSource | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [todoDialogOpen, setTodoDialogOpen] = useState(false);
+  const [todoBusy, setTodoBusy] = useState(false);
   const [filter, setFilter] = useState<ScheduleFilter>('all');
   const [query, setQuery] = useState('');
   const [finishedExpanded, setFinishedExpanded] = useState(false);
@@ -72,12 +85,14 @@ export function SchedulesView() {
     }
     setLoading(true);
     try {
-      const [rows, flows, hookBase] = await Promise.all([
+      const [rows, todoRows, flows, hookBase] = await Promise.all([
         window.opc.router.listSchedules(),
+        window.opc.router.listTodos?.() ?? Promise.resolve([]),
         window.opc.router.listRealtimeFlows?.() ?? Promise.resolve([]),
         window.opc.router.getRealtimeWebhookBaseUrl?.() ?? Promise.resolve(null),
       ]);
       setSchedules(rows);
+      setTodos(todoRows);
       setRealtimeFlows(flows);
       setWebhookBaseUrl(hookBase);
       const recent = await Promise.all(
@@ -110,19 +125,32 @@ export function SchedulesView() {
     }
   }, []);
 
+  const refreshTodos = useCallback(async () => {
+    if (!window.opc?.router?.listTodos) return;
+    try {
+      const todoRows = await window.opc.router.listTodos();
+      setTodos(todoRows);
+      setSyncedAtMs(Date.now());
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  }, []);
+
   useEffect(() => {
     void refresh();
     const unsubscribe = window.opc?.router.onScheduleChanged(() => void refresh());
+    const unsubscribeTodos = window.opc?.router.onTodoChanged?.(() => void refreshTodos());
     const unsubscribeRealtime = window.opc?.router.onRealtimeFlowChanged?.(
       () => void refreshRealtimeFlows(),
     );
     const ticker = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => {
       unsubscribe?.();
+      unsubscribeTodos?.();
       unsubscribeRealtime?.();
       window.clearInterval(ticker);
     };
-  }, [refresh, refreshRealtimeFlows]);
+  }, [refresh, refreshRealtimeFlows, refreshTodos]);
 
   const activeSchedules = useMemo(
     () => schedules.filter((schedule) => schedule.status === 'active'),
@@ -203,13 +231,23 @@ export function SchedulesView() {
     [],
   );
 
+  const openCreateTodo = useCallback(() => {
+    setError('');
+    setTodoDialogOpen(true);
+  }, []);
+
   useEffect(() => {
     return subscribeShortcutCommand((command) => {
-      if (command === 'new-schedule' && !dialogOpen) {
+      if (command !== 'new-schedule') return;
+      if (activeTab === 'todos') {
+        if (!todoDialogOpen) openCreateTodo();
+      } else if (activeTab === 'realtime') {
+        setRealtimeCreateNonce((n) => n + 1);
+      } else if (!dialogOpen) {
         openCreate(null);
       }
     });
-  }, [dialogOpen, openCreate]);
+  }, [activeTab, dialogOpen, openCreate, openCreateTodo, todoDialogOpen]);
 
   const openEdit = (schedule: RouterSchedule) => {
     setDetailScheduleId(null);
@@ -275,6 +313,10 @@ export function SchedulesView() {
     [detailScheduleId, schedules],
   );
 
+  const openTodoCount = useMemo(
+    () => todos.filter((item) => item.status === 'open').length,
+    [todos],
+  );
   const activeRealtimeCount = useMemo(
     () => realtimeFlows.filter((f) => f.status === 'active').length,
     [realtimeFlows],
@@ -284,15 +326,84 @@ export function SchedulesView() {
     [realtimeFlows],
   );
 
+  const saveTodo = async (draft: TodoDraft) => {
+    setTodoBusy(true);
+    setError('');
+    try {
+      await window.opc?.router.createTodo?.(draft);
+      setTodoDialogOpen(false);
+      await refreshTodos();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setTodoBusy(false);
+    }
+  };
+
+  const completeTodo = async (id: string) => {
+    setError('');
+    try {
+      await window.opc?.router.completeTodo?.(id);
+      await refreshTodos();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  };
+
+  const reopenTodo = async (id: string) => {
+    setError('');
+    try {
+      await window.opc?.router.reopenTodo?.(id);
+      await refreshTodos();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  };
+
+  const snoozeTodoTomorrow = async (id: string) => {
+    setError('');
+    try {
+      await window.opc?.router.snoozeTodo?.(id, Date.now() + 24 * 60 * 60_000);
+      await refreshTodos();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  };
+
+  const deleteTodo = async (id: string) => {
+    setError('');
+    try {
+      await window.opc?.router.deleteTodo?.(id);
+      await refreshTodos();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  };
+
+  const focusTab = (tab: SchedulesTab) => {
+    setActiveTab(tab);
+    const refMap: Record<SchedulesTab, HTMLButtonElement | null> = {
+      todos: todosTabRef.current,
+      schedules: plansTabRef.current,
+      realtime: realtimeTabRef.current,
+    };
+    refMap[tab]?.focus();
+  };
+
   const handleTabKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'ArrowRight' || event.key === 'End') {
+    const idx = TAB_ORDER.indexOf(activeTab);
+    if (event.key === 'ArrowRight') {
       event.preventDefault();
-      setActiveTab('realtime');
-      realtimeTabRef.current?.focus();
-    } else if (event.key === 'ArrowLeft' || event.key === 'Home') {
+      focusTab(TAB_ORDER[(idx + 1) % TAB_ORDER.length]!);
+    } else if (event.key === 'ArrowLeft') {
       event.preventDefault();
-      setActiveTab('schedules');
-      plansTabRef.current?.focus();
+      focusTab(TAB_ORDER[(idx - 1 + TAB_ORDER.length) % TAB_ORDER.length]!);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      focusTab(TAB_ORDER[0]!);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      focusTab(TAB_ORDER[TAB_ORDER.length - 1]!);
     }
   };
 
@@ -339,15 +450,21 @@ export function SchedulesView() {
 
       <div className="relative z-10 mx-auto w-full max-w-[760px] px-6 pt-12 pb-14 sm:px-8">
         {/* Minimal Editorial Header */}
-        <header className="mb-4 flex flex-wrap items-center justify-between gap-4">
-          <div className="min-w-0">
+        <header className="mb-4 flex items-start justify-between gap-4 sm:items-center">
+          <div className="min-w-0 flex-1">
             <h1 className="text-[24px] font-bold tracking-tight text-ink">
-              {activeTab === 'realtime' ? t('realtime.title') : t('schedules.title')}
+              {activeTab === 'todos'
+                ? t('todos.title')
+                : activeTab === 'realtime'
+                  ? t('realtime.title')
+                  : t('schedules.title')}
             </h1>
             <p className="mt-1 text-xs-plus text-ink-tertiary">
-              {activeTab === 'realtime'
-                ? t('realtime.subtitle', { assistant: assistantLabel })
-                : t('schedules.subtitle', { assistant: assistantLabel })}
+              {activeTab === 'todos'
+                ? t('todos.subtitle', { assistant: assistantLabel })
+                : activeTab === 'realtime'
+                  ? t('realtime.subtitle', { assistant: assistantLabel })
+                  : t('schedules.subtitle', { assistant: assistantLabel })}
             </p>
           </div>
 
@@ -374,7 +491,9 @@ export function SchedulesView() {
             <button
               type="button"
               onClick={() => {
-                if (activeTab === 'realtime') {
+                if (activeTab === 'todos') {
+                  openCreateTodo();
+                } else if (activeTab === 'realtime') {
                   setRealtimeCreateNonce((n) => n + 1);
                 } else {
                   openCreate(null);
@@ -383,18 +502,51 @@ export function SchedulesView() {
               className="inline-flex h-9 items-center gap-1.5 rounded-full bg-primary-btn px-4 text-sm font-medium text-primary-btn-text shadow-xs transition hover:bg-primary-btn-hover"
             >
               <Plus size={16} aria-hidden="true" />
-              {activeTab === 'realtime' ? t('realtime.newFlow') : t('schedules.newPlan')}
+              {activeTab === 'todos'
+                ? t('todos.newTodo')
+                : activeTab === 'realtime'
+                  ? t('realtime.newFlow')
+                  : t('schedules.newPlan')}
             </button>
           </div>
         </header>
 
-        {/* Quiet Accessible Section Switcher with Active Underline Indicator */}
+        {/* Quiet Accessible Section Switcher with Border Underline Indicator (forced-colors safe) */}
         <div
           role="tablist"
           aria-label={t('schedules.title')}
           onKeyDown={handleTabKeyDown}
           className="mb-5 flex flex-nowrap items-center gap-6 overflow-x-auto border-b border-line/70"
         >
+          <button
+            ref={todosTabRef}
+            id={todosTabId}
+            type="button"
+            role="tab"
+            tabIndex={activeTab === 'todos' ? 0 : -1}
+            aria-selected={activeTab === 'todos'}
+            onClick={() => setActiveTab('todos')}
+            className={cn(
+              'relative inline-flex shrink-0 items-center gap-2 pb-2.5 text-sm font-medium transition-colors outline-none focus-visible:text-ink',
+              activeTab === 'todos'
+                ? 'text-ink'
+                : 'text-ink-tertiary hover:text-ink-secondary',
+            )}
+          >
+            <span>{t('schedules.tabs.todos')}</span>
+            {openTodoCount > 0 ? (
+              <span className="rounded-full bg-surface-muted px-1.5 py-px font-mono text-3xs text-ink-secondary tabular-nums">
+                {openTodoCount}
+              </span>
+            ) : null}
+            {activeTab === 'todos' ? (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 bottom-0 border-b-2 border-accent"
+              />
+            ) : null}
+          </button>
+
           <button
             ref={plansTabRef}
             id={plansTabId}
@@ -404,9 +556,9 @@ export function SchedulesView() {
             aria-selected={activeTab === 'schedules'}
             onClick={() => setActiveTab('schedules')}
             className={cn(
-              'relative inline-flex shrink-0 items-center gap-2 pb-2.5 text-sm transition-colors outline-none focus-visible:text-ink',
+              'relative inline-flex shrink-0 items-center gap-2 pb-2.5 text-sm font-medium transition-colors outline-none focus-visible:text-ink',
               activeTab === 'schedules'
-                ? 'font-semibold text-ink'
+                ? 'text-ink'
                 : 'text-ink-tertiary hover:text-ink-secondary',
             )}
           >
@@ -419,7 +571,7 @@ export function SchedulesView() {
             {activeTab === 'schedules' ? (
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-accent"
+                className="pointer-events-none absolute inset-x-0 bottom-0 border-b-2 border-accent"
               />
             ) : null}
           </button>
@@ -433,9 +585,9 @@ export function SchedulesView() {
             aria-selected={activeTab === 'realtime'}
             onClick={() => setActiveTab('realtime')}
             className={cn(
-              'relative inline-flex shrink-0 items-center gap-2 pb-2.5 text-sm transition-colors outline-none focus-visible:text-ink',
+              'relative inline-flex shrink-0 items-center gap-2 pb-2.5 text-sm font-medium transition-colors outline-none focus-visible:text-ink',
               activeTab === 'realtime'
-                ? 'font-semibold text-ink'
+                ? 'text-ink'
                 : 'text-ink-tertiary hover:text-ink-secondary',
             )}
           >
@@ -454,13 +606,28 @@ export function SchedulesView() {
             {activeTab === 'realtime' ? (
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-accent"
+                className="pointer-events-none absolute inset-x-0 bottom-0 border-b-2 border-accent"
               />
             ) : null}
           </button>
         </div>
 
-        {activeTab === 'realtime' ? (
+        {activeTab === 'todos' ? (
+          <div role="tabpanel" aria-labelledby={todosTabId}>
+            <TodoPanel
+              assistantLabel={assistantLabel}
+              locale={locale}
+              nowMs={nowMs}
+              todos={todos}
+              error={todoDialogOpen ? '' : error}
+              onOpenCreate={openCreateTodo}
+              onComplete={completeTodo}
+              onReopen={reopenTodo}
+              onSnoozeTomorrow={snoozeTodoTomorrow}
+              onDelete={deleteTodo}
+            />
+          </div>
+        ) : activeTab === 'realtime' ? (
           <div role="tabpanel" aria-labelledby={realtimeTabId} tabIndex={0}>
             <RealtimeFlowsPanel
               assistantLabel={assistantLabel}
@@ -481,7 +648,7 @@ export function SchedulesView() {
           <button
             type="button"
             onClick={() => setDetailScheduleId(nextUpcoming.id)}
-            className="group mb-5 flex w-full items-center justify-between gap-3 rounded-2xl border border-line/75 bg-surface/75 px-4 py-2.5 text-left backdrop-blur-md transition hover:border-line-strong hover:bg-surface"
+            className="group mb-5 flex w-full items-center justify-between gap-3 rounded-xl border border-line/75 bg-surface/75 px-4 py-2.5 text-left backdrop-blur-md transition hover:border-line-strong hover:bg-surface"
           >
             <div className="flex min-w-0 flex-1 items-center gap-2.5 text-xs">
               <span className="relative flex size-2 shrink-0" aria-hidden="true">
@@ -522,7 +689,7 @@ export function SchedulesView() {
           {error && !dialogOpen ? (
             <p
               role="alert"
-              className="mb-3 rounded-2xl border border-danger/35 bg-danger/10 px-4 py-2.5 text-xs text-danger backdrop-blur-sm"
+              className="mb-3 rounded-xl border border-danger/35 bg-danger/10 px-4 py-2.5 text-xs text-danger backdrop-blur-sm"
             >
               {error}
             </p>
@@ -610,7 +777,7 @@ export function SchedulesView() {
               <div className="space-y-2.5">{sortedLive.map(renderScheduleCard)}</div>
             )
           ) : schedules.length === 0 ? (
-            <div className="rounded-3xl border border-line/75 bg-surface/82 px-6 py-10 backdrop-blur-md">
+            <div className="rounded-xl border border-line/75 bg-surface/82 px-6 py-10 backdrop-blur-md">
               <div className="mx-auto flex max-w-md flex-col items-center text-center">
                 <BuddyMark size="lg" phase="idle" interactive />
                 <h2 className="mt-2.5 text-base font-semibold text-ink">
@@ -640,7 +807,7 @@ export function SchedulesView() {
                       key={preset.id}
                       type="button"
                       onClick={() => openCreate(preset)}
-                      className="group rounded-2xl border border-line/80 bg-surface/75 p-3.5 text-left transition hover:border-line-strong hover:bg-surface"
+                      className="group rounded-lg border border-line/80 bg-surface/75 p-3.5 text-left transition hover:border-line-strong hover:bg-surface"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="truncate text-sm font-medium text-ink group-hover:text-accent-ink">
@@ -660,7 +827,7 @@ export function SchedulesView() {
               </div>
             </div>
           ) : (
-            <div className="flex flex-col items-center justify-center rounded-3xl border border-line/75 bg-surface/82 px-6 py-12 text-center backdrop-blur-md">
+            <div className="flex flex-col items-center justify-center rounded-xl border border-line/75 bg-surface/82 px-6 py-12 text-center backdrop-blur-md">
               <span className="mb-3 grid size-10 place-items-center rounded-full bg-surface-muted text-ink-quaternary">
                 <SearchX size={18} aria-hidden="true" />
               </span>
@@ -695,6 +862,18 @@ export function SchedulesView() {
         onTogglePause={(target) => void toggleStatus(target)}
         onDuplicate={openDuplicate}
         onCancelSchedule={(target) => void cancelSchedule(target)}
+      />
+
+      <TodoDialog
+        open={todoDialogOpen}
+        assistantLabel={assistantLabel}
+        busy={todoBusy}
+        error={error}
+        onClose={() => {
+          setTodoDialogOpen(false);
+          setError('');
+        }}
+        onSave={saveTodo}
       />
 
       <ScheduleDialog

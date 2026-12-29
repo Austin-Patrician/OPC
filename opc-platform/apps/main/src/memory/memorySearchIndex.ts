@@ -106,7 +106,7 @@ export class MemorySearchIndex {
 
   private searchLoaded(
     query: string,
-    options: MemorySearchOptions = {},
+    options: MemorySearchOptions & { autoRecall?: boolean } = {},
   ): ScoredChunkHit[] {
     const cleanQuery = query.trim();
     if (!cleanQuery) return [];
@@ -129,7 +129,10 @@ export class MemorySearchIndex {
     }
     if (allChunks.length === 0) return [];
 
-    const queryTokens = tokenizeForSearch(cleanQuery);
+    const autoRecallPrepared = options.autoRecall ? sanitizeAutoRecallQuery(cleanQuery) : null;
+    const queryTokens = autoRecallPrepared
+      ? autoRecallPrepared.tokens
+      : tokenizeForSearch(cleanQuery);
     if (queryTokens.length === 0) return [];
 
     const avgLen =
@@ -148,7 +151,8 @@ export class MemorySearchIndex {
     const n = allChunks.length;
     const k1 = 1.5;
     const b = 0.75;
-    const queryLower = cleanQuery.toLowerCase();
+    const queryLower = (autoRecallPrepared ? autoRecallPrepared.cleaned : cleanQuery).toLowerCase();
+    const minSubstringLen = options.autoRecall ? 3 : 2;
     const scored: ScoredChunkHit[] = [];
 
     for (const chunk of allChunks) {
@@ -170,7 +174,7 @@ export class MemorySearchIndex {
         }
       }
 
-      if (queryLower.length >= 2) {
+      if (queryLower.length >= minSubstringLen) {
         if (
           chunk.sectionTitle.toLowerCase().includes(queryLower) ||
           chunk.docTitle.toLowerCase().includes(queryLower)
@@ -243,12 +247,16 @@ export class MemorySearchIndex {
     playbook: MemorySearchHit[];
     snippets: MemorySearchHit[];
   } {
+    if (sanitizeAutoRecallQuery(query).tokens.length === 0) {
+      return { playbook: [], snippets: [] };
+    }
     this.refresh(false);
     const playbookRows = this.searchLoaded(query, {
       categories: ['playbook'],
       limit: 2,
       minScore: 0.45,
       includeArchive: false,
+      autoRecall: true,
       now,
     });
     const snippetRows = this.searchLoaded(query, {
@@ -256,6 +264,7 @@ export class MemorySearchIndex {
       limit: 3,
       minScore: 0.45,
       includeArchive: false,
+      autoRecall: true,
       now,
     });
     const hitKeys = [...playbookRows, ...snippetRows]
@@ -543,6 +552,126 @@ function buildTermFreq(tokens: readonly string[]): Map<string, number> {
     tf.set(token, (tf.get(token) ?? 0) + 1);
   }
   return tf;
+}
+
+const ROUTER_RECALL_FILLER_PHRASE_RE =
+  /(?:有没有|有什么|什么样|为什么|怎么办|怎么样|没问题|怎么|什么|哪些|哪个|哪里|哪儿|最近|目前|现在|一下|帮我|帮忙|请问|麻烦|辛苦|告诉我|可以吗|好的|好啊|好吧|可以|行吧|收到|明白|了解|知道|谢谢|感谢|没事|没了|不用|不要|不错|挺好|太好|哈哈|呵呵|嗯嗯|哦哦|你好|您好|在吗|在么|早安|晚安|拜拜|再见|加油|没有|不是|就是|还是|或者|但是|不过|因为|所以|如果|已经|正在|需要|想要|觉得|感觉|看看|这个|那个|这些|那些|这里|那里|[吗么呢吧啊呀哦嗯啦嘛了的])/g;
+
+const ROUTER_RECALL_STOPWORDS = new Set([
+  '好',
+  '行',
+  '对',
+  '不',
+  '没',
+  '我',
+  '你',
+  '他',
+  '她',
+  '它',
+  '这',
+  '那',
+  '是',
+  '在',
+  '有',
+  '去',
+  '来',
+  '要',
+  '想',
+  '会',
+  '能',
+  '啥',
+  '都',
+  '也',
+  '就',
+  '再',
+  '还',
+  '很',
+  '太',
+  '真',
+  'ok',
+  'okay',
+  'yes',
+  'yep',
+  'yeah',
+  'no',
+  'nope',
+  'hi',
+  'hey',
+  'hello',
+  'thx',
+  'thanks',
+  'thank',
+  'ty',
+  'pls',
+  'please',
+  'sure',
+  'cool',
+  'great',
+  'nice',
+  'good',
+  'fine',
+  'got',
+  'gotcha',
+  'bye',
+  'the',
+  'and',
+  'for',
+  'that',
+  'this',
+  'with',
+  'from',
+  'have',
+  'has',
+  'had',
+  'what',
+  'when',
+  'where',
+  'which',
+  'how',
+  'why',
+  'can',
+  'could',
+  'would',
+  'should',
+  'any',
+  'some',
+  'are',
+  'was',
+  'were',
+  'been',
+  'will',
+  'just',
+  'about',
+  'into',
+  'your',
+  'you',
+  'all',
+  'not',
+  'but',
+  'out',
+  'now',
+  'todo',
+  'todos',
+]);
+
+/**
+ * Strips conversational filler phrases and high-frequency function stopwords before
+ * passive Router auto-recall so brief acknowledgments ("好的", "收到", "ok") or
+ * generic interrogatives ("最近有什么代办么") never inject unrelated memories.
+ */
+export function sanitizeAutoRecallQuery(raw: string): {
+  cleaned: string;
+  tokens: string[];
+} {
+  const stripped = raw
+    .replace(ROUTER_RECALL_FILLER_PHRASE_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!stripped) return { cleaned: '', tokens: [] };
+  const tokens = tokenizeForSearch(stripped).filter(
+    (token) => !ROUTER_RECALL_STOPWORDS.has(token),
+  );
+  return { cleaned: stripped, tokens };
 }
 
 export function tokenizeForSearch(raw: string): string[] {

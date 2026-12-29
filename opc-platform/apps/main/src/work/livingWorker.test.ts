@@ -57,8 +57,8 @@ describe('Living Worker：共享线程工作区、热上下文复用与安全转
       title: thread.title,
       contract: {
         objective: '写一个极简落地页',
-        deliverable: 'index.html',
-        outputs: [{ kind: 'file', path: 'index.html', description: '落地页 HTML' }],
+        delivery: 'files',
+        expectedFiles: ['index.html'],
       },
       assigneeId: template.id,
       threadId: thread.id,
@@ -82,6 +82,8 @@ describe('Living Worker：共享线程工作区、热上下文复用与安全转
     expect(followUp?.workspaceRelPath).toBe(first.task.workspaceRelPath);
     expect(followUp?.workerId).toBe(first.task.workerId);
     expect(followUp?.turnMode).toBe('append');
+    // Follow-up turns default cleanly to `'text'` unless explicitly requesting `'files'`.
+    expect(followUp?.contract?.delivery).toBe('text');
 
     // Clean up queued/running task before disposal
     await work.abortThread(thread.id, '测试清理');
@@ -153,7 +155,7 @@ describe('Living Worker：共享线程工作区、热上下文复用与安全转
       title: '写工具',
       brief: '写个 CLI',
       deliverableSpec: 'cli.js',
-      contract: { objective: '写个 CLI', deliverable: 'cli.js', outputs: [{ kind: 'text', description: '结论' }] },
+      contract: { objective: '写个 CLI', delivery: 'text' },
       assigneeId: 'tpl-1',
       assigneeName: '助手',
       workerId: 'w-thread-1',
@@ -189,7 +191,7 @@ describe('Living Worker：共享线程工作区、热上下文复用与安全转
       ...baseTask,
       id: 't-2',
       turnMode: 'append',
-      contract: { objective: '加一个 --json 参数', deliverable: 'cli.js', outputs: [{ kind: 'text', description: '结论' }] },
+      contract: { objective: '加一个 --json 参数', delivery: 'text' },
     };
     await brain.execute({ task: turn2, workspaceDir: dir, log: () => undefined });
     expect(createdCount).toBe(1);
@@ -278,7 +280,7 @@ describe('Living Worker：共享线程工作区、热上下文复用与安全转
         title: '重做 PPT',
         brief: '改高级风格',
         deliverableSpec: 'output/deck.pptx',
-        contract: { objective: '改高级风格', deliverable: 'output/deck.pptx', outputs: [] },
+        contract: { objective: '改高级风格', delivery: 'files', expectedFiles: ['deck.pptx'] },
         assigneeId: 'tpl-1',
         assigneeName: '助手',
         workerId: 'w-pivot-1',
@@ -433,8 +435,8 @@ describe('联动修复 #2：浏览器截图多模态图像块与线程级会话�
       title: thread.title,
       contract: {
         objective: '先创建一个空白简历模板',
-        deliverable: 'resume.docx',
-        outputs: [{ kind: 'file', path: 'resume.docx', description: '中文简历' }],
+        delivery: 'files',
+        expectedFiles: ['resume.docx'],
       },
       assigneeId: template.id,
       threadId: thread.id,
@@ -508,8 +510,8 @@ describe('联动修复 #2：浏览器截图多模态图像块与线程级会话�
       title: thread.title,
       contract: {
         objective: '画一张角色三视图',
-        deliverable: 'output/turnaround.png',
-        outputs: [{ kind: 'file', path: 'output/turnaround.png', description: '三视图' }],
+        delivery: 'files',
+        expectedFiles: ['三视图 PNG'],
       },
       assigneeId: template.id,
       threadId: thread.id,
@@ -622,7 +624,7 @@ describe('联动修复 #2：浏览器截图多模态图像块与线程级会话�
       title: '续跑测试',
       brief: '继续完善',
       deliverableSpec: 'out.md',
-      contract: { objective: '继续完善', deliverable: 'out.md', outputs: [] },
+      contract: { objective: '继续完善', delivery: 'text' },
       assigneeId: 'tpl-1',
       assigneeName: '助手',
       workerId: 'w-append-1',

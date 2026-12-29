@@ -23,7 +23,7 @@ export interface SqliteProbe {
 }
 
 const REPAIRED_SCHEMA_SETTING_KEY = 'db.repaired_schema_version';
-const REPAIRED_SCHEMA_REVISION = 5;
+const REPAIRED_SCHEMA_REVISION = 6;
 const POOLED_WORKER_MIGRATION_KEY = 'worker.harness_pool_migrated_v1';
 
 function schemaRepairStamp(db: CompanyDatabase): string {
@@ -81,6 +81,7 @@ export function openCompanyDatabase(file: string): CompanyDatabase {
   ensureRemoteTables(db);
   repairTriggerSourceConstraint(db);
   ensureRealtimeFlowTables(db);
+  ensureTodoTables(db);
   ensurePerformanceIndexes(db);
   ensurePooledWorkerMigration(db);
   markSchemaRepaired(db);
@@ -180,6 +181,34 @@ export function ensureRealtimeFlowTables(db: CompanyDatabase): void {
     );
     CREATE INDEX IF NOT EXISTS idx_realtime_flow_trigger_recent
       ON realtime_flow_trigger(flow_id, triggered_at DESC);
+  `);
+}
+
+/**
+ * Ensures stateful todo & work-thread follow-up table exists (idempotent).
+ * Kept outside `SCHEMA_VERSION` migrations to avoid touching legacy pending V59.
+ */
+export function ensureTodoTables(db: CompanyDatabase): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS todo_item (
+      id                TEXT PRIMARY KEY,
+      title             TEXT NOT NULL,
+      note              TEXT NOT NULL DEFAULT '',
+      kind              TEXT NOT NULL CHECK (kind IN ('personal','follow_up')) DEFAULT 'personal',
+      status            TEXT NOT NULL CHECK (status IN ('open','done','dropped')) DEFAULT 'open',
+      thread_id         TEXT,
+      remind_at         INTEGER,
+      snoozed_until     INTEGER,
+      last_mentioned_at INTEGER,
+      mention_count     INTEGER NOT NULL DEFAULT 0,
+      created_at        INTEGER NOT NULL,
+      updated_at        INTEGER NOT NULL,
+      completed_at      INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_todo_item_remind
+      ON todo_item(status, remind_at);
+    CREATE INDEX IF NOT EXISTS idx_todo_item_active
+      ON todo_item(status, snoozed_until, updated_at DESC);
   `);
 }
 

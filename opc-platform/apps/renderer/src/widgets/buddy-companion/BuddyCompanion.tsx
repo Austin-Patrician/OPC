@@ -30,7 +30,7 @@ import {
 
 interface BuddyCompanionProps {
   activity?: AssistantActivity;
-  /** Hide while WelcomeCanvas renders the centered 180px hero bear. */
+  /** Hide while WelcomeCanvas renders the centered hero bear. */
   hidden?: boolean;
   /** True when the user is viewing the chat workspace. */
   isOnChatPage: boolean;

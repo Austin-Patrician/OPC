@@ -115,8 +115,7 @@ describe('browserTool 人机接管与高效工具集', () => {
       title: thread.title,
       contract: {
         objective: thread.goal,
-        deliverable: 'output/notes.md',
-        outputs: [{ kind: 'file', path: 'output/notes.md', description: '笔记摘要' }],
+        delivery: 'text',
       },
       assigneeId: template.id,
       threadId: thread.id,
@@ -299,8 +298,7 @@ describe('browserTool 人机接管与高效工具集', () => {
       title: thread.title,
       contract: {
         objective: thread.goal,
-        deliverable: 'output/profile.md',
-        outputs: [{ kind: 'file', path: 'output/profile.md', description: '主页数据' }],
+        delivery: 'text',
       },
       assigneeId: template.id,
       threadId: thread.id,
@@ -409,8 +407,7 @@ describe('browserTool 人机接管与高效工具集', () => {
       title: thread.title,
       contract: {
         objective: thread.goal,
-        deliverable: 'output/done.md',
-        outputs: [{ kind: 'file', path: 'output/done.md', description: '结果' }],
+        delivery: 'text',
       },
       assigneeId: template.id,
       threadId: thread.id,
@@ -639,8 +636,7 @@ describe('browserTool 人机接管与高效工具集', () => {
       title: thread.title,
       contract: {
         objective: thread.goal,
-        deliverable: 'output/page.md',
-        outputs: [{ kind: 'file', path: 'output/page.md', description: '页面摘要' }],
+        delivery: 'text',
       },
       assigneeId: template.id,
       threadId: thread.id,

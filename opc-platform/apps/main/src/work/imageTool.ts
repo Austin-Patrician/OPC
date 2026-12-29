@@ -17,6 +17,14 @@ export interface ImageToolDeps {
   /** Resolves the configured image provider/model and returns the raw bytes. */
   generate: (input: { prompt: string; modelId?: string; options?: GenerateImageOptions }) => Promise<GeneratedBytes>;
   capabilities: () => ImageModelCapabilities | null;
+  /** Fallback workspace root when the conversation has no explicit cwd. */
+  defaultRoot?: string;
+  /** Publishes the generated image as a task artifact when `publish !== false`. */
+  onPublishArtifact?: (input: {
+    relPath: string;
+    absolutePath: string;
+    conversationId?: unknown;
+  }) => void | Promise<void>;
 }
 
 type ImageExt = 'png' | 'jpg' | 'webp' | 'gif' | 'svg';
@@ -88,6 +96,12 @@ export function createImageToolExtension(deps: ImageToolDeps) {
                 'Target workspace-relative file path, e.g. output/character.png, output/wave.gif, or output/logo.svg. Defaults to a timestamped name matching output_format.',
             }),
           ),
+          publish: Type.Optional(
+            Type.Boolean({
+              description:
+                'Whether to publish the generated image as a user-facing deliverable (default true). Set false for intermediate assets such as PPT backgrounds or video keyframes.',
+            }),
+          ),
           ...imageProperties,
         }),
         execute: async (args, api, context): Promise<ToolExecutionResult> => {
@@ -134,11 +148,22 @@ export function createImageToolExtension(deps: ImageToolDeps) {
             };
           }
 
+          const shouldPublish = args.publish !== false;
+          if (shouldPublish && deps.onPublishArtifact) {
+            const agent = typeof api.agent === 'function' ? await api.agent(context) : undefined;
+            const root = path.resolve(agent?.cwd ?? deps.defaultRoot ?? process.cwd());
+            await deps.onPublishArtifact({
+              relPath: targetPath,
+              absolutePath: path.resolve(root, targetPath),
+              conversationId: api.conversationId,
+            });
+          }
+
           return {
             output: [
               {
                 type: 'text' as const,
-                text: `已生成 ${targetPath}（${generated.bytes.byteLength} B，模型 ${generated.model ?? 'unknown'}）`,
+                text: `已生成 ${targetPath}（${generated.bytes.byteLength} B，模型 ${generated.model ?? 'unknown'}${shouldPublish ? '，已发布为交付物' : '，仅落盘作中间素材'}）`,
               },
             ],
             details: {
@@ -146,6 +171,7 @@ export function createImageToolExtension(deps: ImageToolDeps) {
               bytes: generated.bytes.byteLength,
               mimeType: generated.mimeType ?? 'image/png',
               model: generated.model ?? 'unknown',
+              published: shouldPublish,
             },
           };
         },
@@ -209,7 +235,7 @@ function parseOptions(
   capabilities: ImageModelCapabilities | null,
 ): { value: GenerateImageOptions } | { error: string } {
   const options: GenerateImageOptions = {};
-  const names = Object.keys(args).filter((name) => name !== 'prompt' && name !== 'filename');
+  const names = Object.keys(args).filter((name) => name !== 'prompt' && name !== 'filename' && name !== 'publish');
   for (const rawName of names) {
     const value = args[rawName];
     if (value === undefined) continue;

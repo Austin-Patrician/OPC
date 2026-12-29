@@ -149,4 +149,40 @@ describe('MemorySearchIndex', () => {
     expect(selected.some((item) => item.entry.includes('token_18'))).toBe(true);
     expect(DAY_MS).toBe(86_400_000);
   });
+
+  it('skips passive router auto-recall on short acknowledgments and generic filler queries while keeping topical recall intact', () => {
+    store.upsertPlaybookEntry(
+      '产品需求验证（JTBD）',
+      '避免：只听用户说“挺好的” → 正确做法：追问是否真的照着产出物去下单执行。',
+    );
+    store.upsertPlaybookEntry(
+      '模型微调边界',
+      '避免：混为一谈 → 正确做法：讲明“能做什么/做不到什么”。',
+    );
+    store.upsertTopicDoc(
+      'home-noise',
+      '居住噪音与购房隔音关注',
+      '## 沟通进展\n- 已上门沟通，邻居回复“好的”，当晚明显安静；购房关注上海松江浮筑地坪与隔音垫。',
+    );
+
+    // Short acknowledgments / greetings should never inject unrelated memories
+    for (const filler of ['好的', '好的，谢谢啦！', '收到', 'ok thanks', '你好', '在吗']) {
+      const recalled = index.recallForRouter(filler);
+      expect(recalled.playbook).toEqual([]);
+      expect(recalled.snippets).toEqual([]);
+    }
+
+    // Generic status interrogative should not false-match "什么" inside unrelated playbook entries
+    const statusQuery = index.recallForRouter('最近有什么代办么');
+    expect(statusQuery.playbook).toEqual([]);
+    expect(statusQuery.snippets).toEqual([]);
+
+    // Genuine topical queries still recall accurately
+    const topical = index.recallForRouter('上海松江购房隔音方案怎么样');
+    expect(topical.snippets.some((hit) => hit.relPath === 'topics/home-noise.md')).toBe(true);
+
+    // Explicit search (used by recall_memory tool) remains unfiltered
+    const explicitHits = index.search('挺好的', { minScore: 0 });
+    expect(explicitHits.length).toBeGreaterThan(0);
+  });
 });

@@ -92,6 +92,42 @@ describe('调度循环', () => {
     expect(delivered.join('\n')).toContain('用户提前创建的定时请求');
   });
 
+  it('待办精准提醒 todo.due 与在线轻关心 todo.checkin 绕过噪声预筛与语义门，并透传静默资格', async () => {
+    const contexts: Array<{ hasTodoCheckinOnly?: boolean } | undefined> = [];
+    const delivered: string[] = [];
+    const router = new Router({
+      threads,
+      prefilter: () => 'drop',
+      semantic: async () => { throw new Error('待办事件不应经过语义预筛'); },
+      deliver: (text, _targets, ctx) => {
+        delivered.push(text);
+        contexts.push(ctx);
+      },
+    });
+
+    threads.enqueueEvent({
+      source: 'manual',
+      kind: 'todo.checkin',
+      payload: {
+        items: [{ todoId: 'td-1', title: '买焊台', note: '', kind: 'personal', threadId: null }],
+      },
+    });
+    const r1 = await router.tick();
+    expect(r1.routed).toBe(1);
+    expect(delivered[0]).toContain('买焊台');
+    expect(contexts[0]?.hasTodoCheckinOnly).toBe(true);
+
+    threads.enqueueEvent({
+      source: 'manual',
+      kind: 'todo.due',
+      payload: { todoId: 'td-2', title: '给房东转账', note: '', kind: 'personal', threadId: null, remindAt: now },
+    });
+    const r2 = await router.tick();
+    expect(r2.routed).toBe(1);
+    expect(delivered[1]).toContain('给房东转账');
+    expect(contexts[1]?.hasTodoCheckinOnly).toBeUndefined();
+  });
+
   it('一批事件合成一条输入，不是一条一个调用', async () => {
     for (const text of ['第一件', '第二件', '第三件']) {
       threads.enqueueEvent({ source: 'im', kind: 'user_message', payload: { text } });
@@ -858,5 +894,37 @@ describe('Router 的负载', () => {
     expect(isExplicitInterruptMessage('帮我查一下什么时候停止服务')).toBe(false);
     expect(isExplicitInterruptMessage('停电了怎么办')).toBe(false);
     expect(isExplicitInterruptMessage('取消订单怎么操作')).toBe(false);
+  });
+
+  it('单条较长纯文本执行体汇报（如 8000 字符结构化 Markdown）完整内联给 Router，不截断也不产生额外 recall 往返', () => {
+    const longMarkdown = `## 架构对比结论\n${'第一部分核心分析内容。'.repeat(750)}\n## 落地建议\n完整结尾。`;
+    expect(longMarkdown.length).toBeGreaterThan(8_000);
+    expect(longMarkdown.length).toBeLessThan(12_000);
+
+    const report: WorkReport = {
+      id: 'rep-long-1',
+      threadId: 'th-1',
+      taskId: 'task-1',
+      subject: null,
+      level: 'notify',
+      kind: 'report',
+      title: '竞品架构对比调研',
+      body: longMarkdown,
+      createdAt: 1,
+      readAt: null,
+      result: {
+        taskId: 'task-1',
+        status: 'accepted',
+        conclusion: longMarkdown,
+        artifacts: [],
+        acceptance: null,
+        evidence: [],
+      },
+    };
+
+    const packed = composeInput([], [report], DEFAULT_INLINE_BUDGET);
+    expect(packed).toContain('完整结尾。');
+    expect(packed).not.toContain('recall rep-long-1');
+    expect(packed).not.toContain('产物：');
   });
 });

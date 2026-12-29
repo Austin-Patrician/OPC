@@ -61,8 +61,8 @@ export class DurableWorkRunner {
       title: task.title,
       contract: task.contract ?? {
         objective: task.brief,
-        deliverable: task.deliverableSpec,
-        outputs: [],
+        delivery: task.deliverableSpec?.trim() ? 'files' : 'text',
+        ...(task.deliverableSpec?.trim() ? { expectedFiles: [task.deliverableSpec.trim()] } : {}),
       },
       acceptanceCommand: task.acceptanceCommand,
       workspaceDir: path.resolve(this.deps.workspaceRoot, task.workspaceRelPath),
@@ -81,7 +81,7 @@ export class DurableWorkRunner {
 
     const settled = await this.awaitOutcome(task.id, harness, durableId);
     if (process.env.OPC_DEBUG_PERF === '1' || process.env.OPC_DEBUG_CACHE === '1') {
-      console.info(
+      console.warn(
         `[perf:durable] task=${task.id} status=${settled.status} harnessMs=${harnessMs} totalMs=${Date.now() - startedAt}`,
       );
     }

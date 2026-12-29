@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  partitionTaskArtifacts,
   type ObservatoryBlocker,
   type ObservatorySnapshot,
   type ObservatoryTaskDetail,
@@ -264,10 +263,7 @@ export class ObservatoryService {
                 updatedAt: latestTask.updatedAt,
                 totalTokens: latestTask.tokensUsed,
                 costUsd: latestTask.costUsd,
-                artifactCount: partitionTaskArtifacts(
-                  latestTask.artifacts,
-                  latestTask.contract?.outputs,
-                ).deliverables.length,
+                artifactCount: latestTask.artifacts.length,
                 traceCount: actionTraceCount,
                 ...(lastTrace
                   ? {

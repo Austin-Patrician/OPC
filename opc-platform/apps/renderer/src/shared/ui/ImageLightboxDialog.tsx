@@ -18,10 +18,28 @@ import {
   IMAGE_MIN_ZOOM,
 } from './imageZoom';
 import {
+  FOCUSGROUP_TOOLBAR_ATTR,
+  makeTooltipBinding,
+  ToolbarIconButton,
+  ToolbarTooltipLayer,
+  usePreviewToolbarInteractions,
+  type PreviewTooltipItem,
+} from './ToolbarTooltip';
+import {
   ZoomableImageViewport,
   type ImageZoomController,
   type ImageZoomSnapshot,
 } from './ZoomableImageViewport';
+
+export interface ImageLightboxActionItem {
+  key: string;
+  label: string;
+  description: string;
+  icon: ReactNode;
+  disabled?: boolean;
+  tone?: 'default' | 'danger';
+  onClick: () => void;
+}
 
 export interface ImageLightboxDialogProps {
   open: boolean;
@@ -31,7 +49,7 @@ export interface ImageLightboxDialogProps {
   title?: string;
   onError?: () => void;
   surface?: 'dark' | 'light' | 'muted';
-  headerActions?: ReactNode;
+  headerActionItems?: readonly ImageLightboxActionItem[];
   footerMeta?: ReactNode;
   testId?: string;
 }
@@ -74,7 +92,8 @@ function supportsNativeClosedBy(): boolean {
 
 /**
  * Native modal `<dialog>` image lightbox with cursor-anchored `Ctrl/Cmd + wheel` local
- * magnification, drag-to-pan, 1:1 actual-size toggle, and keyboard zoom/pan navigation.
+ * magnification, drag-to-pan, 1:1 actual-size toggle, keyboard zoom/pan navigation,
+ * and icon-only toolbar actions with descriptive top-layer tooltips.
  */
 export function ImageLightboxDialog({
   open,
@@ -84,15 +103,17 @@ export function ImageLightboxDialog({
   title,
   onError,
   surface = 'dark',
-  headerActions,
+  headerActionItems,
   footerMeta,
   testId = 'image-lightbox-dialog',
 }: ImageLightboxDialogProps) {
   const { t } = useTranslation();
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
   const controllerRef = useRef<ImageZoomController | null>(null);
   const pressedOutsideRef = useRef(false);
   const titleId = useId();
+  const tooltipPrefix = useId();
   const [snapshot, setSnapshot] = useState<ImageZoomSnapshot>(INITIAL_SNAPSHOT);
   const [openSession, setOpenSession] = useState(0);
 
@@ -114,6 +135,12 @@ export function ImageLightboxDialog({
     };
   }, [open]);
 
+  usePreviewToolbarInteractions(
+    dialogRef,
+    toolbarRef,
+    `${open}:${openSession}:${headerActionItems?.length ?? 0}`,
+  );
+
   const handleStateChange = useCallback((next: ImageZoomSnapshot) => {
     setSnapshot(next);
   }, []);
@@ -125,6 +152,55 @@ export function ImageLightboxDialog({
   const atMinZoom = snapshot.scale <= snapshot.minScale + 0.001;
   const atMaxZoom = snapshot.scale >= snapshot.maxScale - 0.001;
   const showActualSizeToggle = snapshot.actualSizeScale > 1.05;
+
+  const requestClose = () => {
+    const dialog = dialogRef.current;
+    if (dialog?.open) {
+      dialog.close();
+      return;
+    }
+    onClose();
+  };
+
+  const tooltipItems: PreviewTooltipItem[] = [
+    {
+      key: 'zoom-out',
+      title: t('chat.zoomOut'),
+      description: t('chat.imagePreview.zoomOutDesc'),
+    },
+    {
+      key: 'zoom-reset',
+      title: t('chat.zoomReset'),
+      description: t('chat.imagePreview.zoomResetDesc'),
+    },
+    {
+      key: 'zoom-in',
+      title: t('chat.zoomIn'),
+      description: t('chat.imagePreview.zoomInDesc'),
+    },
+  ];
+  if (showActualSizeToggle) {
+    tooltipItems.push({
+      key: 'actual-size',
+      title: t('chat.imagePreview.actualSizeShort'),
+      description: t('chat.imagePreview.actualSize'),
+    });
+  }
+  if (headerActionItems?.length) {
+    for (const action of headerActionItems) {
+      tooltipItems.push({
+        key: `action-${action.key}`,
+        title: action.label,
+        description: action.description,
+      });
+    }
+  }
+  tooltipItems.push({
+    key: 'close',
+    title: t('chat.imagePreview.close'),
+    description: t('chat.imagePreview.closeDesc'),
+  });
+  const bindTooltip = (key: string) => makeTooltipBinding(tooltipPrefix, key);
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDialogElement>) => {
     if (event.nativeEvent.isComposing || isEditableTarget(event.target)) return;
@@ -162,7 +238,12 @@ export function ImageLightboxDialog({
       return;
     }
 
-    if (!hasPrimaryMod && noAlt && snapshot.canPan) {
+    const inToolbar = Boolean(
+      toolbarRef.current &&
+        event.target instanceof Node &&
+        toolbarRef.current.contains(event.target),
+    );
+    if (!inToolbar && !hasPrimaryMod && noAlt && snapshot.canPan) {
       if (event.key === 'ArrowUp') {
         event.preventDefault();
         event.stopPropagation();
@@ -230,90 +311,121 @@ export function ImageLightboxDialog({
           ) : null}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div
+          ref={toolbarRef}
+          role="toolbar"
+          aria-label={t('chat.imagePreview.toolbarLabel')}
+          {...FOCUSGROUP_TOOLBAR_ATTR}
+          className="buddy-preview-toolbar flex shrink-0 items-center gap-1"
+        >
           <div
             role="group"
             aria-label={t('chat.imagePreview.zoomControls')}
             className="inline-flex items-center gap-0.5 rounded-lg border border-line bg-surface-muted/65 p-0.5"
           >
-            <button
-              type="button"
-              aria-disabled={atMinZoom}
-              onClick={() => {
-                if (!atMinZoom) controllerRef.current?.zoomOut();
-              }}
-              aria-label={t('chat.zoomOut')}
-              title={t('chat.zoomOut')}
-              className={`inline-flex min-h-7 min-w-7 items-center justify-center rounded-md text-ink-secondary transition hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
-                atMinZoom ? 'cursor-not-allowed opacity-40 hover:bg-transparent hover:text-ink-secondary' : ''
-              }`}
+            <ToolbarIconButton
+              binding={bindTooltip('zoom-out')}
+              ariaLabel={t('chat.zoomOut')}
+              fallbackTitle={`${t('chat.zoomOut')} — ${t('chat.imagePreview.zoomOutDesc')}`}
+              hasDescription
+              disabled={atMinZoom}
+              onClick={() => controllerRef.current?.zoomOut()}
             >
               <ZoomOut className="size-3.5" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
+            </ToolbarIconButton>
+            <ToolbarIconButton
+              binding={bindTooltip('zoom-reset')}
+              ariaLabel={t('chat.imagePreview.zoomPercentReset', { percent })}
+              fallbackTitle={`${t('chat.zoomReset')} — ${t('chat.imagePreview.zoomResetDesc')}`}
+              hasDescription
               onClick={() => controllerRef.current?.reset()}
-              aria-label={t('chat.imagePreview.zoomPercentReset', { percent })}
-              title={t('chat.zoomReset')}
-              className="inline-flex min-h-7 min-w-[3.25rem] items-center justify-center rounded-md px-1.5 font-mono text-[11.5px] tabular-nums text-ink-secondary transition hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              className="min-w-[3.25rem] px-1.5 font-mono text-[11.5px] tabular-nums"
             >
               {percent}%
-            </button>
-            <button
-              type="button"
-              aria-disabled={atMaxZoom}
-              onClick={() => {
-                if (!atMaxZoom) controllerRef.current?.zoomIn();
-              }}
-              aria-label={t('chat.zoomIn')}
-              title={t('chat.zoomIn')}
-              className={`inline-flex min-h-7 min-w-7 items-center justify-center rounded-md text-ink-secondary transition hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
-                atMaxZoom ? 'cursor-not-allowed opacity-40 hover:bg-transparent hover:text-ink-secondary' : ''
-              }`}
+            </ToolbarIconButton>
+            <ToolbarIconButton
+              binding={bindTooltip('zoom-in')}
+              ariaLabel={t('chat.zoomIn')}
+              fallbackTitle={`${t('chat.zoomIn')} — ${t('chat.imagePreview.zoomInDesc')}`}
+              hasDescription
+              disabled={atMaxZoom}
+              onClick={() => controllerRef.current?.zoomIn()}
             >
               <ZoomIn className="size-3.5" aria-hidden="true" />
-            </button>
+            </ToolbarIconButton>
             {showActualSizeToggle ? (
               <>
-                <span className="mx-0.5 h-3.5 w-px bg-line" aria-hidden="true" />
-                <button
-                  type="button"
-                  aria-pressed={snapshot.isActualSize}
+                <span
+                  role="separator"
+                  aria-orientation="vertical"
+                  className="mx-0.5 h-3.5 shrink-0 border-l border-line"
+                />
+                <ToolbarIconButton
+                  binding={bindTooltip('actual-size')}
+                  ariaLabel={t('chat.imagePreview.actualSizeShort')}
+                  fallbackTitle={t('chat.imagePreview.actualSize')}
+                  hasDescription
+                  pressed={snapshot.isActualSize}
                   onClick={() => controllerRef.current?.toggleActualSize()}
-                  aria-label={t('chat.imagePreview.actualSize')}
-                  title={t('chat.imagePreview.actualSize')}
-                  className={`inline-flex min-h-7 items-center justify-center rounded-md px-2 font-mono text-[11px] font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
-                    snapshot.isActualSize
-                      ? 'bg-accent-soft text-accent-ink'
-                      : 'text-ink-secondary hover:bg-surface-hover hover:text-ink'
-                  }`}
+                  className="px-2 font-mono text-[11px] font-medium"
                 >
                   1:1
-                </button>
+                </ToolbarIconButton>
               </>
             ) : null}
           </div>
 
-          {headerActions ? (
+          {headerActionItems?.length ? (
             <>
-              <span className="mx-0.5 h-4 w-px bg-line" aria-hidden="true" />
-              <div className="flex items-center gap-1.5">{headerActions}</div>
+              <span
+                role="separator"
+                aria-orientation="vertical"
+                className="mx-1 h-4 shrink-0 border-l border-line"
+              />
+              <div
+                role="group"
+                aria-label={t('chat.imagePreview.actionsLabel')}
+                className="inline-flex items-center gap-0.5"
+              >
+                {headerActionItems.map((action) => (
+                  <ToolbarIconButton
+                    key={action.key}
+                    binding={bindTooltip(`action-${action.key}`)}
+                    ariaLabel={action.label}
+                    fallbackTitle={`${action.label} — ${action.description}`}
+                    hasDescription
+                    disabled={action.disabled}
+                    tone={action.tone}
+                    onClick={action.onClick}
+                  >
+                    {action.icon}
+                  </ToolbarIconButton>
+                ))}
+              </div>
             </>
           ) : null}
 
-          <form method="dialog" className="m-0">
-            <button
-              type="submit"
-              autoFocus
-              aria-label={t('chat.imagePreview.close')}
-              title={t('chat.imagePreview.close')}
-              className="inline-flex min-h-7 min-w-7 items-center justify-center rounded-md text-ink-tertiary transition hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-            >
-              <X className="size-4" aria-hidden="true" />
-            </button>
-          </form>
+          <span
+            role="separator"
+            aria-orientation="vertical"
+            className="mx-1 h-4 shrink-0 border-l border-line"
+          />
+
+          <ToolbarIconButton
+            binding={bindTooltip('close')}
+            autoFocus
+            ariaLabel={t('chat.imagePreview.close')}
+            fallbackTitle={`${t('chat.imagePreview.close')} — ${t('chat.imagePreview.closeDesc')}`}
+            hasDescription
+            onClick={requestClose}
+            className="text-ink-tertiary"
+          >
+            <X className="size-4" aria-hidden="true" />
+          </ToolbarIconButton>
         </div>
       </header>
+
+      <ToolbarTooltipLayer prefix={tooltipPrefix} items={tooltipItems} />
 
       <div className="min-h-0 flex-1 overflow-hidden">
         <ZoomableImageViewport

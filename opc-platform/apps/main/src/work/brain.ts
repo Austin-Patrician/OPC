@@ -18,6 +18,8 @@ export interface BrainContext {
   feedback?: AcceptanceFeedback;
   /** Append a human-readable step (persisted to SQLite and the pi transcript). */
   log: (text: string) => void;
+  /** Explicitly publishes a finished deliverable file from the task workspace. */
+  publishArtifact?: (relPath: string, absolutePath: string) => void;
   /** Report real spend (tokens + USD) so the budget ledger charges it. */
   reportUsage?: (usage: {
     input: number;
@@ -83,7 +85,7 @@ const SERVER_JS_BROKEN = SERVER_JS.replace("res.end('ok');", "res.end('nope');")
 export const scriptedBrain: TaskBrain = {
   name: 'scripted',
   maxAttempts: 3,
-  async execute({ task, workspaceDir, log, feedback }) {
+  async execute({ task, workspaceDir, log, feedback, publishArtifact }) {
     const variant = process.env.OPC_BRAIN_VARIANT ?? 'ok';
     // `repair` writes a wrong deliverable first, then fixes it from the evidence —
     // a deterministic way to prove the repair loop without relying on a model.
@@ -101,7 +103,8 @@ export const scriptedBrain: TaskBrain = {
       const verdict = process.env.OPC_REVIEW_VERDICT === 'revise' ? 'revise' : 'pass';
       const reason =
         verdict === 'revise' ? '缺少 README，请补充使用说明后重新提交' : '产物可运行，符合交付要求';
-      writeFileWithin(workspaceDir, 'verdict.json', JSON.stringify({ verdict, reason }, null, 2));
+      const verdictPath = writeFileWithin(workspaceDir, 'verdict.json', JSON.stringify({ verdict, reason }, null, 2));
+      publishArtifact?.('verdict.json', verdictPath);
       log(`已写入 verdict.json（${verdict}），交由系统校验`);
       return { answer: `已生成 verdict.json：${verdict}` };
     }
@@ -111,7 +114,8 @@ export const scriptedBrain: TaskBrain = {
       log(`证据：退出码 ${feedback.evidence.exitCode ?? 'null'} · ${feedback.evidence.stdoutTail.split('\n')[0] ?? ''}`);
     }
     log(broken ? '生成 server.js（故意返回错误内容，用于验证验收不通过）' : '生成 server.js（node:http，无外部依赖）');
-    writeFileWithin(workspaceDir, 'server.js', broken ? SERVER_JS_BROKEN : SERVER_JS);
+    const serverPath = writeFileWithin(workspaceDir, 'server.js', broken ? SERVER_JS_BROKEN : SERVER_JS);
+    publishArtifact?.('server.js', serverPath);
     log('已写入 server.js，交由系统验收');
     return { answer: '已生成 server.js，等待系统验收。' };
   },

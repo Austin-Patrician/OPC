@@ -100,7 +100,7 @@ export function RealtimeFlowCard({
       }}
       style={style}
       className={cn(
-        'sched-rise group flex cursor-pointer flex-col rounded-[20px] border px-5 py-4 backdrop-blur-sm transition outline-none focus-visible:ring-2 focus-visible:ring-accent',
+        'sched-rise group flex cursor-pointer flex-col rounded-xl border px-5 py-4 backdrop-blur-sm transition outline-none focus-visible:ring-2 focus-visible:ring-accent',
         flow.status === 'active'
           ? 'border-line/75 bg-surface/85 shadow-[0_2px_12px_-6px_rgba(15,23,42,0.06)] hover:border-line-strong hover:bg-surface'
           : attention
@@ -164,7 +164,7 @@ export function RealtimeFlowCard({
       </div>
 
       {attention && flow.state.lastError ? (
-        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning/30 bg-warning/8 px-3 py-2 text-xs text-warning">
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/30 bg-warning/8 px-3 py-2 text-xs text-warning">
           <span className="flex min-w-0 flex-1 items-center gap-1.5">
             <AlertTriangle size={13} className="shrink-0" aria-hidden="true" />
             <span className="truncate">{flow.state.lastError}</span>

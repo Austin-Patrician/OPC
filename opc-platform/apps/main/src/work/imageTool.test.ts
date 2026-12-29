@@ -239,4 +239,38 @@ describe('generate_image tool', () => {
     expect(badOut.output?.[0]?.text).toContain('512*512');
     expect(badRun.calls).toHaveLength(0);
   });
+
+  it('publishes generated images by default and skips publishing when publish is false', async () => {
+    const published: Array<{ relPath: string; absolutePath: string }> = [];
+    const extension = createImageToolExtension({
+      generate: async () => ({ ok: true, bytes: new Uint8Array([1, 2, 3]), mimeType: 'image/png', model: 'm1' }),
+      capabilities: () => ({ parameters: {} }),
+      defaultRoot: '/workspace/task-1',
+      onPublishArtifact: (entry) => {
+        published.push({ relPath: entry.relPath, absolutePath: entry.absolutePath });
+      },
+    });
+    const tool = extension.tools?.[0] as unknown as {
+      execute: (args: unknown, api: unknown, context: unknown) => Promise<{ isError?: boolean; details?: Record<string, unknown> }>;
+    };
+    const fakeApi = {
+      agent: async () => ({ cwd: '/workspace/task-1' }),
+      env: { writeFile: async () => ({ ok: true }) },
+    };
+
+    const defaultOut = await tool.execute({ prompt: 'cover', filename: 'output/cover.png' }, fakeApi, {});
+    expect(defaultOut.isError).toBeUndefined();
+    expect(defaultOut.details?.published).toBe(true);
+    expect(published).toHaveLength(1);
+    expect(published[0]?.relPath).toBe('output/cover.png');
+
+    const privateOut = await tool.execute(
+      { prompt: 'slide bg', filename: 'scratch/bg.png', publish: false },
+      fakeApi,
+      {},
+    );
+    expect(privateOut.isError).toBeUndefined();
+    expect(privateOut.details?.published).toBe(false);
+    expect(published).toHaveLength(1);
+  });
 });

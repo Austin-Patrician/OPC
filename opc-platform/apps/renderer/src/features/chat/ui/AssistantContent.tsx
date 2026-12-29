@@ -547,6 +547,7 @@ const TakeoverCard = memo(function TakeoverCard({
   approvalError: string | null;
   onAnswer: (allow: boolean, explicitScope?: ApprovalPermitScope, customText?: string) => Promise<void>;
 }) {
+  const { t } = useTranslation();
   const isDesktop = mode === 'desktop';
   const isDouyin = mode === 'douyin';
   const [takeoverNote, setTakeoverNote] = useState('');
@@ -849,17 +850,27 @@ const TakeoverCard = memo(function TakeoverCard({
         }
         surface="light"
         onError={handlePreviewImageError}
-        headerActions={
-          <button
-            type="button"
-            disabled={refreshing || approvalSubmitting}
-            onClick={() => void refreshPreview()}
-            className="inline-flex min-h-7 items-center gap-1 rounded-md border border-line bg-surface-muted px-2 py-1 text-[11.5px] font-medium text-ink-secondary hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <RefreshCw className={`size-3 ${refreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
-            <span>{refreshing ? '刷新中…' : isDouyin ? '刷新二维码' : '刷新截图'}</span>
-          </button>
-        }
+        headerActionItems={[
+          {
+            key: 'refresh-preview',
+            label: refreshing
+              ? t('chat.imagePreview.refreshing')
+              : isDouyin
+                ? t('chat.imagePreview.refreshQr')
+                : t('chat.imagePreview.refreshScreenshot'),
+            description: isDouyin
+              ? t('chat.imagePreview.refreshQrDesc')
+              : t('chat.imagePreview.refreshScreenshotDesc'),
+            icon: (
+              <RefreshCw
+                className={`size-3.5 ${refreshing ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+            ),
+            disabled: refreshing || approvalSubmitting,
+            onClick: () => void refreshPreview(),
+          },
+        ]}
       />
     </section>
   );

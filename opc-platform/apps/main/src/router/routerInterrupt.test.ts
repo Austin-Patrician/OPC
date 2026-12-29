@@ -320,10 +320,13 @@ describe('Router 静态系统前缀与控制工具带', () => {
     expect(aborted).toHaveBeenCalledWith('th-1', '方向不对', { closeThread: false });
     expect(abortRes.output[0]?.text).toContain('已中止');
 
-    // open_line_of_work works even when outputs is omitted
+    // open_line_of_work defaults delivery to 'text' when omitted
     await findTool('open_line_of_work').execute({
-      contract: { objective: '查一下天气', deliverable: '给出今天气温' },
+      objective: '查一下天气',
     });
-    expect((opened[0] as { contract: { outputs: unknown[] } }).contract.outputs).toHaveLength(1);
+    expect((opened[0] as { contract: { objective: string; delivery: string } }).contract).toEqual({
+      objective: '查一下天气',
+      delivery: 'text',
+    });
   });
 });

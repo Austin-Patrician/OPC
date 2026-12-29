@@ -11,11 +11,16 @@ import {
   VERIFY_REVIEW_VERDICT,
 } from './acceptanceTemplate';
 import type { AcceptanceFeedback, TaskBrain } from './brain';
-import { verifyDeclaredOutputs } from './deliverableCheck';
 import { runCommand } from './exec';
 import type { NetworkClient } from '../network/networkClient';
 import type { RuntimeService } from '../runtime/service';
-import { ensureDir, listWorkspaceFiles, writeFileWithin, type WorkspaceFile } from './workspace';
+import {
+  ensureDir,
+  listWorkspaceFiles,
+  normalizeWorkspaceRelPath,
+  resolveWithin,
+  writeFileWithin,
+} from './workspace';
 import {
   buildChildren,
   JOIN_POLL_MS,
@@ -326,6 +331,9 @@ const definition: TaskDefinition<WorkTaskInput, WorkTaskState, WorkTaskResult, o
             repository.addTokens(task.input.workTaskId, usage.total);
             if (usage.costUsd) repository.addCost(task.input.workTaskId, usage.costUsd);
           },
+          publishArtifact: (relPath, absolutePath) => {
+            repository.addArtifact(workTask.id, normalizeWorkspaceRelPath(relPath), absolutePath);
+          },
           log: (text) => {
             logStep(task.input.workTaskId, text, { repository, recordDurableStep, onTaskChanged });
           },
@@ -524,45 +532,63 @@ const definition: TaskDefinition<WorkTaskInput, WorkTaskState, WorkTaskResult, o
         );
       }
 
-      const files = listWorkspaceFiles(workspaceDir);
       const answer = workTask.answer?.trim() ?? '';
       const contract = workTask.contract ?? {
         objective: workTask.brief,
-        deliverable: workTask.deliverableSpec,
-        outputs: [],
+        delivery: workTask.deliverableSpec?.trim() ? 'files' : 'text',
+        ...(workTask.deliverableSpec?.trim() ? { expectedFiles: [workTask.deliverableSpec.trim()] } : {}),
       };
-      const check = verifyDeclaredOutputs({
-        outputs: contract.outputs,
-        workspaceDir,
-        files,
-        answer,
-      });
 
-      const artifactMap = new Map<string, WorkspaceFile>();
-      for (const file of files) artifactMap.set(file.relPath, file);
-      for (const file of check.discoveredFiles) artifactMap.set(file.relPath, file);
-      repository.clearArtifacts(workTask.id);
-      if (artifactMap.size > 0) {
-        await Promise.all(
-          [...artifactMap.values()].map((file) =>
-            repository.addArtifactAsync(workTask.id, file.relPath, file.absolutePath),
-          ),
-        );
+      // Verify only explicitly published deliverables (never scrape workspace files).
+      // Prune any published record whose underlying file was removed or emptied on disk.
+      const publishedArtifacts = [];
+      for (const artifact of workTask.artifacts) {
+        const rel = normalizeWorkspaceRelPath(artifact.relPath);
+        let valid = false;
+        try {
+          const abs = resolveWithin(workspaceDir, rel);
+          const stat = fs.statSync(abs, { throwIfNoEntry: false });
+          if (stat?.isFile() && stat.size > 0) {
+            valid = true;
+            if (stat.size !== artifact.bytes) {
+              await repository.addArtifactAsync(workTask.id, rel, abs);
+            }
+          }
+        } catch {
+          valid = false;
+        }
+        if (valid) {
+          publishedArtifacts.push(artifact);
+        } else {
+          repository.deleteArtifact(workTask.id, artifact.relPath);
+        }
       }
 
-      for (const item of check.mapped) {
-        logStep(workTask.id, `交付物路径自动匹配：${item.declared} → ${item.actual}`, {
-          repository,
-          recordDurableStep,
-          onTaskChanged,
-        });
+      let contractFailureReason: string | null = null;
+      let existingFilesHint: string[] = [];
+      if (contract.delivery === 'files' && publishedArtifacts.length === 0) {
+        const expected =
+          contract.expectedFiles && contract.expectedFiles.length > 0
+            ? `（期望：${contract.expectedFiles.join('、')}）`
+            : '';
+        existingFilesHint = listWorkspaceFiles(workspaceDir, 20)
+          .filter((file) => !file.relPath.split('/').some((seg) => seg.startsWith('.')))
+          .map((file) => file.relPath)
+          .slice(0, 10);
+        const hintSuffix =
+          existingFilesHint.length > 0
+            ? `（工作区已有文件：${existingFilesHint.join('、')}，如其中包含成品请调用 publish_artifact 发布）`
+            : '';
+        contractFailureReason = `本任务为文件交付模式${expected}，尚未调用 publish_artifact 发布最终成品${hintSuffix}`;
+      } else if (contract.delivery === 'text' && !answer && publishedArtifacts.length === 0) {
+        contractFailureReason = '缺少文本回答，请将最终结论直接写在回答中';
       }
 
-      if (!check.ok) {
+      if (contractFailureReason) {
         const truncatedNote = task.state.checkpoint.truncatedNoTools
           ? '（上一轮模型思考超长触及输出上限被截断，未调用任何工具）'
           : '';
-        const failureReason = `${check.reason ?? '输出契约未满足'}${truncatedNote}`;
+        const failureReason = `${contractFailureReason}${truncatedNote}`;
         const attempts = task.state.checkpoint.attempt;
         const result: WorkTaskResult = {
           verdict: 'fail',
@@ -581,7 +607,7 @@ const definition: TaskDefinition<WorkTaskInput, WorkTaskState, WorkTaskResult, o
             durationMs: 0,
           },
         });
-        logStep(workTask.id, `输出契约未满足：${failureReason}`, {
+        logStep(workTask.id, `交付契约未满足：${failureReason}`, {
           repository,
           recordDurableStep,
           onTaskChanged,
@@ -605,7 +631,7 @@ const definition: TaskDefinition<WorkTaskInput, WorkTaskState, WorkTaskResult, o
                 },
                 lastReason: failureReason,
                 ...(task.state.checkpoint.truncatedNoTools ? { lastTruncatedNoTools: true } : {}),
-                ...(check.existingFiles.length > 0 ? { lastExistingFiles: check.existingFiles } : {}),
+                ...(existingFilesHint.length > 0 ? { lastExistingFiles: existingFilesHint } : {}),
               },
             }),
             context,
@@ -654,7 +680,7 @@ const definition: TaskDefinition<WorkTaskInput, WorkTaskState, WorkTaskResult, o
               stderrTail: acceptance.evidence.stderrTail,
             },
             lastReason: acceptance.reason,
-            ...(check.existingFiles.length > 0 ? { lastExistingFiles: check.existingFiles } : {}),
+            ...(existingFilesHint.length > 0 ? { lastExistingFiles: existingFilesHint } : {}),
           },
         }),
         context,

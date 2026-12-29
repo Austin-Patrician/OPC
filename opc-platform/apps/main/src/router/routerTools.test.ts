@@ -1,6 +1,6 @@
 import { createRegistry } from '@earendil-works/pi-durable';
 import { describe, expect, it } from 'vitest';
-import type { ChatContentBlock, RealtimeFlow, RealtimeFlowSpec, RouterResponse } from '@opc/shared/domain';
+import type { ChatContentBlock, RealtimeFlow, RealtimeFlowSpec, RouterResponse, TodoItem } from '@opc/shared/domain';
 import type { RouterToolDeps } from './routerTools';
 import { createRouterTools } from './routerTools';
 import type { RouterWorkerCapability } from './routerCapabilities';
@@ -20,6 +20,7 @@ function host(
     reply?: (text: string, target?: string, content?: ChatContentBlock[]) => void;
     workerCapabilities?: () => readonly RouterWorkerCapability[] | Promise<readonly RouterWorkerCapability[]>;
     schedules?: RouterToolDeps['schedules'];
+    todos?: RouterToolDeps['todos'];
     realtimeFlows?: RouterToolDeps['realtimeFlows'];
   } = {},
 ) {
@@ -93,6 +94,7 @@ function host(
       list: () => [], update: () => { throw new Error('not implemented'); },
       cancel: () => { throw new Error('not implemented'); },
     },
+    ...(overrides.todos ? { todos: overrides.todos } : {}),
     ...(overrides.realtimeFlows ? { realtimeFlows: overrides.realtimeFlows } : {}),
   });
   const registry = createRegistry();
@@ -127,32 +129,46 @@ describe('Router 的工具带', () => {
 
     expect(names).toEqual([
       'ask_user',
-      'cancel_schedule',
       'close_line',
-      'create_schedule',
       'forget_memory',
       'list_lines',
-      'list_schedules',
       'open_line_of_work',
       'recall',
       'recall_memory',
       'remember',
       'reply_to_user',
+      'schedule',
       'steer_line',
-      'update_schedule',
     ]);
 
     // §2.1：Router 可以不配备 Bash 工具。这里它是真的没有——不是没调用，是不存在。
     expect(names.some((name) => /bash|shell|write|edit|read_file/i.test(name))).toBe(false);
   });
 
-  it('把内部调度和执行体汇报隔离在用户可见回复之外', async () => {
-    const { extension } = host();
+  it('把内部调度和执行体汇报隔离在用户可见回复之外，并以 delivery 语义协议表达文本优先直出', async () => {
+    const { extension, registry } = host();
     const text = await extension.sections![0]!.render({} as never, {} as never);
-    expect(text).toContain('不要向用户解释你如何派活');
-    expect(text).toContain('执行体汇报是供你判断的内部材料');
-    expect(text).toContain('不要发送开始确认');
-    expect(text).toContain('通常一到三句');
+    expect(text).toContain('不要向用户暴露 thread/worker/task/工具名或内部协议');
+    expect(text).toContain('执行体汇报是内部材料');
+    expect(text).toContain('不要发开始确认');
+    expect(text).toContain('日常确认/状态汇报 1-3 句');
+    expect(text).toContain('默认 `"text"`');
+    expect(text).toContain('调研/对比/分析直接用结构化 Markdown 展开重点');
+    expect(text).toContain('避免机械敷衍');
+    expect(text).toContain('禁止只贴表情吞掉动作');
+    expect(text).toContain('自动核销');
+
+    const openTool = registry
+      .snapshot()
+      .tools()
+      .find((entry) => entry.tool.name === 'open_line_of_work')?.tool as {
+      parameters?: { properties?: Record<string, { description?: string }> };
+    };
+    const props = openTool?.parameters?.properties ?? {};
+    expect(props.objective).toBeDefined();
+    expect(props.delivery?.description).toContain('默认 "text"');
+    expect(props.expected_files).toBeDefined();
+    expect(props.contract).toBeUndefined();
   });
 
   it('把 Worker 的有效工具作为动态元数据提供给 Router，而不把工具装进 Router', async () => {
@@ -185,8 +201,9 @@ describe('Router 的工具带', () => {
     expect(await capabilitySection.render({} as never, {} as never)).toContain('执行体-2');
   });
 
-  it('向 Router 暴露定时计划管理工具，但计划内容本身不启动 Worker', async () => {
+  it('向 Router 暴露单一 schedule 网关工具（覆盖 create/list/update/cancel 与规则校验）', async () => {
     const created: string[] = [];
+    let cancelledId = '';
     const { registry } = host({
       schedules: {
         create: (draft) => {
@@ -195,23 +212,101 @@ describe('Router 的工具带', () => {
             timezone: draft.timezone ?? 'Asia/Shanghai', status: 'active', nextRunAt: 1_800_000_000_000,
             lastRunAt: null, createdAt: 1, updatedAt: 1 };
         },
-        list: () => [], update: () => { throw new Error('unused'); }, cancel: () => { throw new Error('unused'); },
+        list: () => [
+          {
+            id: 'schedule-x',
+            title: '看邮件',
+            instruction: '检查 Gmail 新邮件',
+            rule: { kind: 'daily', time: '09:00' },
+            timezone: 'Asia/Shanghai',
+            status: 'active',
+            nextRunAt: 1_800_000_000_000,
+            lastRunAt: null,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ],
+        update: (id, patch) => ({
+          id,
+          title: patch.title ?? '看邮件',
+          instruction: patch.instruction ?? '检查 Gmail 新邮件',
+          rule: patch.rule ?? { kind: 'daily', time: '09:00' },
+          timezone: patch.timezone ?? 'Asia/Shanghai',
+          status: patch.status ?? 'paused',
+          nextRunAt: 1_800_000_000_000,
+          lastRunAt: null,
+          createdAt: 1,
+          updatedAt: 2,
+        }),
+        cancel: (id) => {
+          cancelledId = id;
+          return {
+            id,
+            title: '看邮件',
+            instruction: '检查 Gmail 新邮件',
+            rule: { kind: 'daily', time: '09:00' },
+            timezone: 'Asia/Shanghai',
+            status: 'cancelled',
+            nextRunAt: null,
+            lastRunAt: null,
+            createdAt: 1,
+            updatedAt: 3,
+          };
+        },
       },
     });
-    await run(registry, 'create_schedule', {
-      title: '看邮件', instruction: '检查 Gmail 新邮件', rule: { kind: 'daily', time: '09:00' }, timezone: 'Asia/Shanghai',
+    await run(registry, 'schedule', {
+      action: 'create',
+      title: '看邮件',
+      instruction: '检查 Gmail 新邮件',
+      rule: { kind: 'daily', time: '09:00' },
+      timezone: 'Asia/Shanghai',
     });
     expect(created).toEqual(['检查 Gmail 新邮件']);
+
+    const badOnce = (await run(registry, 'schedule', {
+      action: 'create',
+      title: '无时区单次',
+      instruction: '提醒',
+      rule: { kind: 'once', at: '2026-06-20T09:00:00' },
+    })) as { isError?: boolean; output: { text: string }[] };
+    expect(badOnce.isError).toBe(true);
+    expect(badOnce.output[0]!.text).toContain('时区偏移');
+
+    const listed = await run(registry, 'schedule', { action: 'list' });
+    expect(listed.output[0]!.text).toContain('schedule-x');
+    expect(listed.output[0]!.text).toContain('看邮件');
+    // Default list stays compact without dumping full instruction bodies
+    expect(listed.output[0]!.text).not.toContain('检查 Gmail 新邮件');
+
+    const detailed = await run(registry, 'schedule', {
+      action: 'list',
+      schedule_id: 'schedule-x',
+    });
+    expect(detailed.output[0]!.text).toContain('检查 Gmail 新邮件');
+
+    const withInstr = await run(registry, 'schedule', {
+      action: 'list',
+      include_instruction: true,
+    });
+    expect(withInstr.output[0]!.text).toContain('检查 Gmail 新邮件');
+
+    const updated = await run(registry, 'schedule', {
+      action: 'update',
+      schedule_id: 'schedule-x',
+      status: 'paused',
+    });
+    expect(updated.output[0]!.text).toContain('paused');
+
+    const cancelled = await run(registry, 'schedule', { action: 'cancel', schedule_id: 'schedule-x' });
+    expect(cancelled.output[0]!.text).toContain('已取消');
+    expect(cancelledId).toBe('schedule-x');
   });
 
   it('派活立刻返回 id，不返回任何执行结果', async () => {
     const { registry, calls } = host();
     const result = await run(registry, 'open_line_of_work', {
-      contract: {
-        objective: '整理 Q3 财报',
-        deliverable: '整理 Q3 财报',
-        outputs: [{ kind: 'text', description: '完成后的文本结论' }],
-      },
+      objective: '整理 Q3 财报',
       thread_key: 'folder:inbox/q3.md',
     });
 
@@ -389,20 +484,22 @@ describe('Router 的工具带', () => {
     });
 
     const toolNames = registry.snapshot().tools().map((t) => t.tool.name);
-    expect(toolNames).toEqual(
-      expect.arrayContaining([
-        'test_realtime_flow',
-        'create_realtime_flow',
-        'list_realtime_flows',
-        'update_realtime_flow',
-        'pause_realtime_flow',
-        'delete_realtime_flow',
-      ]),
-    );
+    expect(toolNames).toContain('realtime_flow');
+    expect(toolNames).not.toContain('create_realtime_flow');
+    expect(toolNames).not.toContain('test_realtime_flow');
     expect(toolNames.some((n) => /bash|shell|write|edit|read_file/i.test(n))).toBe(false);
 
+    // Progressive Disclosure: help returns full spec reference on demand
+    const help = await run(registry, 'realtime_flow', { action: 'help' });
+    expect(help.output[0]!.text).toContain('RealtimeFlowSpec');
+    expect(help.output[0]!.text).toContain('cross_below');
+
     // Dry-run gate blocks broken spec creation
-    const blocked = (await run(registry, 'create_realtime_flow', { title: 'Test', spec })) as {
+    const blocked = (await run(registry, 'realtime_flow', {
+      action: 'create',
+      title: 'Test',
+      spec,
+    })) as {
       isError?: boolean;
       output: { text: string }[];
     };
@@ -411,34 +508,40 @@ describe('Router 的工具带', () => {
 
     // Passes once dry-run succeeds
     probeShouldFail = false;
-    const tested = await run(registry, 'test_realtime_flow', { spec });
+    const tested = await run(registry, 'realtime_flow', { action: 'test', spec });
     expect(tested.output[0]!.text).toContain('试跑通过');
 
-    const created = await run(registry, 'create_realtime_flow', { title: 'Metric Watch', spec });
+    const created = await run(registry, 'realtime_flow', {
+      action: 'create',
+      title: 'Metric Watch',
+      spec,
+    });
     expect(created.output[0]!.text).toContain('rt-1');
     expect(store.size).toBe(1);
 
-    const listed = await run(registry, 'list_realtime_flows', {});
+    const listed = await run(registry, 'realtime_flow', { action: 'list' });
     expect(listed.output[0]!.text).toContain('Metric Watch');
 
-    const paused = await run(registry, 'pause_realtime_flow', { flow_id: 'rt-1' });
+    const paused = await run(registry, 'realtime_flow', { action: 'pause', flow_id: 'rt-1' });
     expect(paused.output[0]!.text).toContain('已暂停');
     expect(store.get('rt-1')?.status).toBe('paused');
 
-    const updated = await run(registry, 'update_realtime_flow', {
+    const updated = await run(registry, 'realtime_flow', {
+      action: 'update',
       flow_id: 'rt-1',
       title: 'Metric Watch V2',
       status: 'active',
     });
     expect(updated.output[0]!.text).toContain('Metric Watch V2');
 
-    const deleted = await run(registry, 'delete_realtime_flow', { flow_id: 'rt-1' });
+    const deleted = await run(registry, 'realtime_flow', { action: 'delete', flow_id: 'rt-1' });
     expect(deleted.output[0]!.text).toContain('已删除');
     expect(store.size).toBe(0);
   });
 
-  it('react_to_message 支持默认伴随回复与 end_turn=true 纯表情收尾终止控制', async () => {
-    const calls: Array<{ emoji: string; eventId?: string; endTurn?: boolean }> = [];
+  it('react_to_message 收敛为单轮工具：无汇报时自动终结，有未交付汇报时不提前终结', async () => {
+    const calls: Array<{ emoji: string; eventId?: string }> = [];
+    let hasReports = false;
     const registry = createRegistry();
     registry.install(
       createRouterTools({
@@ -452,7 +555,7 @@ describe('Router 的工具带', () => {
           return {
             ok: true,
             emoji: input.emoji,
-            shouldTerminate: Boolean(input.endTurn),
+            shouldTerminate: !hasReports,
           };
         },
         recall: () => '',
@@ -466,17 +569,9 @@ describe('Router 的工具带', () => {
       }),
     );
 
-    const alongside = (await run(registry, 'react_to_message', { emoji: '🎉' })) as {
-      output: { text: string }[];
-      control?: { terminate?: boolean };
-    };
-    expect(alongside.output[0]!.text).toContain('🎉');
-    expect(alongside.control?.terminate).toBeUndefined();
-
     const pureEmoji = (await run(registry, 'react_to_message', {
       emoji: '🙏',
       event_id: 'evt-9',
-      end_turn: true,
     })) as {
       output: { text: string }[];
       control?: { terminate?: boolean };
@@ -484,20 +579,127 @@ describe('Router 的工具带', () => {
     expect(pureEmoji.output[0]!.text).toContain('🙏');
     expect(pureEmoji.control?.terminate).toBe(true);
 
+    // When unannounced reports exist, reaction must not swallow report delivery.
+    hasReports = true;
+    const withReports = (await run(registry, 'react_to_message', { emoji: '🎉' })) as {
+      output: { text: string }[];
+      control?: { terminate?: boolean };
+    };
+    expect(withReports.output[0]!.text).toContain('待交付汇报');
+    expect(withReports.control?.terminate).toBeUndefined();
+
     const bad = (await run(registry, 'react_to_message', { emoji: 'invalid' })) as {
       isError?: boolean;
       output: { text: string }[];
     };
     expect(bad.isError).toBe(true);
     expect(calls).toEqual([
+      { emoji: '🙏', eventId: 'evt-9' },
       { emoji: '🎉' },
-      { emoji: '🙏', eventId: 'evt-9', endTurn: true },
       { emoji: 'invalid' },
     ]);
   });
 
-  it('全部已启用的 Router 工具均静态排序挂载，零 deferred 与零运行时工具表漂移', () => {
-    const { registry } = host();
+  it('向 Router 暴露单一 todo 网关工具（支持闭环管理、时区校验与 check-in 静默终止）', async () => {
+    const store = new Map<string, TodoItem>();
+    let seq = 0;
+    let silentCheckin = false;
+    const { registry } = host({
+      todos: {
+        list: () => [...store.values()],
+        create: (draft) => {
+          const item: TodoItem = {
+            id: `td-${++seq}`,
+            title: draft.title,
+            note: draft.note ?? '',
+            kind: draft.kind ?? (draft.threadId ? 'follow_up' : 'personal'),
+            status: 'open',
+            threadId: draft.threadId ?? null,
+            remindAt: draft.remindAt ?? null,
+            snoozedUntil: null,
+            lastMentionedAt: null,
+            mentionCount: 0,
+            createdAt: 1,
+            updatedAt: 1,
+            completedAt: null,
+          };
+          store.set(item.id, item);
+          return item;
+        },
+        update: (id, patch) => {
+          const next = { ...store.get(id)!, ...patch };
+          store.set(id, next);
+          return next;
+        },
+        complete: (id) => {
+          const next: TodoItem = { ...store.get(id)!, status: 'done', completedAt: 2 };
+          store.set(id, next);
+          return next;
+        },
+        snooze: (id, untilMs) => {
+          const next: TodoItem = { ...store.get(id)!, snoozedUntil: untilMs };
+          store.set(id, next);
+          return next;
+        },
+        drop: (id) => {
+          const next: TodoItem = { ...store.get(id)!, status: 'dropped', completedAt: 3 };
+          store.set(id, next);
+          return next;
+        },
+        shouldTerminateSilentCheckin: () => silentCheckin,
+      },
+    });
+
+    const created = await run(registry, 'todo', {
+      action: 'create',
+      title: '给房东转账',
+      remind_at: '2026-06-20T15:00:00+08:00',
+    });
+    expect(created.output[0]!.text).toContain('给房东转账');
+
+    const badTz = (await run(registry, 'todo', {
+      action: 'create',
+      title: '无时区提醒',
+      remind_at: '2026-06-20T15:00:00',
+    })) as { isError?: boolean; output: { text: string }[] };
+    expect(badTz.isError).toBe(true);
+    expect(badTz.output[0]!.text).toContain('时区偏移');
+
+    const listed = await run(registry, 'todo', { action: 'list' });
+    expect(listed.output[0]!.text).toContain('td-1');
+
+    // During check-in turn, snooze terminates cleanly without forcing a reply
+    silentCheckin = true;
+    const snoozed = await run(registry, 'todo', { action: 'snooze', todo_id: 'td-1', snooze_hours: 48 });
+    expect(snoozed.control?.terminate).toBe(true);
+    expect(store.get('td-1')?.snoozedUntil).toBeGreaterThan(Date.now());
+
+    silentCheckin = false;
+    const completed = await run(registry, 'todo', { action: 'complete', todo_id: 'td-1' });
+    expect(completed.output[0]!.text).toContain('已完成');
+    expect(completed.control?.terminate).toBeUndefined();
+    expect(store.get('td-1')?.status).toBe('done');
+  });
+
+  it('全部已启用的 Router 工具均静态排序挂载、零 deferred，且总 Schema 体积控制在瘦身预算内', () => {
+    const { registry } = host({
+      todos: {
+        list: () => [],
+        create: () => { throw new Error('unused'); },
+        update: () => { throw new Error('unused'); },
+        complete: () => { throw new Error('unused'); },
+        snooze: () => { throw new Error('unused'); },
+        drop: () => { throw new Error('unused'); },
+      },
+      realtimeFlows: {
+        test: async () => ({ ok: true, latencyMs: 1, warnings: [] }),
+        create: () => { throw new Error('unused'); },
+        list: () => [],
+        update: () => { throw new Error('unused'); },
+        pause: () => { throw new Error('unused'); },
+        delete: () => false,
+      },
+    });
     const tools = registry.snapshot().tools().map((entry) => entry.tool);
     const names = tools.map((tool) => tool.name);
 
@@ -505,8 +707,16 @@ describe('Router 的工具带', () => {
     expect(names).toEqual([...names].sort((a, b) => a.localeCompare(b)));
     expect(names).toContain('open_line_of_work');
     expect(names).toContain('reply_to_user');
-    expect(names).toContain('create_schedule');
+    expect(names).toContain('schedule');
+    expect(names).toContain('todo');
+    expect(names).toContain('realtime_flow');
     expect(names).toContain('recall');
     expect(names).toContain('remember');
+
+    // Guard against re-introducing bloated nested JSON schemas into Layer 0.
+    const schemaBytes = JSON.stringify(
+      tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })),
+    ).length;
+    expect(schemaBytes).toBeLessThan(13_500);
   });
 });

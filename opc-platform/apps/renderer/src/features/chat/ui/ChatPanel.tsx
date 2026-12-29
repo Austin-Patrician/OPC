@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowRight, Check, Compass, Lightbulb, ListChecks } from 'lucide-react';
+import { ArrowRight, Compass, Layers, Lightbulb, ListChecks } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { Agent } from '@/entities/agent/model/types';
 import type { Conversation } from '@/entities/conversation/model/types';
@@ -460,59 +460,76 @@ function WelcomeCanvas({ onSend }: { onSend: (text: string) => void }) {
   const festivalTheme = useResolvedFestivalTheme();
   const festivalPreset = festivalTheme !== 'none' ? getFestivalThemePreset(festivalTheme) : null;
   const currentAssistantName = assistantName(profile, t('company.assistantFallback'));
+
+  const starterItems = [
+    {
+      key: 'plan',
+      icon: <Compass size={17} strokeWidth={1.8} aria-hidden="true" />,
+      title: t('chat.welcome.prompts.plan.title'),
+      description: t('chat.welcome.prompts.plan.description'),
+      message: t('chat.welcome.prompts.plan.message'),
+    },
+    {
+      key: 'organize',
+      icon: <Layers size={17} strokeWidth={1.8} aria-hidden="true" />,
+      title: t('chat.welcome.prompts.organize.title'),
+      description: t('chat.welcome.prompts.organize.description'),
+      message: t('chat.welcome.prompts.organize.message'),
+    },
+    {
+      key: 'ideas',
+      icon: <Lightbulb size={17} strokeWidth={1.8} aria-hidden="true" />,
+      title: t('chat.welcome.prompts.ideas.title'),
+      description: t('chat.welcome.prompts.ideas.description'),
+      message: t('chat.welcome.prompts.ideas.message'),
+    },
+    {
+      key: 'task',
+      icon: <ListChecks size={17} strokeWidth={1.8} aria-hidden="true" />,
+      title: t('chat.welcome.prompts.task.title'),
+      description: t('chat.welcome.prompts.task.description'),
+      message: t('chat.welcome.prompts.task.message'),
+    },
+  ] as const;
+
   return (
     <div className="buddy-welcome min-h-0 flex-1 overflow-y-auto px-6">
-      <div className="mx-auto flex min-h-full w-full max-w-[720px] flex-col items-center justify-center py-6 text-center">
-        <div className="relative mb-3">
+      <div className="mx-auto flex min-h-full w-full max-w-[680px] flex-col items-center justify-center py-4 text-center">
+        <div className="relative mb-2.5">
           <div className="buddy-welcome-halo absolute -inset-5 rounded-full blur-xl" />
           <BuddyMark size="2xl" interactive />
         </div>
-        <div className="buddy-online-badge inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium">
+        <div className="buddy-online-badge inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium">
           <span className="size-1.5 rounded-full bg-success" />
           <span>{t('chat.welcome.online')}</span>
           {festivalPreset ? (
             <>
-              <span aria-hidden className="opacity-45">·</span>
+              <span aria-hidden="true" className="opacity-45">·</span>
               <span>{t(festivalPreset.labelKey)}</span>
             </>
           ) : null}
         </div>
-        <h1 className="buddy-welcome-title mt-3 text-[22px] font-bold tracking-tight">
+        <h1 className="buddy-welcome-title mt-2.5 text-[21px] font-bold tracking-tight">
           {t('chat.welcome.title', { name: currentAssistantName })}
         </h1>
-        <p className="buddy-welcome-copy mt-1.5 max-w-[440px] text-[13.5px] leading-relaxed">
+        <p className="buddy-welcome-copy mt-1 max-w-[460px] text-[13px] leading-relaxed">
           {t('chat.welcome.description')}
         </p>
 
-        <div className="mt-7 w-full space-y-3 text-left">
-          <p className="buddy-welcome-label flex items-center justify-between px-1 text-[12px] font-medium">
+        <div className="mt-5 w-full space-y-2 text-left">
+          <p className="buddy-welcome-label px-1 text-[11.5px] font-medium">
             {t('chat.welcome.tryOne')}
           </p>
-          <button type="button" onClick={() => onSend(t('chat.welcome.prompts.plan.message'))} className="buddy-starter group flex w-full flex-col items-center gap-4 rounded-[16px] border p-3.5 text-left transition-all sm:flex-row">
-            <span className="flex size-12 shrink-0 items-center justify-center rounded-xl border border-line bg-surface-muted text-ink-secondary">
-              <Compass size={22} strokeWidth={1.7} />
-            </span>
-            <span className="min-w-0 flex-1 space-y-2">
-              <span className="buddy-starter-title block text-[14px] font-medium leading-snug">“{t('chat.welcome.prompts.plan.title')}”</span>
-              <span className="flex items-center justify-between gap-2">
-                <span className="buddy-welcome-result inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11.5px] font-medium"><span className="flex size-4 items-center justify-center rounded-full bg-success text-white"><Check size={10} strokeWidth={3} /></span>{t('chat.welcome.prompts.plan.description')}</span>
-                <span className="buddy-welcome-action inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[12px] font-medium opacity-80 transition group-hover:translate-x-0.5 group-hover:opacity-100">{t('chat.welcome.tryIt')}<ArrowRight size={14} /></span>
-              </span>
-            </span>
-          </button>
-          <button type="button" onClick={() => onSend(t('chat.welcome.prompts.organize.message'))} className="buddy-starter group flex w-full flex-col items-center justify-between gap-4 rounded-[16px] border p-3.5 text-left transition-all sm:flex-row">
-            <span className="min-w-0 flex-1 space-y-2">
-              <span className="buddy-starter-title block text-[14px] font-medium leading-snug">“{t('chat.welcome.prompts.organize.title')}”</span>
-              <span className="flex items-center justify-between gap-3">
-                <span className="buddy-starter-description text-[12px]">{t('chat.welcome.prompts.organize.description')}</span>
-                <span className="buddy-welcome-action inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[12px] font-medium opacity-80 transition group-hover:translate-x-0.5 group-hover:opacity-100">{t('chat.welcome.tryIt')}<ArrowRight size={14} /></span>
-              </span>
-            </span>
-            <LandscapeIllustration className="h-[74px] w-[116px]" />
-          </button>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <StarterPrompt icon={<Lightbulb size={19} />} title={t('chat.welcome.prompts.ideas.title')} description={t('chat.welcome.prompts.ideas.description')} onClick={() => onSend(t('chat.welcome.prompts.ideas.message'))} />
-            <StarterPrompt icon={<ListChecks size={19} />} title={t('chat.welcome.prompts.task.title')} description={t('chat.welcome.prompts.task.description')} onClick={() => onSend(t('chat.welcome.prompts.task.message'))} />
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            {starterItems.map((item) => (
+              <StarterPrompt
+                key={item.key}
+                icon={item.icon}
+                title={item.title}
+                description={item.description}
+                onClick={() => onSend(item.message)}
+              />
+            ))}
           </div>
         </div>
       </div>
@@ -535,31 +552,24 @@ function StarterPrompt({
     <button
       type="button"
       onClick={onClick}
-      className="buddy-starter group flex w-full items-start gap-3 rounded-[14px] border p-3.5 text-left transition-all"
+      className="buddy-starter group flex w-full items-center gap-3 rounded-xl border px-3.5 py-3 text-left transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
     >
-      <span className="buddy-starter-icon flex size-10 shrink-0 items-center justify-center rounded-[12px]">
+      <span className="buddy-starter-icon flex size-9 shrink-0 items-center justify-center rounded-lg">
         {icon}
       </span>
       <span className="min-w-0 flex-1">
-        <span className="buddy-starter-title block text-[12.5px] font-medium leading-snug">
+        <span className="buddy-starter-title block truncate text-[13px] font-medium leading-snug">
           {title}
         </span>
-        <span className="buddy-starter-description mt-1 block text-[11px] leading-relaxed">
+        <span className="buddy-starter-description mt-0.5 line-clamp-1 block text-[11.5px] leading-relaxed">
           {description}
         </span>
       </span>
+      <ArrowRight
+        size={14}
+        aria-hidden="true"
+        className="buddy-starter-arrow shrink-0 opacity-0 transition-all group-hover:translate-x-0.5 group-hover:opacity-100 group-focus-visible:opacity-100"
+      />
     </button>
   );
-}
-
-function LandscapeIllustration({ className }: { className: string }) {
-  return <span aria-hidden className={`buddy-landscape relative block shrink-0 overflow-hidden rounded-[11px] border ${className}`}>
-    <svg viewBox="0 0 160 104" className="block size-full">
-      <defs><linearGradient id="buddy-landscape-sky" x1="0" y1="0" x2="0" y2="1"><stop stopColor="#cbe2ee" /><stop offset="1" stopColor="#deeff5" /></linearGradient></defs>
-      <rect width="160" height="104" fill="url(#buddy-landscape-sky)" /><circle cx="44" cy="30" r="10" fill="#eae6d3" />
-      <path d="M108 36c0-6 6-10 12-8 3-6 13-6 17 0 5 0 9 4 9 9s-4 6-9 6h-24c-4 0-5-3-5-7Z" fill="white" />
-      <path d="m58 104 48-62 50 62Z" fill="#78bca1" /><path d="m-8 104 50-56 56 56Z" fill="#59a889" />
-      <path d="M-10 104q50-30 102-14 38 8 74-8v22Z" fill="#8ed1b5" opacity=".75" />
-    </svg>
-  </span>;
 }

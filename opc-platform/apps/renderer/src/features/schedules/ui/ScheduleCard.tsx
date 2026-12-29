@@ -119,7 +119,7 @@ export function ScheduleCard({
       }}
       style={style}
       className={cn(
-        'sched-rise group flex cursor-pointer flex-col rounded-[20px] border px-5 py-4 backdrop-blur-sm transition outline-none focus-visible:ring-2 focus-visible:ring-accent',
+        'sched-rise group flex cursor-pointer flex-col rounded-xl border px-5 py-4 backdrop-blur-sm transition outline-none focus-visible:ring-2 focus-visible:ring-accent',
         schedule.status === 'active'
           ? 'border-line/75 bg-surface/85 shadow-[0_2px_12px_-6px_rgba(15,23,42,0.06)] hover:border-line-strong hover:bg-surface'
           : schedule.status === 'paused'

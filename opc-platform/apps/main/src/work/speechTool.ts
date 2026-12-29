@@ -43,6 +43,12 @@ export interface SpeechToolDeps {
   }) => Promise<SpeechSynthesizeResult>;
   /** Fallback when the conversation has no cwd of its own. */
   defaultRoot: string;
+  /** Publishes synthesized speech audio as a task artifact when `publish !== false`. */
+  onPublishArtifact?: (input: {
+    relPath: string;
+    absolutePath: string;
+    conversationId?: unknown;
+  }) => void | Promise<void>;
 }
 
 /**
@@ -56,7 +62,7 @@ export interface SpeechToolDeps {
 export function createSpeechToolExtension(deps: SpeechToolDeps) {
   const tools = [
     ...(deps.transcribe ? [createTranscribeTool(deps.transcribe, deps.defaultRoot)] : []),
-    ...(deps.synthesize ? [createSynthesizeTool(deps.synthesize)] : []),
+    ...(deps.synthesize ? [createSynthesizeTool(deps.synthesize, deps.defaultRoot, deps.onPublishArtifact)] : []),
   ];
 
   return defineExtension({ name: 'opc.speech', tools });
@@ -145,7 +151,11 @@ function createTranscribeTool(transcribe: TranscribeFn, defaultRoot: string) {
   });
 }
 
-function createSynthesizeTool(synthesize: SynthesizeFn) {
+function createSynthesizeTool(
+  synthesize: SynthesizeFn,
+  defaultRoot: string,
+  onPublishArtifact?: SpeechToolDeps['onPublishArtifact'],
+) {
   return defineTool({
     name: 'text_to_speech',
     description:
@@ -164,6 +174,12 @@ function createSynthesizeTool(synthesize: SynthesizeFn) {
         }),
       ),
       format: Type.Optional(Type.String({ description: 'Audio format: mp3 (default) or wav.' })),
+      publish: Type.Optional(
+        Type.Boolean({
+          description:
+            'Whether to publish the generated audio as a user-facing deliverable (default true). Set false for intermediate narration segments.',
+        }),
+      ),
     }),
     execute: async (args, api, context): Promise<ToolExecutionResult> => {
       const text = args.text.trim();
@@ -195,11 +211,22 @@ function createSynthesizeTool(synthesize: SynthesizeFn) {
         return fail(`写入文件失败：${filename}`);
       }
 
+      const shouldPublish = args.publish !== false;
+      if (shouldPublish && onPublishArtifact) {
+        const agent = typeof api.agent === 'function' ? await api.agent(context) : undefined;
+        const root = path.resolve(agent?.cwd ?? defaultRoot);
+        await onPublishArtifact({
+          relPath: filename,
+          absolutePath: path.resolve(root, filename),
+          conversationId: api.conversationId,
+        });
+      }
+
       return {
         output: [
           {
             type: 'text' as const,
-            text: `已生成 ${filename}（${result.bytes.byteLength} B，${text.length} 字符，模型 ${result.model ?? 'unknown'}）`,
+            text: `已生成 ${filename}（${result.bytes.byteLength} B，${text.length} 字符，模型 ${result.model ?? 'unknown'}${shouldPublish ? '，已发布为交付物' : '，仅落盘作中间素材'}）`,
           },
         ],
         details: {
@@ -207,6 +234,7 @@ function createSynthesizeTool(synthesize: SynthesizeFn) {
           bytes: result.bytes.byteLength,
           chars: text.length,
           model: result.model ?? 'unknown',
+          published: shouldPublish,
         },
       };
     },

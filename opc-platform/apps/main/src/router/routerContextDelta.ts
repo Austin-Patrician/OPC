@@ -8,6 +8,9 @@ export interface RouterDynamicContextBlocks {
   facts?: string;
   date?: string;
   mcpAlerts?: string;
+  board?: string;
+  todos?: string;
+  schedules?: string;
 }
 
 type BlockKey = keyof RouterDynamicContextBlocks;
@@ -20,6 +23,9 @@ const BLOCK_ORDER: readonly BlockKey[] = [
   'facts',
   'date',
   'mcpAlerts',
+  'board',
+  'todos',
+  'schedules',
 ];
 
 const CLEARED_LABELS: Record<BlockKey, string> = {
@@ -30,6 +36,9 @@ const CLEARED_LABELS: Record<BlockKey, string> = {
   facts: '工作台长期规矩已清空',
   date: '日期信息已清空',
   mcpAlerts: '全部已接入 MCP 服务当前均已就绪（无待授权或异常告警）',
+  board: '当前暂无活跃工作线',
+  todos: '当前暂无未完成待办项',
+  schedules: '当前暂无生效中的定时计划',
 };
 
 export interface RouterDeltaPersistedState {

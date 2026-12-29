@@ -107,7 +107,9 @@ import { DouyinBroker } from './douyin/broker';
 import { AssistantToolsService } from './assistant/assistantTools';
 import { UsageRepository } from './data/usageRepository';
 import { RouterScheduleRepository } from './data/routerScheduleRepository';
+import { TodoRepository } from './data/todoRepository';
 import { ScheduleEngine } from './router/scheduleEngine';
+import { TodoEngine } from './router/todoEngine';
 import { RealtimeFlowRepository } from './data/realtimeFlowRepository';
 import { createBrowserCdpObserverBridge } from './realtime/adapters/browserCdpAdapter';
 import { RealtimeWebhookServer } from './realtime/adapters/webhookServer';
@@ -914,6 +916,7 @@ async function bootstrap(): Promise<void> {
    */
   const triage = new TriagePolicyStore(db);
   const schedules = new RouterScheduleRepository(db);
+  const todos = new TodoRepository(db);
   const realtimeFlowRepo = new RealtimeFlowRepository(db);
 
   const channelAttachmentsDir = path.join(appPaths.userData, 'channel-attachments');
@@ -1014,6 +1017,7 @@ async function bootstrap(): Promise<void> {
     personalPreferences: () => companyService.getPersonalPreferences(),
     workerCapabilities: () => work?.routerCapabilities() ?? [],
     schedules,
+    todos,
     realtimeFlows,
     openLine: createLineOpener({
       threads,
@@ -1577,6 +1581,7 @@ async function bootstrap(): Promise<void> {
     remoteEventHub,
     triage,
     schedules,
+    todos,
     realtimeFlows,
     watchdog: {
       incidents: watchdogIncidents,
@@ -1924,6 +1929,7 @@ async function bootstrap(): Promise<void> {
   // result either closes quietly or asks for a decision. Headless probes drive the
   // router themselves instead of waiting for a timer.
   let scheduleEngine: ScheduleEngine | null = null;
+  let todoEngine: TodoEngine | null = null;
   if (!isHeadlessMode && work) {
     const inboxDir = path.join(appPaths.userData, 'inbox');
     try {
@@ -1963,6 +1969,22 @@ async function bootstrap(): Promise<void> {
       },
     });
     scheduleEngine.start();
+    todoEngine = new TodoEngine({
+      todos,
+      isUserPresent: () =>
+        Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()),
+      isRouterBusy: () => goalRouter.router.busy || goalRouter.session.busy,
+      onTriggered: (kind, count, reason) => {
+        console.warn(
+          `[router] 已触发 ${count} 条待办${kind === 'due' ? '精准提醒' : '在线轻关心'}（来源：${reason}）`,
+        );
+        pushTick();
+      },
+      onError: (error, reason) => {
+        console.error(`[router] 待办引擎检查失败（来源：${reason}）`, error);
+      },
+    });
+    todoEngine.start();
     realtimeFlows.start();
 
     // Drain any pending events left over from a prior crash without requiring periodic polling.
@@ -1972,6 +1994,7 @@ async function bootstrap(): Promise<void> {
 
     asyncQuitCleanups.push(() => realtimeFlows.stop());
     syncQuitCleanups.push(() => {
+      todoEngine?.stop();
       scheduleEngine?.stop();
       watcher.stop();
     });
@@ -2013,6 +2036,7 @@ async function bootstrap(): Promise<void> {
     const onWindowFocus = () => {
       publishWallpaperPowerState({ windowFocused: true, windowMinimized: false, windowVisible: true });
       notifications.onWindowFocused();
+      todoEngine?.onPresenceEvent('window-focus');
     };
     const onWindowBlur = () => publishWallpaperPowerState({ windowFocused: false });
     const onWindowMinimize = () => publishWallpaperPowerState({ windowMinimized: true, windowFocused: false });
@@ -2040,6 +2064,7 @@ async function bootstrap(): Promise<void> {
   const onSystemResume = () => {
     publishWallpaperPowerState({ systemSuspended: false });
     scheduleEngine?.reconcile('system-resume');
+    todoEngine?.onPresenceEvent('system-resume');
     realtimeFlows.reconcile('system-resume');
     if (routerRetryTimer !== null || threads.listPendingEvents(1).length > 0) {
       clearRouterRetry();
@@ -2052,6 +2077,7 @@ async function bootstrap(): Promise<void> {
   const onUnlockScreen = () => {
     publishWallpaperPowerState({ systemSuspended: false });
     scheduleEngine?.reconcile('unlock-screen');
+    todoEngine?.onPresenceEvent('unlock-screen');
     realtimeFlows.reconcile('unlock-screen');
   };
   const onBattery = () => publishWallpaperPowerState({ onBattery: true });

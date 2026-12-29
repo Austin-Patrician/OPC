@@ -163,4 +163,37 @@ describe('generate_video tool', () => {
     expect(text).toContain('https://plcdn.meaicc.com/ssp/task_1/content');
     expect(text).toContain('禁止自动重试 generate_video');
   });
+
+  it('publishes generated videos by default and skips publishing when publish is false', async () => {
+    const written = new Map<string, Uint8Array>();
+    const published: Array<{ relPath: string; absolutePath: string }> = [];
+    const ext = createVideoToolExtension({
+      generate: vi.fn(async () => createMockResult()),
+      defaultRoot: workspace,
+      onPublishArtifact: (entry) => {
+        published.push({ relPath: entry.relPath, absolutePath: entry.absolutePath });
+      },
+    });
+    const tool = ext.tools![0]!;
+
+    const defaultResult = await tool.execute(
+      { prompt: 'Final shot', filename: 'output/final.mp4' },
+      makeApi(written, new Map()),
+      {} as Context,
+    );
+    expect(defaultResult.isError).toBeUndefined();
+    expect((defaultResult.details as Record<string, unknown> | undefined)?.published).toBe(true);
+    expect(published).toEqual([
+      { relPath: 'output/final.mp4', absolutePath: path.resolve(workspace, 'output/final.mp4') },
+    ]);
+
+    const privateResult = await tool.execute(
+      { prompt: 'Intermediate clip', filename: 'scratch/clip.mp4', publish: false },
+      makeApi(written, new Map()),
+      {} as Context,
+    );
+    expect(privateResult.isError).toBeUndefined();
+    expect((privateResult.details as Record<string, unknown> | undefined)?.published).toBe(false);
+    expect(published).toHaveLength(1);
+  });
 });

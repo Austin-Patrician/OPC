@@ -93,6 +93,7 @@ export interface RouterDeps {
       resultBlocks?: readonly ChatContentBlock[];
       reactableTargets?: readonly ReactableMessageTarget[];
       hasUnannouncedReports?: boolean;
+      hasTodoCheckinOnly?: boolean;
     },
   ) => unknown | Promise<unknown>;
   /**
@@ -238,7 +239,11 @@ export class Router {
 
     for (const event of pending) {
       try {
-        if (event.kind === 'schedule.due') {
+        if (
+          event.kind === 'schedule.due' ||
+          event.kind === 'todo.due' ||
+          event.kind === 'todo.checkin'
+        ) {
           scheduled.push(event);
           continue;
         }
@@ -320,6 +325,8 @@ export class Router {
     this.interruptState = { active: false, requeue: false };
     const recalled = this.deps.recallContext?.(slow)?.trim() || undefined;
     const reactableTargets = collectReactableTargets(slow);
+    const hasTodoCheckinOnly =
+      slow.length > 0 && reports.length === 0 && slow.every((event) => event.kind === 'todo.checkin');
     try {
       await this.deps.deliver(
         composeInput(
@@ -336,6 +343,7 @@ export class Router {
             : {}),
           ...(reactableTargets.length > 0 ? { reactableTargets } : {}),
           ...(reports.length > 0 ? { hasUnannouncedReports: true } : {}),
+          ...(hasTodoCheckinOnly ? { hasTodoCheckinOnly: true } : {}),
         },
       );
     } catch (error) {
@@ -428,6 +436,39 @@ export function composeInput(
       const body = bodyOf(event.payload);
       if (event.kind === 'schedule.due') {
         lines.push(indent(`这是用户提前创建的定时请求，到期时间 ${new Date(Number(event.payload.scheduledFor)).toISOString()}（时区 ${String(event.payload.timezone ?? '')}）。请按当时上下文判断是否派发；若信息不足再询问用户。`));
+      } else if (event.kind === 'todo.due') {
+        const todoId = typeof event.payload.todoId === 'string' ? event.payload.todoId : '';
+        const title = typeof event.payload.title === 'string' ? event.payload.title : '待办提醒';
+        const note = typeof event.payload.note === 'string' ? event.payload.note.trim() : '';
+        const linkedThread = typeof event.payload.threadId === 'string' ? event.payload.threadId : '';
+        lines.push(
+          indent(
+            `这是到点的待办提醒（todo:${todoId}）：「${title}」` +
+              (note ? `\n补充：${note}` : '') +
+              (linkedThread ? `\n关联工作线：${linkedThread}` : '') +
+              '\n请自然简短地提醒用户；如涉及工作线进展可先核对状态。该待办仍保持打开供用户勾选或在后续聊天中由你语境自动核销。',
+          ),
+        );
+      } else if (event.kind === 'todo.checkin') {
+        const rawItems = Array.isArray(event.payload.items) ? event.payload.items : [];
+        const formattedItems = rawItems
+          .map((item) => {
+            if (!item || typeof item !== 'object') return '';
+            const rec = item as Record<string, unknown>;
+            const id = typeof rec.todoId === 'string' ? rec.todoId : '';
+            const title = typeof rec.title === 'string' ? rec.title : '';
+            const note = typeof rec.note === 'string' && rec.note.trim() ? `（${rec.note.trim()}）` : '';
+            const threadId = typeof rec.threadId === 'string' && rec.threadId ? ` [工作线:${rec.threadId}]` : '';
+            return `- ${id} · ${title}${note}${threadId}`;
+          })
+          .filter(Boolean);
+        lines.push(
+          indent(
+            '用户刚刚回到窗口，系统挑出以下处于冷却外的未闭环待办供你评估是否轻声关心：\n' +
+              formattedItems.join('\n') +
+              '\n若结合上下文觉得现在自然顺口关心一句有帮助，请简短友好地问一句（可按需先 recall 关联工作线）；若已过时或不适合此刻打扰，请直接调用 todo(action="complete"|"drop"|"snooze") 静默处理，不要向用户发消息。',
+          ),
+        );
       } else if (event.kind === 'realtime.triggered') {
         const flowTitle = typeof event.payload.title === 'string' ? event.payload.title : '实时监控';
         const flowId = typeof event.payload.flowId === 'string' ? event.payload.flowId : '';
@@ -464,11 +505,11 @@ export function composeInput(
   if (reports.length > 0) {
     if (lines.length > 0) lines.push('');
     lines.push(`## 执行体汇报（${reports.length}，都还没告诉用户）`);
-    // Widen single-/few-report inline budget under standard budget so normal Worker reports
-    // are delivered in full without triggering an extra `recall` round-trip.
+    // Widen single-/few-report inline budget under standard budget so rich pure-text
+    // Markdown Worker reports arrive intact without truncation or an extra `recall` turn.
     const reportPerItem =
       budget.total >= 6_000
-        ? Math.max(perItem, reports.length === 1 ? 4_500 : Math.floor(6_000 / reports.length))
+        ? Math.max(perItem, reports.length === 1 ? 12_000 : Math.floor(12_000 / reports.length))
         : perItem;
     for (const report of reports) {
       lines.push(

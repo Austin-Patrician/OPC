@@ -304,16 +304,15 @@ function ArtifactLightbox({
       alt={name}
       title={name}
       testId="artifact-lightbox"
-      headerActions={
-        <button
-          type="button"
-          onClick={onDownload}
-          className="inline-flex min-h-7 items-center gap-1 rounded-md border border-line bg-surface px-2.5 py-1 text-[11.5px] font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-        >
-          <Download className="size-3.5" aria-hidden="true" />
-          <span>{t('task.download')}</span>
-        </button>
-      }
+      headerActionItems={[
+        {
+          key: 'download',
+          label: t('task.download'),
+          description: t('chat.imagePreview.downloadDesc'),
+          icon: <Download className="size-4" aria-hidden="true" />,
+          onClick: onDownload,
+        },
+      ]}
       footerMeta={
         <span className="truncate font-mono">
           {name} · {bytes} B

@@ -1,17 +1,19 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { I18nextProvider } from 'react-i18next';
 import { describe, expect, it } from 'vitest';
-import type { RouterSchedule, RouterScheduleOccurrence } from '@opc/shared/domain';
+import type { RouterSchedule, RouterScheduleOccurrence, TodoItem } from '@opc/shared/domain';
 import i18n from '@/shared/i18n';
 import { ScheduleCard } from './ScheduleCard';
 import { ScheduleDetailDrawer } from './ScheduleDetailDrawer';
 import { SchedulesView } from './SchedulesView';
+import { TodoDialog } from './TodoDialog';
+import { TodoPanel } from './TodoPanel';
 
 describe('Desktop Schedules serene journal UI', () => {
   it('renders ambient backdrop, minimal header, filter bar, and 3 calm templates without Hero/Dashboard KPIs in zh-CN & en-US', () => {
     const zhHtml = renderToStaticMarkup(
       <I18nextProvider i18n={i18n.cloneInstance({ lng: 'zh-CN' })}>
-        <SchedulesView />
+        <SchedulesView initialTab="schedules" />
       </I18nextProvider>,
     );
     expect(zhHtml).toContain('sched-ambient-layer');
@@ -32,7 +34,7 @@ describe('Desktop Schedules serene journal UI', () => {
 
     const enHtml = renderToStaticMarkup(
       <I18nextProvider i18n={i18n.cloneInstance({ lng: 'en-US' })}>
-        <SchedulesView />
+        <SchedulesView initialTab="schedules" />
       </I18nextProvider>,
     );
     expect(enHtml).toContain('sched-ambient-layer');
@@ -163,5 +165,118 @@ describe('Desktop Schedules serene journal UI', () => {
     expect(html).toContain('合并 2 次错过触发');
     expect(html).toContain('编辑计划');
     expect(html).toContain('恢复计划');
+  });
+
+  it('defaults to 待办与跟进 tab with header New Todo button, tighter rounded-xl cards, horizontally centered TodoPanel rows, and native TodoDialog modal', () => {
+    const viewHtml = renderToStaticMarkup(
+      <I18nextProvider i18n={i18n.cloneInstance({ lng: 'zh-CN' })}>
+        <SchedulesView />
+      </I18nextProvider>,
+    );
+    expect(viewHtml).toContain('待办与跟进');
+    expect(viewHtml).toContain('新建待办');
+    expect(viewHtml).toContain('flex items-start justify-between gap-4 sm:items-center');
+    expect(viewHtml).toContain('min-w-0 flex-1');
+    expect(viewHtml).not.toContain('rounded-3xl');
+    expect(viewHtml).toContain('定时计划');
+    expect(viewHtml).toContain('实时监听');
+    expect(viewHtml).not.toContain('随手记一条待办');
+    expect(viewHtml).not.toContain('新建计划');
+
+    const nowMs = Date.UTC(2026, 5, 10, 8, 0);
+    const items: TodoItem[] = [
+      {
+        id: 't1',
+        title: '跟进 ESP32 采购进展',
+        note: '确认 S3 模组报价',
+        kind: 'follow_up',
+        status: 'open',
+        threadId: 'th-esp32',
+        remindAt: nowMs + 3_600_000,
+        snoozedUntil: null,
+        lastMentionedAt: null,
+        mentionCount: 0,
+        createdAt: nowMs,
+        updatedAt: nowMs,
+        completedAt: null,
+      },
+      {
+        id: 't1b',
+        title: '整理报销发票',
+        note: '',
+        kind: 'personal',
+        status: 'open',
+        threadId: null,
+        remindAt: null,
+        snoozedUntil: null,
+        lastMentionedAt: null,
+        mentionCount: 0,
+        createdAt: nowMs,
+        updatedAt: nowMs,
+        completedAt: null,
+      },
+      {
+        id: 't2',
+        title: '挑一台焊台',
+        note: '',
+        kind: 'personal',
+        status: 'done',
+        threadId: null,
+        remindAt: null,
+        snoozedUntil: null,
+        lastMentionedAt: null,
+        mentionCount: 1,
+        createdAt: nowMs - 86_400_000,
+        updatedAt: nowMs,
+        completedAt: nowMs,
+      },
+    ];
+    const panelHtml = renderToStaticMarkup(
+      <I18nextProvider i18n={i18n.cloneInstance({ lng: 'zh-CN' })}>
+        <TodoPanel
+          assistantLabel="小白"
+          locale="zh-CN"
+          nowMs={nowMs}
+          todos={items}
+          error=""
+          onOpenCreate={() => undefined}
+          onComplete={async () => undefined}
+          onReopen={async () => undefined}
+          onSnoozeTomorrow={async () => undefined}
+          onDelete={async () => undefined}
+        />
+      </I18nextProvider>,
+    );
+    expect(panelHtml).toContain('跟进 ESP32 采购进展');
+    expect(panelHtml).toContain('整理报销发票');
+    expect(panelHtml).toContain('明天再说');
+    expect(panelHtml).toContain('flex min-h-7 items-center gap-3');
+    expect(panelHtml).toContain('pl-8');
+    expect(panelHtml).toContain('工作线跟进');
+    expect(panelHtml).toContain('<details');
+    expect(panelHtml).toContain('已完成与已放弃');
+    expect(panelHtml).toContain('挑一台焊台');
+
+    const dialogHtml = renderToStaticMarkup(
+      <I18nextProvider i18n={i18n.cloneInstance({ lng: 'zh-CN' })}>
+        <TodoDialog
+          open
+          assistantLabel="小白"
+          busy={false}
+          error=""
+          onClose={() => undefined}
+          onSave={async () => undefined}
+        />
+      </I18nextProvider>,
+    );
+    expect(dialogHtml).toContain('<dialog');
+    expect(dialogHtml).toContain('class="sched-modal-dialog"');
+    expect(dialogHtml).toContain('closedby="any"');
+    expect(dialogHtml).toContain('aria-labelledby=');
+    expect(dialogHtml).not.toContain('role="dialog"');
+    expect(dialogHtml).not.toContain('aria-modal');
+    expect(dialogHtml).toContain('新建待办');
+    expect(dialogHtml).toContain('待办事项');
+    expect(dialogHtml).toContain('到点提醒');
   });
 });

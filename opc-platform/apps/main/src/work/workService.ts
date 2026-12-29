@@ -85,6 +85,7 @@ import { threadOutcomeFor } from './threadOutcome';
 import { createTraceRecorder } from './trace';
 import { subjectOfWorker, type RegistrySubject } from './registrySubject';
 import { createDecomposeToolExtension } from './decomposeTool';
+import { createPublishArtifactToolExtension, type PublishArtifactEntry } from './publishArtifactTool';
 import { createDecisionToolExtension } from './decisionTool';
 import { createImageToolExtension } from './imageTool';
 import { createVideoToolExtension } from './videoTool';
@@ -165,12 +166,12 @@ const runningTaskByWorker = new Map<string, string>();
 
 function legacyContract(input: CreateTaskInput): TaskContract {
   const objective = input.brief?.trim() || input.deliverableSpec?.trim() || input.title;
-  const deliverable = input.deliverableSpec?.trim() || input.title;
+  const spec = input.deliverableSpec?.trim();
   const command = input.acceptanceCommand?.filter((part) => part.trim().length > 0) ?? [];
   return {
     objective,
-    deliverable,
-    outputs: [],
+    delivery: spec ? 'files' : 'text',
+    ...(spec ? { expectedFiles: [spec] } : {}),
     ...(command.length > 0 || input.acceptanceTemplate
       ? { acceptance: { command, ...(input.acceptanceTemplate ? { template: input.acceptanceTemplate } : {}) } }
       : {}),
@@ -178,7 +179,13 @@ function legacyContract(input: CreateTaskInput): TaskContract {
 }
 
 function contractOf(task: Pick<WorkTask, 'contract' | 'brief' | 'deliverableSpec'>): TaskContract {
-  return task.contract ?? { objective: task.brief, deliverable: task.deliverableSpec, outputs: [] };
+  if (task.contract) return task.contract;
+  const spec = task.deliverableSpec?.trim();
+  return {
+    objective: task.brief,
+    delivery: spec ? 'files' : 'text',
+    ...(spec ? { expectedFiles: [spec] } : {}),
+  };
 }
 
 function mergeAttachments(
@@ -211,6 +218,7 @@ const SUBAGENT_STRIPPED_TOOLS = [
   'decompose_task',
   'escalate',
   'hand_back',
+  'publish_artifact',
   'browser_request_takeover',
   'browser_click',
   'browser_fill',
@@ -458,6 +466,8 @@ export class WorkService {
   private readonly mcpMounts = new Map<string, Promise<McpMount>>();
   /** Structured UI blocks emitted by tools during a task (e.g. payment QR cards), keyed by taskId. */
   private readonly taskResultBlocks = new Map<string, ChatContentBlock[]>();
+  /** Ephemeral runtime preview files (takeover screenshots, QR login images) authorized for chatMedia without entering task.artifacts. */
+  private readonly ephemeralMediaByTask = new Map<string, Set<string>>();
   /** One-shot approval permits (`scope: 'once'`), keyed by `${taskId}:${tool}`. */
   private readonly oneShotPermits = new Map<string, number>();
   /** Blocking human-in-the-loop browser takeover requests awaiting user completion, keyed by reportId. */
@@ -495,26 +505,31 @@ export class WorkService {
   constructor(private readonly deps: WorkServiceDeps) {
     this.repository = new TaskRepository(deps.db);
     cleanupLegacyWorkerStores(deps.db, deps.paths.agentsDir);
-    const registerTaskArtifact = (taskId: string, absolutePath: string, label: string) => {
+    const registerEphemeralPreview = (taskId: string, absolutePath: string, label: string) => {
       const task = this.repository.getTaskSummary(taskId);
       if (!task) return;
       const root = path.resolve(this.deps.paths.workspaceDir, task.workspaceRelPath);
       const resolved = path.resolve(absolutePath);
-      if (resolved !== root && !resolved.startsWith(`${root}${path.sep}`)) throw new Error(`${label}产物越过任务工作区`);
-      if (!fs.existsSync(resolved)) throw new Error(`${label}产物文件不存在`);
-      const relPath = path.relative(root, resolved).replace(/\\/g, '/');
-      this.repository.addArtifact(taskId, relPath, resolved);
+      if (resolved !== root && !resolved.startsWith(`${root}${path.sep}`)) throw new Error(`${label}预览文件越过任务工作区`);
+      if (!fs.existsSync(resolved)) throw new Error(`${label}预览文件不存在`);
+      const relPath = path.relative(root, resolved).replace(/\\/g, '/').replace(/^\.\//, '');
+      let set = this.ephemeralMediaByTask.get(taskId);
+      if (!set) {
+        set = new Set();
+        this.ephemeralMediaByTask.set(taskId, set);
+      }
+      set.add(relPath);
     };
     const resolveTaskWorkspace = (taskId: string) => {
       const task = this.repository.getTaskSummary(taskId);
       return task ? path.resolve(this.deps.paths.workspaceDir, task.workspaceRelPath) : undefined;
     };
     deps.browser?.setTaskWorkspaceResolver(resolveTaskWorkspace);
-    deps.browser?.setArtifactRegistrar((taskId, absolutePath) => registerTaskArtifact(taskId, absolutePath, '浏览器'));
+    deps.browser?.setArtifactRegistrar((taskId, absolutePath) => registerEphemeralPreview(taskId, absolutePath, '浏览器'));
     deps.desktop?.setTaskWorkspaceResolver(resolveTaskWorkspace);
-    deps.desktop?.setArtifactRegistrar((taskId, absolutePath) => registerTaskArtifact(taskId, absolutePath, '桌面'));
+    deps.desktop?.setArtifactRegistrar((taskId, absolutePath) => registerEphemeralPreview(taskId, absolutePath, '桌面'));
     deps.douyin?.setTaskWorkspaceResolver(resolveTaskWorkspace);
-    deps.douyin?.setArtifactRegistrar((taskId, absolutePath) => registerTaskArtifact(taskId, absolutePath, '抖音'));
+    deps.douyin?.setArtifactRegistrar((taskId, absolutePath) => registerEphemeralPreview(taskId, absolutePath, '抖音'));
     this.threads = deps.threads ?? new ThreadRepository(deps.db);
 
     // One environment for the whole company: every tool call and acceptance
@@ -689,6 +704,7 @@ export class WorkService {
         }
         const finishedHarnessKey = this.releaseActiveTask(taskId);
         clearInvestigateState(taskId);
+        this.ephemeralMediaByTask.delete(taskId);
         this.modelBrain?.releaseTask(taskId);
         const task = this.repository.getTask(taskId);
         if (task && ['delivered', 'accepted', 'rejected', 'cancelled', 'failed'].includes(task.status)) {
@@ -770,6 +786,7 @@ export class WorkService {
         // `threads.onReportCreated`; avoid firing a duplicate `wakeRouter()` right after it.
         const reported = this.reportToThread(taskId);
         this.taskResultBlocks.delete(taskId);
+        this.ephemeralMediaByTask.delete(taskId);
         if (task?.parentTaskId) notifyChildSettled(task.parentTaskId);
         const reviewReported = task?.reviewOfTaskId ? this.reportToThread(task.reviewOfTaskId) : false;
         if (!reported && !reviewReported && !task?.parentTaskId) {
@@ -1029,7 +1046,8 @@ export class WorkService {
     note: string,
     options?: {
       updatedObjective?: string;
-      updatedOutputs?: TaskContract['outputs'];
+      delivery?: TaskContract['delivery'];
+      expectedFiles?: TaskContract['expectedFiles'];
       attachments?: ChatAttachmentRef[];
     },
   ): Promise<{ ok: boolean; reason?: string; live: number; queued: number; continuedTaskId?: string }> => {
@@ -1048,7 +1066,8 @@ export class WorkService {
           threadId,
           instruction: options?.updatedObjective?.trim() || text,
           mode: 'append',
-          ...(options?.updatedOutputs ? { updatedOutputs: options.updatedOutputs } : {}),
+          ...(options?.delivery ? { delivery: options.delivery } : {}),
+          ...(options?.expectedFiles ? { expectedFiles: options.expectedFiles } : {}),
           ...(options?.attachments?.length ? { attachments: options.attachments } : {}),
         });
         if (continued.ok) {
@@ -1094,10 +1113,11 @@ export class WorkService {
         }
       }
 
-      if (options?.updatedObjective || options?.updatedOutputs || mergedAttachments) {
+      if (options?.updatedObjective || options?.delivery || options?.expectedFiles || mergedAttachments) {
         this.repository.updateContract(task.id, {
           ...(options?.updatedObjective ? { objective: options.updatedObjective } : {}),
-          ...(options?.updatedOutputs ? { outputs: options.updatedOutputs } : {}),
+          ...(options?.delivery ? { delivery: options.delivery } : {}),
+          ...(options?.expectedFiles ? { expectedFiles: options.expectedFiles } : {}),
           ...(mergedAttachments ? { attachments: mergedAttachments } : {}),
         });
       }
@@ -1258,7 +1278,8 @@ export class WorkService {
     threadId: string;
     instruction: string;
     mode: 'append' | 'pivot';
-    updatedOutputs?: TaskContract['outputs'];
+    delivery?: TaskContract['delivery'];
+    expectedFiles?: TaskContract['expectedFiles'];
     acceptance?: TaskContract['acceptance'];
     attachments?: ChatAttachmentRef[];
   }): Promise<
@@ -1275,7 +1296,8 @@ export class WorkService {
     if (pending.length > 0 && input.mode === 'append') {
       const steered = await this.steerThread(input.threadId, instruction, {
         updatedObjective: instruction,
-        ...(input.updatedOutputs ? { updatedOutputs: input.updatedOutputs } : {}),
+        ...(input.delivery ? { delivery: input.delivery } : {}),
+        ...(input.expectedFiles ? { expectedFiles: input.expectedFiles } : {}),
         ...(input.attachments?.length ? { attachments: input.attachments } : {}),
       });
       if (!steered.ok) return { ok: false, reason: steered.reason ?? '注入增量要求失败' };
@@ -1359,32 +1381,17 @@ export class WorkService {
         : `${thread.livingGoal || thread.goal}\n[追加] ${instruction}`;
     this.threads.updateGoal(input.threadId, evolvedGoal);
 
-    const baseContract = latest ? contractOf(latest) : { objective: thread.goal, deliverable: thread.title, outputs: [] };
-    const nextOutputs =
-      input.updatedOutputs && input.updatedOutputs.length > 0
-        ? input.updatedOutputs
-        : baseContract.outputs.length > 0
-          ? baseContract.outputs
-          : [{ kind: 'text' as const, description: '完成增量改动后的简短结论' }];
+    const baseContract = latest ? contractOf(latest) : { objective: thread.goal, delivery: 'text' as const };
+    // Follow-up turns default to `'text'` unless explicitly requesting files—never silently
+    // inherit a previous turn's file deliverable mode onto a conversational follow-up.
+    const nextDelivery: TaskContract['delivery'] = input.delivery ?? 'text';
     const mergedAttachments = mergeAttachments(baseContract.attachments, input.attachments);
-    const summarizedInstruction =
-      instruction
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .find((line) => line.length > 0)
-        ?.slice(0, 120) ?? instruction.slice(0, 120);
-    const derivedDeliverable =
-      input.updatedOutputs && input.updatedOutputs.length > 0
-        ? input.updatedOutputs
-            .map((output) => (output.kind === 'file' ? output.path : output.description))
-            .filter(Boolean)
-            .join('；')
-        : baseContract.deliverable || summarizedInstruction;
     const nextContract: TaskContract = {
-      ...baseContract,
       objective: instruction,
-      deliverable: effectiveTurnMode === 'pivot' ? derivedDeliverable : baseContract.deliverable || derivedDeliverable,
-      outputs: nextOutputs,
+      delivery: nextDelivery,
+      ...(nextDelivery === 'files' && input.expectedFiles?.length
+        ? { expectedFiles: input.expectedFiles }
+        : {}),
       ...(mergedAttachments.length > 0 ? { attachments: mergedAttachments } : {}),
       ...(input.acceptance ? { acceptance: input.acceptance } : {}),
     };
@@ -2512,6 +2519,37 @@ export class WorkService {
     return swept;
   };
 
+  /**
+   * Authorizes media preview reads for either a formally published task artifact
+   * or an ephemeral runtime takeover/approval preview (never written to `task.artifacts`).
+   */
+  isAuthorizedTaskMedia = (taskId: string, relPath: string): boolean => {
+    const normalized = relPath.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!normalized) return false;
+    if (this.ephemeralMediaByTask.get(taskId)?.has(normalized)) return true;
+    const task = this.repository.getTask(taskId);
+    if (!task) return false;
+    return task.artifacts.some(
+      (artifact) => artifact.relPath.replace(/\\/g, '/').replace(/^\.\//, '') === normalized,
+    );
+  };
+
+  /** Publishes validated deliverable files onto a task (explicit protocol entry point). */
+  publishTaskArtifacts = async (
+    taskId: string,
+    files: readonly PublishArtifactEntry[],
+    options?: { replace?: boolean },
+  ): Promise<void> => {
+    if (options?.replace) {
+      this.repository.clearArtifacts(taskId);
+    }
+    for (const file of files) {
+      await this.repository.addArtifactAsync(taskId, file.relPath, file.absolutePath);
+    }
+    const updated = this.repository.getTask(taskId);
+    if (updated) this.emit(updated);
+  };
+
   dispose = async (): Promise<void> => {
     if (this.harnessSweepTimer) {
       clearInterval(this.harnessSweepTimer);
@@ -2521,6 +2559,7 @@ export class WorkService {
     this.progressListeners.clear();
     this.modelBrain?.clearConversations();
     this.taskResultBlocks.clear();
+    this.ephemeralMediaByTask.clear();
     this.reportedThreads.clear();
     this.warnedThreads.clear();
     this.handedBack.clear();
@@ -2861,6 +2900,24 @@ export class WorkService {
     // §2.2：工具集是执行体自己的属性。`employee` 那一路只是迁移期兜底。
     const policy = subject.policy ?? EMPTY_TOOL_POLICY;
 
+    const publishSingleMediaArtifact = async (input: {
+      relPath: string;
+      absolutePath: string;
+      conversationId?: unknown;
+    }): Promise<void> => {
+      const taskId = resolveTask(input.conversationId);
+      if (!taskId) return;
+      const stat = fs.statSync(input.absolutePath, { throwIfNoEntry: false });
+      if (!stat?.isFile() || stat.size <= 0) return;
+      await this.publishTaskArtifacts(taskId, [
+        {
+          relPath: input.relPath.replace(/\\/g, '/').replace(/^\.\//, ''),
+          absolutePath: input.absolutePath,
+          bytes: stat.size,
+        },
+      ]);
+    };
+
     const { createCodingTools } = await import('@earendil-works/pi-durable/tools');
     const slots: ToolSlot[] = [
       {
@@ -2868,6 +2925,16 @@ export class WorkService {
         essential: true,
         available: true,
         extension: createCodingTools({ images: this.imageProcessor }),
+      },
+      {
+        name: 'opc.publish-artifact',
+        essential: true,
+        available: true,
+        extension: createPublishArtifactToolExtension({
+          taskId: resolveTask,
+          workspaceDir: resolveWorkspace,
+          publish: (taskId, files, options) => this.publishTaskArtifacts(taskId, files, options),
+        }),
       },
     ];
 
@@ -2905,6 +2972,8 @@ export class WorkService {
             extension: createImageToolExtension({
               generate: images.generateBytes,
               capabilities: images.getCapabilities,
+              defaultRoot: this.deps.paths.workspaceDir,
+              onPublishArtifact: publishSingleMediaArtifact,
             }),
           }
         : { name: 'opc.image', essential: false, available: false, reason: 'no-image-provider' },
@@ -2921,6 +2990,7 @@ export class WorkService {
             extension: createVideoToolExtension({
               generate: videos.generateBytes,
               defaultRoot: this.deps.paths.workspaceDir,
+              onPublishArtifact: publishSingleMediaArtifact,
             }),
           }
         : { name: 'opc.video', essential: false, available: false, reason: 'no-video-provider' },
@@ -2942,6 +3012,7 @@ export class WorkService {
           transcribe,
           synthesize,
           defaultRoot: this.deps.paths.workspaceDir,
+          onPublishArtifact: publishSingleMediaArtifact,
         }),
       });
     } else {
@@ -4305,7 +4376,7 @@ export class WorkService {
         }
       });
       if (process.env.OPC_DEBUG_PERF === '1' || process.env.OPC_DEBUG_CACHE === '1') {
-        console.info(
+        console.warn(
           `[perf:harness] opened key=${cacheKey} bootMs=${bootMs} registryMs=${mcpMountMs}`,
         );
       }

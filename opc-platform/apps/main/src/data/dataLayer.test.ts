@@ -429,6 +429,39 @@ describe('TaskRepository', () => {
     );
     expect(repository.listRunning().map((task) => task.id)).toEqual([running.id]);
   });
+
+  it('deserializes legacy contract_json rows with deliverable/outputs into canonical delivery contract', () => {
+    const { executor, repository } = setup();
+    const textTask = createTask(repository, executor.id, 'task-legacy-text');
+    const fileTask = createTask(repository, executor.id, 'task-legacy-file');
+
+    db.prepare('UPDATE task SET contract_json = ? WHERE id = ?').run(
+      JSON.stringify({
+        objective: '回答一个问题',
+        deliverable: '直接回复',
+        outputs: [{ kind: 'answer' }],
+      }),
+      textTask.id,
+    );
+    db.prepare('UPDATE task SET contract_json = ? WHERE id = ?').run(
+      JSON.stringify({
+        objective: '生成 PDF',
+        deliverable: 'output/report.pdf',
+        outputs: [{ kind: 'file', path: 'output/report.pdf' }],
+      }),
+      fileTask.id,
+    );
+
+    expect(repository.getTask(textTask.id)?.contract).toEqual({
+      objective: '回答一个问题',
+      delivery: 'text',
+    });
+    expect(repository.getTask(fileTask.id)?.contract).toEqual({
+      objective: '生成 PDF',
+      delivery: 'files',
+      expectedFiles: ['output/report.pdf'],
+    });
+  });
 });
 
 /**

@@ -252,9 +252,10 @@ export class TaskRepository {
   ): WorkTask => {
     const contract: TaskContract = draft.contract ?? {
       objective: draft.brief?.trim() || draft.deliverableSpec?.trim() || draft.title,
-      deliverable: draft.deliverableSpec?.trim() || draft.title,
-      outputs: [],
+      delivery: draft.deliverableSpec?.trim() ? 'files' : 'text',
+      ...(draft.deliverableSpec?.trim() ? { expectedFiles: [draft.deliverableSpec.trim()] } : {}),
     };
+    const deliverableSpec = contract.expectedFiles?.join('；') ?? draft.deliverableSpec?.trim() ?? '';
     // 谁来干：现在是一个执行体，不是一个人。名字随执行体一起记下来，
     // 卡片在 worker 被退休之后仍然能渲染（denormalised on purpose）。
     const owner = this.statement('SELECT id, name FROM worker WHERE id = ?').get(draft.assigneeId) as
@@ -275,7 +276,7 @@ export class TaskRepository {
       taskId,
       draft.title,
       contract.objective,
-      contract.deliverable,
+      deliverableSpec,
       owner.id,
       owner.name,
       JSON.stringify(contract),
@@ -406,11 +407,7 @@ export class TaskRepository {
       title: row.title,
       brief: row.brief,
       deliverableSpec: row.deliverable_spec,
-      contract: parseJson<TaskContract>(row.contract_json ?? '', {
-        objective: row.brief,
-        deliverable: row.deliverable_spec,
-        outputs: [],
-      }),
+      contract: parseStoredContract(row.contract_json, row.brief, row.deliverable_spec),
       assigneeId: row.owner_id,
       assigneeName: row.owner_name,
       issueKey: row.issue_key ?? undefined,
@@ -716,8 +713,8 @@ export class TaskRepository {
     taskId: string,
     patch: {
       objective?: string;
-      deliverable?: string;
-      outputs?: TaskContract['outputs'];
+      delivery?: TaskContract['delivery'];
+      expectedFiles?: TaskContract['expectedFiles'];
       attachments?: TaskContract['attachments'];
     },
   ): TaskContract | null => {
@@ -725,19 +722,22 @@ export class TaskRepository {
     if (!existing) return null;
     const base: TaskContract = existing.contract ?? {
       objective: existing.brief,
-      deliverable: existing.deliverableSpec,
-      outputs: [],
+      delivery: 'text',
     };
     const next: TaskContract = {
       ...base,
       ...(patch.objective !== undefined ? { objective: patch.objective } : {}),
-      ...(patch.deliverable !== undefined ? { deliverable: patch.deliverable } : {}),
-      ...(patch.outputs !== undefined ? { outputs: patch.outputs } : {}),
+      ...(patch.delivery !== undefined ? { delivery: patch.delivery } : {}),
+      ...(patch.expectedFiles !== undefined ? { expectedFiles: patch.expectedFiles } : {}),
       ...(patch.attachments !== undefined ? { attachments: patch.attachments } : {}),
     };
+    if (next.delivery === 'text' && patch.delivery === 'text' && patch.expectedFiles === undefined) {
+      delete next.expectedFiles;
+    }
+    const spec = next.expectedFiles?.join('；') ?? '';
     this.statement(
       'UPDATE task SET contract_json = ?, brief = ?, deliverable_spec = ?, updated_at = ? WHERE id = ?',
-    ).run(JSON.stringify(next), next.objective, next.deliverable, Date.now(), taskId);
+    ).run(JSON.stringify(next), next.objective, spec, Date.now(), taskId);
     return next;
   };
 
@@ -880,6 +880,66 @@ export class TaskRepository {
     this.statements.set(sql, prepared);
     return prepared;
   }
+}
+
+/**
+ * Deserializes `task.contract_json` into the canonical `TaskContract` shape,
+ * translating historical pre-refactor SQLite rows cleanly at the storage boundary.
+ */
+function parseStoredContract(
+  rawJson: string | null,
+  fallbackBrief: string,
+  fallbackSpec: string,
+): TaskContract {
+  const parsed = parseJson<Record<string, unknown> | null>(rawJson ?? '', null);
+  if (!parsed || typeof parsed !== 'object') {
+    return {
+      objective: fallbackBrief,
+      delivery: 'text',
+    };
+  }
+  const objective = typeof parsed.objective === 'string' && parsed.objective.trim() ? parsed.objective : fallbackBrief;
+  const attachments = Array.isArray(parsed.attachments)
+    ? (parsed.attachments as TaskContract['attachments'])
+    : undefined;
+  const acceptance =
+    parsed.acceptance && typeof parsed.acceptance === 'object'
+      ? (parsed.acceptance as TaskContract['acceptance'])
+      : undefined;
+
+  if (parsed.delivery === 'text' || parsed.delivery === 'files') {
+    const expectedFiles = Array.isArray(parsed.expectedFiles)
+      ? parsed.expectedFiles.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      : undefined;
+    return {
+      objective,
+      delivery: parsed.delivery,
+      ...(expectedFiles && expectedFiles.length > 0 ? { expectedFiles } : {}),
+      ...(attachments ? { attachments } : {}),
+      ...(acceptance ? { acceptance } : {}),
+    };
+  }
+
+  // One-way storage adapter for historical DB rows that stored `{ outputs: [...] }`.
+  const legacyOutputs = Array.isArray(parsed.outputs) ? parsed.outputs : [];
+  const legacyFiles = legacyOutputs
+    .filter(
+      (item): item is { kind: 'file'; path?: string; description?: string } =>
+        typeof item === 'object' && item !== null && (item as { kind?: unknown }).kind === 'file',
+    )
+    .map((item) => item.path?.trim() || item.description?.trim() || '')
+    .filter(Boolean);
+  const delivery: TaskContract['delivery'] = legacyFiles.length > 0 ? 'files' : 'text';
+  const expectedFiles =
+    legacyFiles.length > 0 ? legacyFiles : delivery === 'files' && fallbackSpec.trim() ? [fallbackSpec.trim()] : undefined;
+
+  return {
+    objective,
+    delivery,
+    ...(expectedFiles && expectedFiles.length > 0 ? { expectedFiles } : {}),
+    ...(attachments ? { attachments } : {}),
+    ...(acceptance ? { acceptance } : {}),
+  };
 }
 
 interface TraceRow {

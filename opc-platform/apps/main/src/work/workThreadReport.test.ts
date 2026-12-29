@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AppPaths } from '../env';
+import type { BrowserBroker } from '../browser/broker';
 import { openCompanyDatabase, type CompanyDatabase } from '../data/companyDatabase';
 import { ThreadRepository } from '../data/threadRepository';
 import { TaskRepository } from '../data/taskRepository';
@@ -10,6 +11,9 @@ import { UNVERIFIED_GATE } from './acceptanceGate';
 import { MarkdownMemoryStore } from '../memory/markdownMemoryStore';
 import { MemoryReflector } from '../memory/memoryReflector';
 import { MemorySearchIndex } from '../memory/memorySearchIndex';
+import type { TaskBrain } from './brain';
+import { setWorkTaskServices } from './workTaskDefinition';
+import { writeFileWithin } from './workspace';
 import { WorkService } from './workService';
 
 /**
@@ -952,5 +956,226 @@ describe('an explicitly chosen worker', () => {
     expect(created.task.workerId).toBeDefined();
     // The worker that was actually used lives on this thread.
     expect(threads.getWorker(created.task.workerId!)?.threadId).toBe(mine.id);
+  });
+});
+
+describe('显式交付协议', () => {
+  function installCustomBrain(brain: TaskBrain) {
+    const repository = new TaskRepository(db);
+    setWorkTaskServices({
+      brain,
+      repository,
+      recordDurableStep: async () => undefined,
+      onTaskChanged: () => undefined,
+    });
+  }
+
+  it('delivery=text 时工作区中间文件不会自动爬进 task.artifacts', async () => {
+    installCustomBrain({
+      name: 'scratch-text-brain',
+      maxAttempts: 2,
+      async execute({ workspaceDir }) {
+        writeFileWithin(workspaceDir, 'output/report.md', '# 调研笔记\n内容');
+        writeFileWithin(workspaceDir, 'scrape.py', 'print("ok")\n');
+        return { answer: 'ESP32-S3 渠道价约涨 8%，AI 端侧场景仍集中在离线语音与轻量视觉。' };
+      },
+    });
+
+    const thread = threads.createThread({ title: 'ESP32 涨价与 AI 前景调研' });
+    const created = work.createTask({
+      title: 'ESP32 涨价与 AI 前景调研',
+      brief: '调研 ESP32 涨价原因与 AI 前景',
+      deliverableSpec: '',
+      contract: {
+        objective: '调研 ESP32 涨价原因与 AI 前景，直接在回复中给出结论',
+        delivery: 'text',
+      },
+      assigneeId,
+      estTokens: 4_000,
+      acceptanceCommand: [...UNVERIFIED_GATE],
+      acceptanceTemplate: 'http-ok',
+      threadId: thread.id,
+    });
+    if (!created.ok) throw new Error(created.error.message);
+
+    const final = await work.runTaskAndWait(created.task.id);
+    expect(final.status).toBe('accepted');
+    expect(final.answer).toContain('ESP32-S3');
+    expect(final.artifacts).toEqual([]);
+  });
+
+  it('delivery=files 时未显式 publish_artifact 会退回重试，发布后仅暴露已发布成品', async () => {
+    let attempts = 0;
+    installCustomBrain({
+      name: 'explicit-publish-brain',
+      maxAttempts: 3,
+      async execute({ workspaceDir, feedback, publishArtifact }) {
+        attempts += 1;
+        writeFileWithin(workspaceDir, 'scrape.py', 'print("scratch")\n');
+        const pdfPath = writeFileWithin(workspaceDir, 'output/report.pdf', '%PDF-1.7\ncontent');
+        if (attempts === 1) {
+          expect(feedback).toBeUndefined();
+          return { answer: '写好了 report.pdf' };
+        }
+        expect(feedback?.reason).toContain('publish_artifact');
+        expect(feedback?.existingFiles).toContain('output/report.pdf');
+        publishArtifact?.('output/report.pdf', pdfPath);
+        return { answer: '已发布 output/report.pdf' };
+      },
+    });
+
+    const thread = threads.createThread({ title: '生成调研 PDF' });
+    const created = work.createTask({
+      title: '生成调研 PDF',
+      brief: '导出调研 PDF',
+      deliverableSpec: 'output/report.pdf',
+      contract: {
+        objective: '导出调研 PDF',
+        delivery: 'files',
+        expectedFiles: ['调研报告 PDF'],
+      },
+      assigneeId,
+      estTokens: 4_000,
+      acceptanceCommand: [...UNVERIFIED_GATE],
+      acceptanceTemplate: 'http-ok',
+      threadId: thread.id,
+    });
+    if (!created.ok) throw new Error(created.error.message);
+
+    const final = await work.runTaskAndWait(created.task.id);
+    expect(attempts).toBe(2);
+    expect(final.status).toBe('accepted');
+    expect(final.artifacts.map((artifact) => artifact.relPath)).toEqual(['output/report.pdf']);
+  });
+
+  it('delivery=text 不硬性拦截显式 publishArtifact（保留柔性出口）', async () => {
+    installCustomBrain({
+      name: 'soft-text-publish-brain',
+      maxAttempts: 2,
+      async execute({ workspaceDir, publishArtifact }) {
+        const csvPath = writeFileWithin(workspaceDir, 'output/table.csv', 'a,b\n1,2\n');
+        publishArtifact?.('output/table.csv', csvPath);
+        return { answer: '结论见上，另附明细表。' };
+      },
+    });
+
+    const thread = threads.createThread({ title: '统计并可选附表' });
+    const created = work.createTask({
+      title: '统计并可选附表',
+      brief: '统计指标',
+      deliverableSpec: '',
+      contract: {
+        objective: '统计指标',
+        delivery: 'text',
+      },
+      assigneeId,
+      estTokens: 4_000,
+      acceptanceCommand: [...UNVERIFIED_GATE],
+      acceptanceTemplate: 'http-ok',
+      threadId: thread.id,
+    });
+    if (!created.ok) throw new Error(created.error.message);
+
+    const final = await work.runTaskAndWait(created.task.id);
+    expect(final.status).toBe('accepted');
+    expect(final.artifacts.map((artifact) => artifact.relPath)).toEqual(['output/table.csv']);
+  });
+
+  it('continueThread 默认按 text 交付，不再静默继承上一轮的 files 模式', async () => {
+    installCustomBrain({
+      name: 'continue-text-brain',
+      maxAttempts: 1,
+      async execute() {
+        return { answer: '第三页的数字是 42。' };
+      },
+    });
+    const thread = threads.createThread({ title: '季度报告' });
+    const first = work.createTask({
+      title: '季度报告',
+      brief: '导出季度报告 PDF',
+      deliverableSpec: 'output/q1.pdf',
+      contract: {
+        objective: '导出季度报告 PDF',
+        delivery: 'files',
+        expectedFiles: ['output/q1.pdf'],
+      },
+      assigneeId,
+      estTokens: 4_000,
+      acceptanceCommand: [...UNVERIFIED_GATE],
+      acceptanceTemplate: 'http-ok',
+      threadId: thread.id,
+    });
+    if (!first.ok) throw new Error(first.error.message);
+    new TaskRepository(db).setStatus(first.task.id, 'accepted', { finishedAt: Date.now() });
+
+    const continued = await work.continueThread({
+      threadId: thread.id,
+      instruction: '顺便告诉我第三页的数字是多少',
+      mode: 'append',
+    });
+    expect(continued.ok).toBe(true);
+    if (!continued.ok || !continued.taskId) return;
+    const taskId = continued.taskId;
+    const repo = new TaskRepository(db);
+    const createdTask = repo.getTask(taskId)!;
+    expect(createdTask.contract?.delivery).toBe('text');
+    expect(createdTask.contract?.expectedFiles).toBeUndefined();
+    expect(createdTask.deliverableSpec).toBe('');
+
+    // Wait for background task spawned by continueThread to settle before afterEach closes db.
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      const current = repo.getTask(taskId);
+      if (current && !['open', 'running'].includes(current.status)) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  });
+
+  it('运行期临时预览图仅授权 chatMedia 读取，不进入 task.artifacts', async () => {
+    let registrar: ((taskId: string, absolutePath: string) => void) | null = null;
+    const fakeBrowser = {
+      setTaskWorkspaceResolver: () => undefined,
+      setArtifactRegistrar: (fn: (taskId: string, absolutePath: string) => void) => {
+        registrar = fn;
+      },
+      settings: () => ({ enabled: false }),
+    } as unknown as BrowserBroker;
+
+    const workWithBrowser = new WorkService({
+      db,
+      threads,
+      paths,
+      upsertTaskCard: () => undefined,
+      browser: fakeBrowser,
+    });
+    try {
+      const thread = threads.createThread({ title: '扫码登录' });
+      const created = workWithBrowser.createTask({
+        title: '扫码登录',
+        brief: '扫码登录页面',
+        deliverableSpec: '',
+        contract: { objective: '扫码登录页面', delivery: 'text' },
+        assigneeId,
+        estTokens: 2_000,
+        acceptanceCommand: [...UNVERIFIED_GATE],
+        acceptanceTemplate: 'http-ok',
+        threadId: thread.id,
+      });
+      if (!created.ok) throw new Error(created.error.message);
+
+      const taskDir = path.resolve(paths.workspaceDir, created.task.workspaceRelPath);
+      const qrPath = path.join(taskDir, '.buddy', 'login-qr.png');
+      mkdirSync(path.dirname(qrPath), { recursive: true });
+      writeFileSync(qrPath, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+
+      expect(registrar).not.toBeNull();
+      registrar!(created.task.id, qrPath);
+
+      expect(workWithBrowser.isAuthorizedTaskMedia(created.task.id, '.buddy/login-qr.png')).toBe(true);
+      expect(workWithBrowser.isAuthorizedTaskMedia(created.task.id, '.buddy/other.png')).toBe(false);
+      expect(workWithBrowser.getTask(created.task.id)?.artifacts).toEqual([]);
+    } finally {
+      await workWithBrowser.dispose();
+    }
   });
 });

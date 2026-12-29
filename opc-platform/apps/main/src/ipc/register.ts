@@ -42,6 +42,8 @@ import type {
   RouterContextStats,
   RouterScheduleDraft,
   RouterSchedulePatch,
+  TodoDraft,
+  TodoPatch,
   RealtimeFlowDraft,
   RealtimeFlowPatch,
   RealtimeFlowSpec,
@@ -131,6 +133,7 @@ import type { DouyinBroker } from "../douyin/broker";
 import type { AssistantToolsService } from "../assistant/assistantTools";
 import type { UsageRepository } from "../data/usageRepository";
 import type { RouterScheduleRepository } from "../data/routerScheduleRepository";
+import type { TodoRepository } from "../data/todoRepository";
 import type { ObservatoryService } from "../observatory/observatoryService";
 import type { WallpaperService } from "../appearance/wallpaperService";
 import type { NotificationService } from "../notifications/notificationService";
@@ -205,6 +208,7 @@ interface RegisterOptions {
   /** 两层过滤的策略（设置 → 通用 → 调度）：写进 `app_setting`，调度每轮读。 */
   triage: TriagePolicyStore;
   schedules: RouterScheduleRepository;
+  todos?: TodoRepository;
   realtimeFlows?: RealtimeFlowService;
   /** 外部应用渠道（飞书等）。 */
   channels: ChannelManager;
@@ -275,6 +279,7 @@ export function registerIpc({
   skillPacks,
   triage,
   schedules,
+  todos,
   realtimeFlows,
   channels,
   watchdog,
@@ -335,6 +340,9 @@ export function registerIpc({
   const unsubscribeSchedules = schedules.subscribe(broadcastSchedules);
   const unsubscribeRealtimeFlows = realtimeFlows?.subscribe(() => {
     broadcast(IPC.router.realtimeFlowChangedEvent, undefined);
+  });
+  const unsubscribeTodos = todos?.subscribe(() => {
+    broadcast(IPC.router.todoChangedEvent, undefined);
   });
 
   /** IPC may deliver a Uint8Array, an ArrayBuffer or another view. */
@@ -1565,6 +1573,43 @@ export function registerIpc({
       realtimeFlows.getWebhookBaseUrl(),
     );
   }
+  if (todos) {
+    ipcMain.handle(IPC.router.listTodos, () => todos.list());
+    ipcMain.handle(IPC.router.createTodo, (_event, draft: unknown) => {
+      if (!draft || typeof draft !== 'object' || Array.isArray(draft)) {
+        throw new Error('router:createTodo 参数非法');
+      }
+      return todos.create(draft as TodoDraft);
+    });
+    ipcMain.handle(IPC.router.updateTodo, (_event, id: unknown, patch: unknown) => {
+      if (typeof id !== 'string' || !patch || typeof patch !== 'object' || Array.isArray(patch)) {
+        throw new Error('router:updateTodo 参数非法');
+      }
+      return todos.update(id, patch as TodoPatch);
+    });
+    ipcMain.handle(IPC.router.completeTodo, (_event, id: unknown) => {
+      if (typeof id !== 'string') throw new Error('router:completeTodo 参数非法');
+      return todos.complete(id);
+    });
+    ipcMain.handle(IPC.router.reopenTodo, (_event, id: unknown) => {
+      if (typeof id !== 'string') throw new Error('router:reopenTodo 参数非法');
+      return todos.reopen(id);
+    });
+    ipcMain.handle(IPC.router.snoozeTodo, (_event, id: unknown, untilMs: unknown) => {
+      if (typeof id !== 'string' || typeof untilMs !== 'number') {
+        throw new Error('router:snoozeTodo 参数非法');
+      }
+      return todos.snooze(id, untilMs);
+    });
+    ipcMain.handle(IPC.router.dropTodo, (_event, id: unknown) => {
+      if (typeof id !== 'string') throw new Error('router:dropTodo 参数非法');
+      return todos.drop(id);
+    });
+    ipcMain.handle(IPC.router.deleteTodo, (_event, id: unknown) => {
+      if (typeof id !== 'string') throw new Error('router:deleteTodo 参数非法');
+      todos.delete(id);
+    });
+  }
 
   // Watchdog（W7）：看 + 问 + 调规则。没有"修"——修复由它自己按白名单发起。
   ipcMain.handle(IPC.watchdog.incidents, () =>
@@ -2141,12 +2186,7 @@ export function registerIpc({
       if (typeof value.taskId !== 'string' || typeof value.relPath !== 'string') return { ok: false, error: '媒体来源非法' };
       const normalizedRelPath = value.relPath.replace(/\\/g, '/').replace(/^\.\//, '');
       const task = work.getTask(value.taskId);
-      if (
-        !task ||
-        !task.artifacts.some(
-          (artifact) => artifact.relPath.replace(/\\/g, '/').replace(/^\.\//, '') === normalizedRelPath,
-        )
-      ) {
+      if (!task || !work.isAuthorizedTaskMedia(value.taskId, normalizedRelPath)) {
         return { ok: false, error: '任务产物未登记' };
       }
       return { ok: true, url: registerArtifactMedia(value.taskId, task.workspaceRelPath, normalizedRelPath, kind, workspaceRoot) };
@@ -2744,6 +2784,7 @@ export function registerIpc({
     unsubscribeUsage();
     unsubscribeSchedules();
     unsubscribeRealtimeFlows?.();
+    unsubscribeTodos?.();
     unsubscribeSkills();
     unsubscribeDouyin?.();
     ipcMain.removeHandler(IPC.skills.list);
@@ -2787,6 +2828,20 @@ export function registerIpc({
         IPC.router.listRealtimeFlowTriggers,
         IPC.router.listRealtimeFlowChecks,
         IPC.router.getRealtimeWebhookBaseUrl,
+      ]) {
+        ipcMain.removeHandler(channel);
+      }
+    }
+    if (todos) {
+      for (const channel of [
+        IPC.router.listTodos,
+        IPC.router.createTodo,
+        IPC.router.updateTodo,
+        IPC.router.completeTodo,
+        IPC.router.reopenTodo,
+        IPC.router.snoozeTodo,
+        IPC.router.dropTodo,
+        IPC.router.deleteTodo,
       ]) {
         ipcMain.removeHandler(channel);
       }
@@ -2981,15 +3036,11 @@ function isCreateTaskInput(value: unknown): value is CreateTaskInput {
   const c = contract as Record<string, unknown>;
   if (
     typeof c.objective !== 'string' ||
-    typeof c.deliverable !== 'string' ||
-    !Array.isArray(c.outputs) ||
-    c.outputs.length === 0 ||
-    !c.outputs.every((output) => {
-      if (typeof output !== 'object' || output === null) return false;
-      const item = output as Record<string, unknown>;
-      return typeof item.description === 'string' &&
-        (item.kind === 'text' || (item.kind === 'file' && typeof item.path === 'string'));
-    })
+    (c.delivery !== 'text' && c.delivery !== 'files')
+  ) return false;
+  if (
+    c.expectedFiles !== undefined &&
+    (!Array.isArray(c.expectedFiles) || !c.expectedFiles.every((item) => typeof item === 'string'))
   ) return false;
   if (c.acceptance !== undefined) {
     if (typeof c.acceptance !== 'object' || c.acceptance === null) return false;
