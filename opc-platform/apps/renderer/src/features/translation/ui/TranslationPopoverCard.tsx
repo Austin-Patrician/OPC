@@ -30,6 +30,8 @@ import {
 
 export type TranslationCardStatus = 'awaiting-truncate' | 'translating' | 'done' | 'error';
 
+const TRANSLATION_REMARK_PLUGINS = [remarkGfm];
+
 export interface TranslationPopoverCardProps {
   charCount: number;
   sourceHint: SourceLanguageHint;
@@ -332,7 +334,7 @@ export function TranslationPopoverCard({
           >
             {translatedText ? (
               <ReactMarkdown
-                remarkPlugins={[remarkGfm]}
+                remarkPlugins={TRANSLATION_REMARK_PLUGINS}
                 components={SAFE_TRANSLATION_MARKDOWN_COMPONENTS}
               >
                 {translatedText}

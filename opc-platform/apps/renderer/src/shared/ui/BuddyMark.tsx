@@ -286,7 +286,7 @@ export const BuddyMark = memo(function BuddyMark({
           src={displayedSrc}
           alt=""
           draggable={false}
-          decoding="sync"
+          decoding={isAnimated ? 'sync' : 'async'}
           onLoad={() => markLoaded(transitionId)}
           onError={() => markLoaded(transitionId)}
           className={[

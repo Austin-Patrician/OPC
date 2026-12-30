@@ -44,8 +44,32 @@ export class RemoteEventHub {
   private lastChatSnapshot: SyncableChatSnapshot | null = null;
   private readonly deltaRing: BufferedDeltaEntry[] = [];
   private deltaRingBytes = 0;
+  /**
+   * When false (e.g. zero connected mobile clients and no active reconnect grace
+   * window), skip expensive 90ms `computeChatDelta` + `JSON.stringify` passes on
+   * desktop streaming updates while still keeping `chatRev` monotonic.
+   */
+  private streamingInterest = true;
 
   constructor(private readonly snapshotThrottleMs = 90) {}
+
+  setStreamingInterest(active: boolean): void {
+    if (this.streamingInterest === active) return;
+    this.streamingInterest = active;
+    if (!active) {
+      if (this.snapshotTimer) {
+        clearTimeout(this.snapshotTimer);
+        this.snapshotTimer = null;
+      }
+      this.pendingSnapshot = null;
+      this.deltaRing.length = 0;
+      this.deltaRingBytes = 0;
+    }
+  }
+
+  hasStreamingInterest(): boolean {
+    return this.streamingInterest;
+  }
 
   subscribe(listener: RemoteEventListener): () => void {
     this.listeners.add(listener);
@@ -128,9 +152,34 @@ export class RemoteEventHub {
     };
   }
 
+  /**
+   * Notifies mobile subscribers of an in-flight desktop streaming delta without
+   * computing diffs when no mobile client is connected or in reconnect grace.
+   */
+  publishStreamSnapshot(snapshot: SyncableChatSnapshot): void {
+    if (!this.streamingInterest) return;
+    if (this.snapshotThrottleMs > 0) {
+      this.scheduleSnapshot(snapshot);
+      return;
+    }
+    this.commitChatSnapshot(snapshot, true);
+  }
+
   publish(topic: RemoteEventTopic, payload: unknown): void {
     if (topic === 'chat:snapshot') {
       const snap = payload as SyncableChatSnapshot;
+      if (!this.streamingInterest) {
+        if (this.lastChatSnapshot !== snap) {
+          this.chatRev += 1;
+          this.lastChatSnapshot = snap;
+          this.deltaRing.length = 0;
+          this.deltaRingBytes = 0;
+        }
+        if (this.listeners.size > 0) {
+          this.emitNow('chat:snapshot', snap);
+        }
+        return;
+      }
       if (this.snapshotThrottleMs > 0) {
         this.scheduleSnapshot(snap);
         return;

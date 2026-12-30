@@ -203,15 +203,47 @@ export class TranslationService {
             ? liveModels.streamSimple(model, context as never, requestOptions as never)
             : liveModels.stream(model, context as never, requestOptions as never);
 
-        for await (const event of stream) {
-          if (controller.signal.aborted) break;
-          if (event.type === 'text_delta' && typeof event.delta === 'string' && event.delta.length > 0) {
-            accumulated += event.delta;
-            onEvent?.({
-              requestId,
-              kind: 'delta',
-              text: stripAccidentalWrapperTags(accumulated),
-            });
+        const TRANSLATION_STREAM_THROTTLE_MS = 32;
+        let lastEmittedAt = 0;
+        let pendingEmitTimer: ReturnType<typeof setTimeout> | null = null;
+        const emitDelta = () => {
+          if (pendingEmitTimer) {
+            clearTimeout(pendingEmitTimer);
+            pendingEmitTimer = null;
+          }
+          if (controller.signal.aborted || !accumulated) return;
+          lastEmittedAt = Date.now();
+          onEvent?.({
+            requestId,
+            kind: 'delta',
+            text: stripAccidentalWrapperTags(accumulated),
+          });
+        };
+
+        try {
+          for await (const event of stream) {
+            if (controller.signal.aborted) break;
+            if (event.type === 'text_delta' && typeof event.delta === 'string' && event.delta.length > 0) {
+              accumulated += event.delta;
+              const now = Date.now();
+              if (lastEmittedAt === 0 || now - lastEmittedAt >= TRANSLATION_STREAM_THROTTLE_MS) {
+                emitDelta();
+              } else if (!pendingEmitTimer) {
+                pendingEmitTimer = setTimeout(
+                  emitDelta,
+                  Math.max(0, TRANSLATION_STREAM_THROTTLE_MS - (now - lastEmittedAt)),
+                );
+                pendingEmitTimer.unref?.();
+              }
+            }
+          }
+          if (pendingEmitTimer) {
+            emitDelta();
+          }
+        } finally {
+          if (pendingEmitTimer) {
+            clearTimeout(pendingEmitTimer);
+            pendingEmitTimer = null;
           }
         }
         finalAnswer = (await stream.result()) as unknown as AssistantTextResult;

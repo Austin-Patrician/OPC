@@ -121,6 +121,7 @@ export const IPC = {
     archive: "chat:archive",
     restore: "chat:restore",
     snapshotEvent: "chat:snapshot",
+    streamEvent: "chat:stream",
     chooseAttachments: "chat:chooseAttachments",
     registerDroppedAttachments: "chat:registerDroppedAttachments",
     materializeClipboardAttachment: "chat:materializeClipboardAttachment",
@@ -531,6 +532,18 @@ export interface ChatSnapshot {
   activityByConversation: Readonly<Record<string, AssistantActivity>>;
 }
 
+/**
+ * Lightweight incremental text delta pushed over desktop IPC while the
+ * assistant is streaming, avoiding 150 KB full `ChatSnapshot` clones per chunk.
+ */
+export interface ChatStreamDelta {
+  conversationId: string;
+  messageId: string;
+  /** UTF-16 suffix appended since the previous delta (or full text when `replace` is true). */
+  delta: string;
+  replace?: boolean;
+}
+
 export type AssistantActivityPhase =
   | "idle"
   | "delivered"
@@ -649,6 +662,7 @@ export interface ChatBridge {
   ): Promise<ChatMessagePage>;
   searchMessages(input: ChatSearchInput): Promise<ChatSearchPage>;
   onSnapshot(listener: (snapshot: ChatSnapshot) => void): () => void;
+  onStreamDelta?(listener: (event: ChatStreamDelta) => void): () => void;
   sendMessage(input: SendMessageInput): Promise<void>;
   toggleReaction(
     input: ToggleMessageReactionInput,

@@ -7,6 +7,7 @@ import { Composer, type ComposerHistoryEntry } from './Composer';
 import { MessageStream } from './MessageStream';
 import {
   INITIAL_FIRST_ITEM_INDEX,
+  isTailOnlyReferenceUpdate,
   mergeSnapshotMessages,
   prependOlderMessages,
   type MessageStreamState,
@@ -25,7 +26,7 @@ import { getFestivalThemePreset } from '@/shared/theme/presets';
 import { useResolvedFestivalTheme } from '@/shared/theme/useResolvedFestivalTheme';
 import { BuddyMark } from '@/shared/ui/BuddyMark';
 import { subscribeShortcutCommand } from '@/shared/shortcuts/shortcutEvents';
-import type { ChatAttachmentRef, MessageInlineQuote, MessageQuoteMeta } from '@opc/shared/domain';
+import type { ChatAttachmentRef, Message, MessageInlineQuote, MessageQuoteMeta } from '@opc/shared/domain';
 import { applyMessageReactionChange } from '@opc/shared/reactions';
 import type { AssistantActivityPhase, ChatMessagePage, ChatSearchResult } from '@opc/shared/ipc';
 
@@ -81,8 +82,50 @@ export function ChatPanel({
     firstItemIndex: INITIAL_FIRST_ITEM_INDEX,
   }));
   const [trimmedOlder, setTrimmedOlder] = useState(false);
-  const streamStateRef = useRef(streamState);
-  streamStateRef.current = streamState;
+  const mergedStreamCacheRef = useRef<{
+    baseState: MessageStreamState;
+    incoming: readonly Message[];
+    result: MessageStreamState;
+  } | null>(null);
+
+  // Merge live snapshot updates synchronously during render instead of in a
+  // post-commit useEffect, eliminating the 2x double-render waterfall on every
+  // streaming frame while preserving pagination, sliding windows, and optimistic
+  // reactions.
+  const effectiveStreamState = useMemo<MessageStreamState>(() => {
+    const prev = mergedStreamCacheRef.current;
+    if (prev && prev.baseState === streamState && prev.incoming === conversation.messages) {
+      return prev.result;
+    }
+    let result: MessageStreamState;
+    if (prev && prev.incoming === conversation.messages && prev.baseState !== streamState) {
+      // Local state update (loadOlder, bottom trim, or optimistic reaction)
+      // while the live snapshot has not changed yet.
+      result = streamState;
+    } else {
+      const base = prev && prev.baseState === streamState ? prev.result : streamState;
+      if (conversation.messages.length === 0) {
+        result =
+          base.messages.length === 0 && base.firstItemIndex === INITIAL_FIRST_ITEM_INDEX
+            ? base
+            : { messages: [], firstItemIndex: INITIAL_FIRST_ITEM_INDEX };
+      } else if (isTailOnlyReferenceUpdate(base.messages, conversation.messages)) {
+        result = { messages: conversation.messages, firstItemIndex: base.firstItemIndex };
+      } else {
+        const merged = mergeSnapshotMessages(base.messages, conversation.messages);
+        result = merged === base.messages ? base : { ...base, messages: merged };
+      }
+    }
+    mergedStreamCacheRef.current = {
+      baseState: streamState,
+      incoming: conversation.messages,
+      result,
+    };
+    return result;
+  }, [conversation.messages, streamState]);
+
+  const streamStateRef = useRef(effectiveStreamState);
+  streamStateRef.current = effectiveStreamState;
   const [runningThreads, setRunningThreads] = useState<Record<string, true>>({});
 
   useEffect(() => {
@@ -103,7 +146,7 @@ export function ChatPanel({
 
   const hasRunningWorker = Object.keys(runningThreads).length > 0;
   const isBusy = Boolean(hasRunningWorker || (activityPhase && BUSY_PHASES.has(activityPhase)));
-  const isWelcomeVisible = streamState.messages.length === 0;
+  const isWelcomeVisible = effectiveStreamState.messages.length === 0;
 
   useEffect(() => {
     onWelcomeVisibilityChange?.(isWelcomeVisible);
@@ -125,32 +168,16 @@ export function ChatPanel({
   }, [handleInterruptAll]);
 
   useEffect(() => {
-    setStreamState((current) => {
-      if (conversation.messages.length === 0) {
-        if (current.messages.length === 0 && current.firstItemIndex === INITIAL_FIRST_ITEM_INDEX) {
-          return current;
-        }
-        const emptyState: MessageStreamState = {
-          messages: [],
-          firstItemIndex: INITIAL_FIRST_ITEM_INDEX,
-        };
-        setTrimmedOlder(false);
-        streamStateRef.current = emptyState;
-        return emptyState;
-      }
-      const merged = mergeSnapshotMessages(current.messages, conversation.messages);
-      if (merged === current.messages) return current;
-      const next = { ...current, messages: merged };
-      streamStateRef.current = next;
-      return next;
-    });
-  }, [conversation.messages]);
+    if (conversation.messages.length === 0) {
+      setTrimmedOlder(false);
+    }
+  }, [conversation.messages.length]);
 
   const handleLoadOlder = useCallback(async (beforeMessageId: string) => {
     const page = await loadOlderMessages(beforeMessageId);
     if (page.messages.length > 0) {
-      setStreamState((current) => {
-        const next = prependOlderMessages(current, page.messages);
+      setStreamState(() => {
+        const next = prependOlderMessages(streamStateRef.current, page.messages);
         streamStateRef.current = next;
         return next;
       });
@@ -164,7 +191,7 @@ export function ChatPanel({
   const [historyTruncated, setHistoryTruncated] = useState(false);
   const [historyIndexing, setHistoryIndexing] = useState(false);
   const effectiveSearchJump = searchJump ?? localQuoteJump;
-  const hasLoadedMessages = streamState.messages.length > 0;
+  const hasLoadedMessages = effectiveStreamState.messages.length > 0;
   const targetMessageId = effectiveSearchJump?.messageId;
   const targetJumpNonce = effectiveSearchJump?.nonce;
   const searchQuery = effectiveSearchJump?.query.trim() ?? '';
@@ -308,8 +335,8 @@ export function ChatPanel({
           const page = await loadOlderMessages(cursor);
           if (cancelled || page.messages.length === 0) break;
           const foundInPage = page.messages.some((message) => message.id === targetMessageId);
-          setStreamState((current) => {
-            const nextState = prependOlderMessages(current, page.messages);
+          setStreamState(() => {
+            const nextState = prependOlderMessages(streamStateRef.current, page.messages);
             streamStateRef.current = nextState;
             return nextState;
           });
@@ -337,7 +364,8 @@ export function ChatPanel({
       const MAX_RETAINED_AT_BOTTOM = 200;
       const KEEP_RECENT_MESSAGES = 120;
       if (streamStateRef.current.messages.length <= MAX_RETAINED_AT_BOTTOM) return;
-      setStreamState((current) => {
+      setStreamState(() => {
+        const current = streamStateRef.current;
         if (current.messages.length <= MAX_RETAINED_AT_BOTTOM) return current;
         const dropCount = current.messages.length - KEEP_RECENT_MESSAGES;
         const next: MessageStreamState = {
@@ -371,7 +399,8 @@ export function ChatPanel({
   const handleToggleReaction = useCallback(
     (messageId: string, emoji: string) => {
       if (!onToggleReaction) return;
-      setStreamState((current) => {
+      setStreamState(() => {
+        const current = streamStateRef.current;
         const idx = current.messages.findIndex((item) => item.id === messageId);
         if (idx < 0) return current;
         const target = current.messages[idx]!;
@@ -404,7 +433,7 @@ export function ChatPanel({
   // `Composer` never re-renders while the assistant streams tokens.
   const sentHistoryRef = useRef<readonly ComposerHistoryEntry[]>([]);
   const sentHistory = useMemo(() => {
-    const next: ComposerHistoryEntry[] = streamState.messages
+    const next: ComposerHistoryEntry[] = effectiveStreamState.messages
       .flatMap((message) =>
         message.senderId === 'user' && message.kind === 'text' && message.text?.trim()
           ? [
@@ -431,18 +460,18 @@ export function ChatPanel({
     }
     sentHistoryRef.current = next;
     return next;
-  }, [streamState.messages]);
+  }, [effectiveStreamState.messages]);
 
   return (
     <main className="buddy-chat relative flex min-w-0 flex-1 overflow-hidden">
       <div className="flex min-w-0 flex-1 flex-col">
-        {streamState.messages.length === 0 ? (
+        {effectiveStreamState.messages.length === 0 ? (
           <WelcomeCanvas onSend={(text) => handleSendMessage(text, [])} />
         ) : (
           <MessageStream
             conversationId={conversation.id}
-            messages={streamState.messages}
-            firstItemIndex={streamState.firstItemIndex}
+            messages={effectiveStreamState.messages}
+            firstItemIndex={effectiveStreamState.firstItemIndex}
             agents={agents}
             typingNames={typingNames}
             hasOlderMessages={hasOlderMessages || trimmedOlder}

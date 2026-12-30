@@ -80,10 +80,6 @@ export interface RouterSessionDeps {
     configuredCostUsd?: number;
     status: "ok" | "interrupted";
   }) => void;
-  /** Visible assistant text from pi.live while the Router is generating. */
-  onText?: (text: string) => void;
-  /** The live document entered a tool round; any plain-text preamble is transient. */
-  onToolRound?: () => void;
   /** Current router model's context window size in tokens (used for compaction threshold & stats). */
   contextWindow?: () => number;
   /** Live compaction policy reader (shared with Settings → 工作区与压缩). */
@@ -256,75 +252,11 @@ export class RouterSession {
         ? await usageReader(context as never)
         : null;
       const callStartedAt = Date.now();
-      // pi-durable already publishes throttled generation partials in pi.live.
-      // Watch that document instead of opening a second model request or writing
-      // one chat row per token.
-      const watch =
-        this.deps.onText || this.deps.onToolRound
-          ? await conversation.watch(context as never)
-          : null;
-      const watchEntries = watch?.value.entries;
-      this.activeTurnBaselineId =
-        Array.isArray(watchEntries) && watchEntries.length > 0
-          ? watchEntries[watchEntries.length - 1]!.id
-          : await this.tailEntryId(conversation, context);
-      // A completed turn can remain in the live document until the next
-      // generation begins. Treat that snapshot as the baseline so a new turn
-      // never replays the previous answer into the chat.
-      const initialLiveText = textFromLive(watch?.value.docs["pi.live"]);
-      let lastObservedText = initialLiveText;
-      let emittedText = "";
-      let toolRoundActive = false;
-      let watchStopped = false;
-      // Watch callbacks are asynchronous and `stop()` intentionally does not
-      // wait for a callback that is already running. Track the tail explicitly:
-      // otherwise a final delta can arrive after `finishRouterStream` and turn
-      // the completed message back into a permanently blinking stream.
-      let watchCallbackTail = Promise.resolve();
-      const stopWatch = async () => {
-        if (watchStopped) return;
-        watchStopped = true;
-        await watch?.stop();
-        // `stop()` prevents new calls but may return while the last callback is
-        // still running. Drain queued updates before reading/returning the answer.
-        await watchCallbackTail;
-      };
-      watch?.start((call) => {
-        const process = watchCallbackTail.then(() => {
-          if (call.kind !== "value") return;
-          const live = call.value.docs["pi.live"];
-          if (hasLiveToolRound(live)) {
-            if (!toolRoundActive) {
-              toolRoundActive = true;
-              emittedText = "";
-              try {
-                this.deps.onToolRound?.();
-              } catch (error) {
-                console.warn("[router] 工具阶段清理流式回复失败", error);
-              }
-            }
-            return;
-          }
-          toolRoundActive = false;
-          const next = textFromLive(live);
-          if (!next || next === lastObservedText) return;
-          lastObservedText = next;
-          emittedText = next;
-          try {
-            this.deps.onText?.(next);
-          } catch (error) {
-            // Rendering is a best-effort side channel; it must never fail the
-            // durable Router submission.
-            console.warn("[router] 流式回复推送失败", error);
-          }
-        });
-        // Keep the chain resolved even if a future observer implementation
-        // throws outside the guarded rendering callbacks.
-        watchCallbackTail = process.catch((error) => {
-          console.warn("[router] 处理流式观察更新失败", error);
-        });
-        return watchCallbackTail;
-      });
+      // Streaming tokens and tool-round transitions are tapped synchronously on
+      // `models.streamSimple()` (`routerStreamTap.ts`), so a turn only needs
+      // the single tail entry id for interrupt-prune anchoring — no 50-entry
+      // `conversation.watch()` scan or async watch tail draining.
+      this.activeTurnBaselineId = await this.tailEntryId(conversation, context);
       const submission = await conversation.submit(
         { type: "input", content: text },
         context as never,
@@ -373,35 +305,16 @@ export class RouterSession {
           // Router.tick so its routed/announced markers can be rolled back.
           throw new Error(`Router 一轮未完成（${settled.status}: ${reason}）`);
         }
-        // Stop and drain the live watch before reading the authoritative answer
-        // so throttled partials or in-flight deltas can never truncate or overwrite it.
-        if (watch) {
-          await stopWatch();
-        }
         const answerId =
           "answer" in settled && settled.answer !== undefined
             ? settled.answer
             : undefined;
         const answerEntry =
           answerId !== undefined
-            ? await this.readAnswerEntry(conversation, answerId, watch?.value.entries, context)
+            ? await this.readAnswerEntry(conversation, answerId, context)
             : undefined;
         const extracted = extractAssistantAnswer(answerEntry);
-        let finalAnswerText: string;
-        if (extracted) {
-          finalAnswerText = extracted.text;
-        } else {
-          // Fallback only for legacy test doubles that settle without an `answer` EntryId
-          // or do not expose durable entry reads.
-          const liveAtSettle = watch?.value.docs["pi.live"];
-          if (!hasLiveToolRound(liveAtSettle)) {
-            const finalText = textFromLive(liveAtSettle);
-            if (finalText && finalText !== initialLiveText) {
-              emittedText = finalText;
-            }
-          }
-          finalAnswerText = emittedText;
-        }
+        const finalAnswerText = extracted?.text ?? "";
         this.lastError = null;
         this.deps.onTurn?.({
           ok: true,
@@ -411,7 +324,6 @@ export class RouterSession {
         return finalAnswerText;
       } finally {
         this.activeTurnBaselineId = null;
-        await stopWatch();
       }
     } catch (error) {
       if (error instanceof RouterInterruptedError) {
@@ -547,12 +459,8 @@ export class RouterSession {
   private async readAnswerEntry(
     conversation: Conversation,
     answerId: EntryId,
-    watchEntries: readonly EntryRecord[] | undefined,
     context: unknown,
   ): Promise<EntryRecord | undefined> {
-    const cached = watchEntries?.find((entry) => entry.id === answerId);
-    if (cached) return cached;
-
     if (typeof conversation.entries === "function") {
       try {
         const page = await conversation.entries(
@@ -739,50 +647,4 @@ export function extractAssistantAnswer(
     isToolRound,
     ...(stopReason ? { stopReason } : {}),
   };
-}
-
-/** Extract only user-facing text; thinking and tool-call arguments stay hidden. */
-export function textFromLive(value: unknown): string {
-  if (!value || typeof value !== "object") return "";
-  const generation = (value as { generation?: unknown }).generation;
-  if (!generation || typeof generation !== "object") return "";
-  const message = (generation as { message?: unknown }).message;
-  if (!message || typeof message !== "object") return "";
-  const content = (message as { content?: unknown }).content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .filter((block): block is { type: "text"; text?: unknown } =>
-      Boolean(
-        block &&
-        typeof block === "object" &&
-        (block as { type?: unknown }).type === "text",
-      ),
-    )
-    .map((block) => (typeof block.text === "string" ? block.text : ""))
-    .join("");
-}
-
-/** pi.live represents a tool round either with `tools` slots or a tool-call
- * block in the in-flight assistant message. Support both shapes because the
- * slot is committed a little later than the streamed assistant preamble. */
-export function hasLiveToolRound(value: unknown): boolean {
-  if (!value || typeof value !== "object") return false;
-  const live = value as { tools?: unknown; generation?: unknown };
-  if (Array.isArray(live.tools) && live.tools.length > 0) return true;
-  if (!live.generation || typeof live.generation !== "object") return false;
-  const message = (live.generation as { message?: unknown }).message;
-  if (!message || typeof message !== "object") return false;
-  const content = (message as { content?: unknown }).content;
-  return (
-    Array.isArray(content) &&
-    content.some((block) =>
-      Boolean(
-        block &&
-        typeof block === "object" &&
-        ["toolCall", "tool_use", "tool_use_call"].includes(
-          String((block as { type?: unknown }).type),
-        ),
-      ),
-    )
-  );
 }

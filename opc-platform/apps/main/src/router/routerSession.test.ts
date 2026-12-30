@@ -8,7 +8,8 @@ import {
   type Harness as HarnessType,
 } from '@earendil-works/pi-durable';
 import { Type } from 'typebox';
-import { extractAssistantAnswer, hasLiveToolRound, RouterSession, textFromLive } from './routerSession';
+import { extractAssistantAnswer, RouterSession } from './routerSession';
+import { createRouterStreamTracker, wrapModelsForRouterStream } from './routerStreamTap';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -21,97 +22,6 @@ import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/e
 import { openRouterStorage } from './routerStorage';
 
 describe('RouterSession', () => {
-  it('从 pi.live 只提取面向用户的文本块', () => {
-    expect(textFromLive({
-      generation: {
-        message: {
-          content: [
-            { type: 'thinking', thinking: '内部推理' },
-            { type: 'text', text: '先给结论' },
-            { type: 'toolCall', name: 'reply_to_user', arguments: '{}' },
-            { type: 'text', text: '，再给依据' },
-          ],
-        },
-      },
-    })).toBe('先给结论，再给依据');
-    expect(textFromLive({ generation: { message: { content: [{ type: 'thinking', thinking: '隐藏' }] } } })).toBe('');
-  });
-
-  it('进入工具轮时通知宿主清掉工具调用前的临时文本', async () => {
-    let listener: ((call: { kind: 'value'; value: { docs: Record<string, unknown> } }) => Promise<void>) | undefined;
-    const onToolRound = vi.fn();
-    const watch = {
-      value: { docs: {} },
-      start: (callback: typeof listener) => { listener = callback; },
-      stop: vi.fn(async () => ({ kind: 'stopped' })),
-    };
-    const conversation = {
-      watch: vi.fn(async () => watch),
-      submit: vi.fn(async () => ({ wait: async () => ({ status: 'done' }) })),
-    } as unknown as Conversation;
-    const session = new RouterSession({
-      harness: async () => ({ root: async () => conversation } as unknown as HarnessType),
-      context: async () => ({}),
-      model: () => null,
-      thinking: () => 'low',
-      cwd: () => '.',
-      onToolRound,
-    });
-
-    const pending = session.deliver('派活');
-    await vi.waitFor(() => expect(listener).toBeDefined());
-    await listener!({
-      kind: 'value',
-      value: { docs: { 'pi.live': { generation: { message: { content: [{ type: 'text', text: '我先处理一下' }] } } } } },
-    });
-    await listener!({
-      kind: 'value',
-      value: { docs: { 'pi.live': { tools: [{ name: 'open_line_of_work', status: 'running' }] } } },
-    });
-    await pending;
-    expect(onToolRound).toHaveBeenCalledTimes(1);
-  });
-
-  it('结束提交前排空最后一个 watch 回调，避免完成后又复活流式光标', async () => {
-    let listener: ((call: { kind: 'value'; value: { docs: Record<string, unknown> } }) => Promise<void>) | undefined;
-    const onText = vi.fn();
-    const watch = {
-      value: { docs: {} },
-      start: (callback: typeof listener) => { listener = callback; },
-      stop: vi.fn(async () => ({ kind: 'stopped' })),
-    };
-    const conversation = {
-      watch: vi.fn(async () => watch),
-      // The runtime may have queued the final watch callback while the
-      // submission already reports done. The session must drain it before
-      // resolving deliver().
-      submit: vi.fn(async () => {
-        void listener?.({
-          kind: 'value',
-          value: { docs: { 'pi.live': { generation: { message: { content: [{ type: 'text', text: '最终答复' }] } } } } },
-        });
-        return { wait: async () => ({ status: 'done' }) };
-      }),
-    } as unknown as Conversation;
-    const session = new RouterSession({
-      harness: async () => ({ root: async () => conversation } as unknown as HarnessType),
-      context: async () => ({}),
-      model: () => null,
-      thinking: () => 'low',
-      cwd: () => '.',
-      onText,
-    });
-
-    await session.deliver('派活');
-    expect(onText).toHaveBeenCalledWith('最终答复');
-  });
-
-  it('兼容工具槽位尚未提交、但 assistant 已经出现 tool call 的 live 形状', () => {
-    expect(hasLiveToolRound({ generation: { message: { content: [{ type: 'toolCall', name: 'open_line_of_work' }] } } })).toBe(true);
-    expect(hasLiveToolRound({ tools: [{ name: 'open_line_of_work', status: 'running' }] })).toBe(true);
-    expect(hasLiveToolRound({ generation: { message: { content: [{ type: 'text', text: '答复' }] } } })).toBe(false);
-  });
-
   it('creates one root conversation when deliveries arrive concurrently', async () => {
     const conversation = {
       submit: vi.fn(async () => ({ wait: async () => ({ status: 'done' }) })),
@@ -360,10 +270,12 @@ describe('RouterSession', () => {
     expect(extractAssistantAnswer({ model: [{ role: 'user', content: 'hi' }] })).toBeNull();
   });
 
-  it('settled 含 answer 条目且与初始 pi.live 文本相同时仍保留本次回答', async () => {
-    const watch = {
-      value: {
-        entries: [
+  it('settled 含 answer 条目时通过单行 entries 读取权威回答，不依赖 conversation.watch', async () => {
+    const watch = vi.fn();
+    const conversation = {
+      watch,
+      entries: vi.fn(async () => ({
+        items: [
           {
             id: 42 as never,
             conversationId: 1 as never,
@@ -377,21 +289,7 @@ describe('RouterSession', () => {
             ],
           },
         ],
-        docs: {
-          'pi.live': {
-            generation: {
-              message: {
-                content: [{ type: 'text', text: '好的' }],
-              },
-            },
-          },
-        },
-      },
-      start: () => undefined,
-      stop: vi.fn(async () => ({ kind: 'stopped' })),
-    };
-    const conversation = {
-      watch: vi.fn(async () => watch),
+      })),
       submit: vi.fn(async () => ({
         wait: async () => ({ type: 'input', status: 'done', entry: 41, answer: 42 }),
       })),
@@ -403,10 +301,10 @@ describe('RouterSession', () => {
       model: () => null,
       thinking: () => 'low',
       cwd: () => '.',
-      onText: () => undefined,
     });
 
     await expect(session.deliver('再来一次')).resolves.toBe('好的');
+    expect(watch).not.toHaveBeenCalled();
   });
 });
 
@@ -456,7 +354,7 @@ describe('RouterSession 权威结果读取与防尾部截断（真实 Harness）
     options: {
       streamStep: () => ReturnType<typeof createAssistantMessageEventStream>;
       extraExtension?: ReturnType<typeof defineExtension>;
-      onText?: (text: string) => void;
+      onTextDelta?: (delta: string) => void;
       onTurn?: (info: { ok: boolean; error?: string; stopReason?: string }) => void;
     },
     run: (session: RouterSession, harness: HarnessType) => Promise<void>,
@@ -481,11 +379,21 @@ describe('RouterSession 权威结果读取与防尾部截断（真实 Harness）
         streamSimple: () => options.streamStep(),
       },
     });
-    const models = createModels();
-    models.setProvider(provider);
+    const baseModels = createModels();
+    baseModels.setProvider(provider);
+    const tracker = createRouterStreamTracker({
+      ...(options.onTextDelta ? { onTextDelta: options.onTextDelta } : {}),
+    });
+    const models = wrapModelsForRouterStream(baseModels, tracker);
     const harness = await Harness.open(
       await openRouterStorage(path.join(dir, 'router.sqlite')),
-      { models, registry },
+      {
+        models,
+        registry,
+        settings: () => ({
+          progress: { partialIntervalMs: 1_000, outputIntervalMs: 500, persistWithinMs: 5_000 },
+        }),
+      },
       BACKGROUND_CONTEXT,
     );
     try {
@@ -495,7 +403,6 @@ describe('RouterSession 权威结果读取与防尾部截断（真实 Harness）
         model: () => ({ providerId: TEST_PROVIDER, modelId: TEST_MODEL_ID }),
         thinking: () => 'off',
         cwd: () => dir,
-        ...(options.onText ? { onText: options.onText } : {}),
         ...(options.onTurn ? { onTurn: options.onTurn } : {}),
       });
       await run(session, harness);
@@ -506,34 +413,26 @@ describe('RouterSession 权威结果读取与防尾部截断（真实 Harness）
     }
   }
 
-  it('在尾部 100ms 节流窗口结束响应时，仍从 settled.answer 返回完整尾部（不丢失最后分片）', async () => {
-    const chunk1 = '前半段内容，已经触发一次 100ms 节流；';
-    const chunk2 = '这是最后 100ms 窗口内产出的完整结尾。';
+  it('在放宽 pi.live 节流（1000ms）下仍实时收到所有流式分片且返回完整权威正文', async () => {
+    const chunk1 = '前半段内容，立刻直出；';
+    const chunk2 = '最后分片也零延迟实时直出。';
     const fullText = `${chunk1}${chunk2}`;
 
-    const observedStreams: string[] = [];
-    let notifyFirstFlush!: () => void;
-    const firstChunkFlushed = new Promise<void>((resolve) => {
-      notifyFirstFlush = resolve;
-    });
+    const observedDeltas: string[] = [];
 
     await withHarnessSession(
       {
-        onText: (text) => {
-          observedStreams.push(text);
-          if (text === chunk1) {
-            notifyFirstFlush();
-          }
+        onTextDelta: (delta) => {
+          observedDeltas.push(delta);
         },
         streamStep: () => {
           const stream = createAssistantMessageEventStream();
           const finalMessage = buildAssistantMessage([{ type: 'text', text: fullText }], 'stop');
           const partial = buildAssistantMessage([{ type: 'text', text: '' }], 'pending');
-          void (async () => {
+          queueMicrotask(() => {
             stream.push({ type: 'start', partial: structuredClone(partial) });
             partial.content = [{ type: 'text', text: '' }];
             stream.push({ type: 'text_start', contentIndex: 0, partial: structuredClone(partial) });
-
             partial.content = [{ type: 'text', text: chunk1 }];
             stream.push({
               type: 'text_delta',
@@ -541,15 +440,6 @@ describe('RouterSession 权威结果读取与防尾部截断（真实 Harness）
               delta: chunk1,
               partial: structuredClone(partial),
             });
-
-            // Wait until pi-durable's 100ms partialIntervalMs commits chunk1 to pi.live
-            // and delivers it through the watch, then emit chunk2 + done immediately (<10ms)
-            // so chunk2 never flushes to pi.live.
-            await Promise.race([
-              firstChunkFlushed,
-              new Promise<void>((resolve) => setTimeout(resolve, 1_500)),
-            ]);
-
             partial.content = [{ type: 'text', text: fullText }];
             stream.push({
               type: 'text_delta',
@@ -565,25 +455,25 @@ describe('RouterSession 权威结果读取与防尾部截断（真实 Harness）
             });
             stream.push({ type: 'done', reason: 'stop', message: finalMessage });
             stream.end(finalMessage);
-          })();
+          });
           return stream;
         },
       },
       async (session) => {
         const result = await session.deliver('请回复一段完整的话');
-        expect(observedStreams).toEqual([chunk1]);
+        expect(observedDeltas).toEqual([chunk1, chunk2]);
         expect(result).toBe(fullText);
       },
     );
   }, 15_000);
 
-  it('在 100ms 节流窗口内极快结束（pi.live 零写入）时，仍返回完整文本而非空串', async () => {
+  it('在极快结束的短答复中仍同时收到实时 delta 并返回完整文本', async () => {
     const fullText = 'OK，已收到。';
-    const onText = vi.fn();
+    const onTextDelta = vi.fn();
 
     await withHarnessSession(
       {
-        onText,
+        onTextDelta,
         streamStep: () => {
           const stream = createAssistantMessageEventStream();
           const finalMessage = buildAssistantMessage([{ type: 'text', text: fullText }], 'stop');
@@ -613,7 +503,7 @@ describe('RouterSession 权威结果读取与防尾部截断（真实 Harness）
       },
       async (session) => {
         const result = await session.deliver('快速确认');
-        expect(onText).not.toHaveBeenCalled();
+        expect(onTextDelta).toHaveBeenCalledWith(fullText);
         expect(result).toBe(fullText);
       },
     );
@@ -625,7 +515,7 @@ describe('RouterSession 权威结果读取与防尾部截断（真实 Harness）
 
     await withHarnessSession(
       {
-        onText: () => undefined,
+        onTextDelta: () => undefined,
         streamStep: () => {
           callCount += 1;
           const stream = createAssistantMessageEventStream();

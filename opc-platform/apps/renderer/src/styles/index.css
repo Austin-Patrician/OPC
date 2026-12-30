@@ -349,11 +349,14 @@
   translate: 0 0;
   rotate: 0deg;
   scale: 1;
-  will-change: transform;
   transition:
     scale 480ms var(--buddy-spring),
     rotate 380ms var(--buddy-spring),
     transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.buddy-mark:not(.buddy-mark-static) .buddy-mark-stage,
+.buddy-mark-interactive:hover .buddy-mark-stage {
+  will-change: transform;
 }
 .buddy-mark-interactive .buddy-mark-stage {
   transform: perspective(520px) rotateY(calc(var(--buddy-look-x, 0) * 9deg)) rotateX(calc(var(--buddy-look-y, 0) * -7deg));
@@ -816,6 +819,7 @@
   max-width: 760px;
   margin-inline: auto;
   width: 100%;
+  contain: layout style;
 }
 
 /* ── Editorial Markdown Prose ─────────────────────────────────────────────── */
@@ -844,6 +848,9 @@
 .opc-assistant-content p {
   margin: 0.72em 0;
   text-wrap: pretty;
+}
+[data-streaming='true'] .opc-assistant-content :is(p, li, h1, h2, h3, h4) {
+  text-wrap: wrap;
 }
 .opc-assistant-content p:first-child {
   margin-top: 0;

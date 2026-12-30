@@ -47,6 +47,9 @@ export function splitStreamingMarkdownBlocks(text: string): {
 
     const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/);
     if (fenceMatch) {
+      if (current.length > 0) {
+        flushCurrent();
+      }
       fenceMarker = fenceMatch[1]![0] as '`' | '~';
       fenceLength = fenceMatch[1]!.length;
       current.push(line);
@@ -82,4 +85,39 @@ export function splitStreamingMarkdownBlocks(text: string): {
     return { stableBlocks, activeBlock: last };
   }
   return { stableBlocks: [], activeBlock: '' };
+}
+
+export interface OpenCodeFence {
+  language: string;
+  code: string;
+}
+
+/**
+ * Detects when the trailing streaming `activeBlock` is an unclosed fenced code
+ * block (e.g. ```` ```ts\nconst x = 1; ````) so the renderer can paint a
+ * lightweight `<pre><code>` in O(1) instead of re-running `unified`/`remark`
+ * over a growing multi-hundred-line code block every animation frame.
+ */
+export function parseOpenCodeFence(block: string): OpenCodeFence | null {
+  if (!block) return null;
+  const openMatch = block.match(/^(`{3,}|~{3,})([^\n]*)(?:\n([\s\S]*))?$/);
+  if (!openMatch) return null;
+  const markerChar = openMatch[1]![0] as '`' | '~';
+  const markerLen = openMatch[1]!.length;
+  const info = openMatch[2]?.trim() ?? '';
+  const body = openMatch[3] ?? '';
+
+  if (body) {
+    const closeRe = markerChar === '`' ? /^`{3,}\s*$/ : /^~{3,}\s*$/;
+    const lines = body.split('\n');
+    for (let i = 0; i < lines.length; i += 1) {
+      const trimmed = lines[i]!.trim();
+      if (closeRe.test(trimmed) && trimmed.length >= markerLen) {
+        return null;
+      }
+    }
+  }
+
+  const language = info.split(/\s+/)[0]?.toLowerCase() || 'code';
+  return { language, code: body };
 }

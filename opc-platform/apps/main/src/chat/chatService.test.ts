@@ -334,7 +334,7 @@ describe('ChatService：Router 是聊天的对面', () => {
       const chat = new ChatService({ agents: [], conversations: [], db });
       const id = chat.ensureAssistant();
       const messageId = chat.beginRouterStream(id)!;
-      chat.updateRouterStream(id, messageId, '半截');
+      chat.appendRouterStreamDelta(id, messageId, '半截');
       const during = chat.getSnapshot().conversations.find((item) => item.id === id)!;
       expect(during.messages[0]?.streaming).toBe(true);
       expect((db.prepare('SELECT COUNT(*) AS count FROM message').get() as { count: number }).count).toBe(0);
@@ -346,7 +346,7 @@ describe('ChatService：Router 是聊天的对面', () => {
       expect((db.prepare('SELECT COUNT(*) AS count FROM message').get() as { count: number }).count).toBe(1);
 
       const second = chat.beginRouterStream(id)!;
-      chat.updateRouterStream(id, second, '会被清除');
+      chat.appendRouterStreamDelta(id, second, '会被清除');
       chat.clearRouterStream(id);
       expect(chat.getSnapshot().conversations.find((item) => item.id === id)!.messages.map((m) => m.text)).toEqual(['完整答复']);
     } finally {
@@ -355,40 +355,38 @@ describe('ChatService：Router 是聊天的对面', () => {
     }
   });
 
-  it('Router 流式增量更新对快照广播按 40ms 节流，但 getSnapshot 同步最新且完成时立即刷新', async () => {
+  it('Router 流式首块发一次 snapshot，后续分片仅走轻量 subscribeStream 增量且截断 lastMessage 预览', () => {
     const chat = new ChatService({ agents: [], conversations: [] });
     const id = chat.ensureAssistant();
     const snapshots: string[] = [];
+    const deltas: string[] = [];
     chat.subscribe((snapshot) => {
       const text = snapshot.conversations.find((item) => item.id === id)?.messages.at(-1)?.text;
       if (text !== undefined) snapshots.push(text);
     });
+    chat.subscribeStream((event) => {
+      expect(event.conversationId).toBe(id);
+      deltas.push(event.delta);
+    });
 
     const messageId = chat.beginRouterStream(id)!;
-    // 首包立即推送（之前的 setActivity('typing') 还没有消息正文）
-    chat.updateRouterStream(id, messageId, 'A');
+    // 首包创建流式消息并推送一次结构 snapshot
+    chat.appendRouterStreamDelta(id, messageId, 'A');
     expect(snapshots).toEqual(['A']);
+    expect(deltas).toEqual([]);
 
-    // 40ms 内连续高频增量：getSnapshot 始终同步最新，但订阅广播合并到 40ms 尾部一次
-    await vi.advanceTimersByTimeAsync(10);
-    chat.updateRouterStream(id, messageId, 'AB');
-    chat.updateRouterStream(id, messageId, 'ABC');
+    // 后续分片仅更新内存 snapshot 并推送增量 delta，不再广播全量 snapshot
+    chat.appendRouterStreamDelta(id, messageId, 'B');
+    chat.appendRouterStreamDelta(id, messageId, 'C');
+    expect(snapshots).toEqual(['A']);
+    expect(deltas).toEqual(['B', 'C']);
     expect(chat.getSnapshot().conversations[0]?.messages.at(-1)?.text).toBe('ABC');
-    expect(snapshots).toEqual(['A']);
 
-    await vi.advanceTimersByTimeAsync(30);
-    expect(snapshots).toEqual(['A', 'ABC']);
-
-    // 紧接着高频更新后再立即 finishRouterStream：应取消待定定时器并立即推送最终结果
-    await vi.advanceTimersByTimeAsync(5);
-    chat.updateRouterStream(id, messageId, 'ABCD');
-    expect(snapshots).toEqual(['A', 'ABC']);
-    chat.finishRouterStream(id, messageId, 'ABCDE');
-    expect(snapshots).toEqual(['A', 'ABC', 'ABCDE', 'ABCDE']);
-
-    // 确保定时器已清空，不会再多推旧快照
-    await vi.advanceTimersByTimeAsync(100);
-    expect(snapshots).toEqual(['A', 'ABC', 'ABCDE', 'ABCDE']);
+    // 超长回复落盘完成时截断 lastMessage 预览并广播最终 snapshot
+    const longReply = '字'.repeat(400);
+    chat.finishRouterStream(id, messageId, longReply);
+    expect(snapshots.at(-1)).toBe(longReply);
+    expect(chat.getSnapshot().conversations[0]?.lastMessage.length).toBeLessThan(220);
     chat.dispose();
   });
 

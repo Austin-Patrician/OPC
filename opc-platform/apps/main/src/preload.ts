@@ -2,6 +2,7 @@ import {
   IPC,
   type AuthPromptRequest,
   type ChatSnapshot,
+  type ChatStreamDelta,
   type OpcBridge,
   type ResetChatOptions,
   type ResetChatResult,
@@ -256,6 +257,14 @@ const bridge: OpcBridge = {
       ipcRenderer.on(IPC.chat.snapshotEvent, handler);
       return () => {
         ipcRenderer.off(IPC.chat.snapshotEvent, handler);
+      };
+    },
+    onStreamDelta: (listener: (delta: ChatStreamDelta) => void) => {
+      const handler = (_event: IpcRendererEvent, delta: ChatStreamDelta) =>
+        listener(delta);
+      ipcRenderer.on(IPC.chat.streamEvent, handler);
+      return () => {
+        ipcRenderer.off(IPC.chat.streamEvent, handler);
       };
     },
   },

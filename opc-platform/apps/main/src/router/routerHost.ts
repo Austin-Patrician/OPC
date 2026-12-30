@@ -39,6 +39,11 @@ import { createToolCallStopReasonCompatExtension } from "../models/toolCallCompa
 import { Router, type ReactableMessageTarget } from "./router";
 import { pickRouterModel } from "./routerModel";
 import { RouterSession } from "./routerSession";
+import {
+  createRouterStreamTracker,
+  wrapModelsForRouterStream,
+  type RouterStreamTracker,
+} from "./routerStreamTap";
 import { createRouterTraceExtension, RouterTraceCollector } from "./routerTrace";
 import { openRouterStorage } from "./routerStorage";
 import { createRouterTools, type LineSummary } from "./routerTools";
@@ -105,6 +110,9 @@ export interface RouterHostDeps {
   /** Optional desktop-only stream for the Router's plain-text final answer. */
   streamReply?: (event: {
     type: "delta" | "clear" | "finish";
+    /** Incremental UTF-16 chunk when `type === "delta"`. */
+    delta?: string;
+    /** Authoritative final text when `type === "finish"`. */
     text?: string;
   }) => void;
   /** User-facing assistant lifecycle phase and optional direct tool activity hint. */
@@ -247,20 +255,6 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
     pickRouterModel(deps.modelConfig?.getDefaults());
 
   let harnessPromise: Promise<Harness> | null = null;
-  const harness = async (): Promise<Harness> => {
-    await deps.modelConfig?.ensureLiveModels();
-    harnessPromise ??= openRouterHarness(deps, registry());
-    return harnessPromise;
-  };
-  const resetHarness = async (): Promise<void> => {
-    const current = harnessPromise;
-    harnessPromise = null;
-    if (!current) return;
-    const opened = await current.catch(() => null);
-    if (!opened) return;
-    await opened.close((await deps.context()) as never).catch(() => undefined);
-  };
-
   // The target set belongs to the input currently being processed. Router tools can
   // only select one of these exact addresses; arbitrary model-supplied destinations
   // are never trusted.
@@ -273,8 +267,39 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
   let handledSilentCheckinThisTurn = false;
   let reactedThisTurn = false;
   let reactedEmojisThisTurn: string[] = [];
-  let turnFirstTokenAt: number | null = null;
   let turnToolRounds = 0;
+
+  const streamTracker = createRouterStreamTracker({
+    onReset: () => {
+      if (activeReplyTargets.length > 0) return;
+      deps.streamReply?.({ type: "clear" });
+    },
+    onTextDelta: (delta) => {
+      if (activeReplyTargets.length > 0) return;
+      deps.onActivity?.("typing");
+      deps.streamReply?.({ type: "delta", delta });
+    },
+    onToolRound: () => {
+      turnToolRounds += 1;
+      traceCollector.setPhase("thinking");
+      deps.onActivity?.("thinking");
+      deps.streamReply?.({ type: "clear" });
+    },
+  });
+
+  const harness = async (): Promise<Harness> => {
+    await deps.modelConfig?.ensureLiveModels();
+    harnessPromise ??= openRouterHarness(deps, registry(), streamTracker);
+    return harnessPromise;
+  };
+  const resetHarness = async (): Promise<void> => {
+    const current = harnessPromise;
+    harnessPromise = null;
+    if (!current) return;
+    const opened = await current.catch(() => null);
+    if (!opened) return;
+    await opened.close((await deps.context()) as never).catch(() => undefined);
+  };
   /** Attachments belonging to the current Router input. They are copied into
    * every newly opened line unless the model already supplied the same refs. */
   let activeInputAttachments: readonly ChatAttachmentRef[] = [];
@@ -301,18 +326,6 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
         : [],
     contextWindow: routerContextWindow,
     compaction: () => deps.modelConfig?.getCompaction() ?? DEFAULT_COMPACTION_SETTINGS,
-    onText: (text) => {
-      if (turnFirstTokenAt === null) turnFirstTokenAt = Date.now();
-      if (activeReplyTargets.length > 0) return;
-      deps.onActivity?.("typing");
-      deps.streamReply?.({ type: "delta", text });
-    },
-    onToolRound: () => {
-      turnToolRounds += 1;
-      traceCollector.setPhase("thinking");
-      deps.onActivity?.("thinking");
-      deps.streamReply?.({ type: "clear" });
-    },
     onTurn: ({ ok, error, stopReason }) => {
       if (!ok) {
         traceCollector.setPhase("error", { error: error ?? "Router turn failed" });
@@ -1163,8 +1176,8 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
       handledSilentCheckinThisTurn = false;
       reactedThisTurn = false;
       reactedEmojisThisTurn = [];
-      turnFirstTokenAt = null;
       turnToolRounds = 0;
+      streamTracker.resetTurn();
       const turnStartedAt = Date.now();
       let deliverStartedAt = turnStartedAt;
       let payloadChars = 0;
@@ -1359,10 +1372,23 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
           const prepMs = deliverStartedAt - turnStartedAt;
           const totalMs = finishedAt - turnStartedAt;
           const llmMs = finishedAt - deliverStartedAt;
+          const telemetry = streamTracker.getTelemetry();
           const ttftMs =
-            turnFirstTokenAt !== null ? Math.max(0, turnFirstTokenAt - deliverStartedAt) : null;
+            telemetry.firstTextAt !== null
+              ? Math.max(0, telemetry.firstTextAt - deliverStartedAt)
+              : null;
+          const streamMs =
+            telemetry.firstTextAt !== null && telemetry.lastTextAt !== null
+              ? Math.max(0, telemetry.lastTextAt - telemetry.firstTextAt)
+              : null;
+          const charsPerSec =
+            streamMs !== null && streamMs > 0
+              ? ((telemetry.textChars * 1000) / streamMs).toFixed(1)
+              : telemetry.textChars > 0
+                ? "inf"
+                : "n/a";
           console.warn(
-            `[perf:router] outcome=${perfOutcome} prepMs=${prepMs} ttftMs=${ttftMs ?? "n/a"} llmMs=${llmMs} totalMs=${totalMs} toolRounds=${turnToolRounds} payloadChars=${payloadChars}`,
+            `[perf:router] outcome=${perfOutcome} prepMs=${prepMs} apiWaitMs=${telemetry.firstApiWaitMs ?? "n/a"} thinkMs=${telemetry.thinkingDurationMs} ttftMs=${ttftMs ?? "n/a"} streamMs=${streamMs ?? "n/a"} chars=${telemetry.textChars} charsPerSec=${charsPerSec} chunks=${telemetry.textChunks} maxGapMs=${telemetry.maxChunkGapMs} llmMs=${llmMs} totalMs=${totalMs} toolRounds=${turnToolRounds} payloadChars=${payloadChars}`,
           );
         }
         activeReplyTargets = [];
@@ -1376,8 +1402,8 @@ export function createRouterHost(deps: RouterHostDeps): RouterHost {
         handledSilentCheckinThisTurn = false;
         reactedThisTurn = false;
         reactedEmojisThisTurn = [];
-        turnFirstTokenAt = null;
         turnToolRounds = 0;
+        streamTracker.resetTurn();
       }
     },
     /**
@@ -1679,6 +1705,7 @@ function replyTargetFromPayload(
 async function openRouterHarness(
   deps: RouterHostDeps,
   registry: Registry,
+  streamTracker: RouterStreamTracker,
 ): Promise<Harness> {
   const { Harness } = await import("@earendil-works/pi-durable");
   const { NodeExecutionEnv } =
@@ -1688,9 +1715,10 @@ async function openRouterHarness(
   if (deps.modelConfig) {
     await deps.modelConfig.ensureLiveModels();
   }
-  const models = deps.modelConfig
+  const baseModels = deps.modelConfig
     ? () => deps.modelConfig!.getLiveModelsSync()
     : (await import("@earendil-works/pi-ai/models")).createModels();
+  const models = wrapModelsForRouterStream(baseModels, streamTracker);
 
   let cachedCompaction: {
     version: number;
@@ -1719,9 +1747,9 @@ async function openRouterHarness(
       settings: () => ({
         stream: { cacheRetention: "long" as const },
         progress: {
-          partialIntervalMs: 50,
-          outputIntervalMs: 100,
-          persistWithinMs: 1_000,
+          partialIntervalMs: 1_000,
+          outputIntervalMs: 500,
+          persistWithinMs: 5_000,
         },
         ...(deps.modelConfig ? { compaction: getCachedRouterCompaction() } : {}),
       }),

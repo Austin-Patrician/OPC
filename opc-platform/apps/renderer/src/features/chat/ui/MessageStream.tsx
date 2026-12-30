@@ -297,6 +297,9 @@ export function MessageStream({
   const loadingRef = useRef(false);
   const jumpingRef = useRef(false);
   const userScrolledUpRef = useRef(false);
+  const atBottomRef = useRef(true);
+  const streamScrollRafRef = useRef<number | null>(null);
+  const lastScrollerTopRef = useRef(0);
   const [scrollerEl, setScrollerEl] = useState<HTMLElement | null>(null);
   const virtuosoRef = useRef<VirtuosoHandle>(null);
   const completedJumpNonceRef = useRef<string | null>(null);
@@ -333,6 +336,7 @@ export function MessageStream({
 
   useEffect(() => {
     if (!scrollerEl) return undefined;
+    lastScrollerTopRef.current = scrollerEl.scrollTop;
     let lastTouchY: number | null = null;
     const onWheel = (event: WheelEvent) => {
       if (event.deltaY < 0) {
@@ -349,15 +353,60 @@ export function MessageStream({
       }
       if (currentY !== undefined) lastTouchY = currentY;
     };
+    const onScroll = () => {
+      const currentTop = scrollerEl.scrollTop;
+      if (currentTop < lastScrollerTopRef.current - 2) {
+        userScrolledUpRef.current = true;
+      }
+      lastScrollerTopRef.current = currentTop;
+    };
     scrollerEl.addEventListener('wheel', onWheel, { passive: true });
     scrollerEl.addEventListener('touchstart', onTouchStart, { passive: true });
     scrollerEl.addEventListener('touchmove', onTouchMove, { passive: true });
+    scrollerEl.addEventListener('scroll', onScroll, { passive: true });
     return () => {
       scrollerEl.removeEventListener('wheel', onWheel);
       scrollerEl.removeEventListener('touchstart', onTouchStart);
       scrollerEl.removeEventListener('touchmove', onTouchMove);
+      scrollerEl.removeEventListener('scroll', onScroll);
     };
   }, [scrollerEl]);
+
+  const tailMessage = visibleMessages.at(-1);
+  const isStreamingTail = Boolean(tailMessage?.streaming);
+  const streamingTailTextLength = isStreamingTail ? (tailMessage?.text?.length ?? 0) : 0;
+
+  // Fluid per-frame scroll pinning while the assistant streams at the bottom:
+  // eliminates Virtuoso's 48px `atBottomThreshold` dead-zone jumps and stacked
+  // 100ms `SIZE_INCREASED` timers while strictly honoring `userScrolledUpRef`.
+  useEffect(() => {
+    if (!isStreamingTail || !scrollerEl || userScrolledUpRef.current || !atBottomRef.current) {
+      return undefined;
+    }
+    if (streamScrollRafRef.current !== null) {
+      return undefined;
+    }
+    streamScrollRafRef.current = window.requestAnimationFrame(() => {
+      streamScrollRafRef.current = null;
+      if (userScrolledUpRef.current || !atBottomRef.current) return;
+      const targetTop = Math.max(0, scrollerEl.scrollHeight - scrollerEl.clientHeight);
+      if (targetTop > scrollerEl.scrollTop + 1) {
+        lastScrollerTopRef.current = targetTop;
+        scrollerEl.scrollTop = targetTop;
+      }
+    });
+    return undefined;
+  }, [isStreamingTail, scrollerEl, streamingTailTextLength]);
+
+  useEffect(
+    () => () => {
+      if (streamScrollRafRef.current !== null) {
+        window.cancelAnimationFrame(streamScrollRafRef.current);
+        streamScrollRafRef.current = null;
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     const tail = visibleMessages.at(-1);
@@ -805,6 +854,7 @@ export function MessageStream({
   }, []);
 
   const handleAtBottomChange = useCallback((next: boolean) => {
+    atBottomRef.current = next;
     setAtBottom(next);
     if (next) {
       userScrolledUpRef.current = false;
@@ -812,15 +862,15 @@ export function MessageStream({
     onAtBottomChange?.(next);
   }, [onAtBottomChange]);
 
+  const oldestVisibleMessageId = visibleMessages[0]?.id;
   const loadOlder = useCallback(async () => {
     if (!hasMore || loadingRef.current || jumpingRef.current) return;
-    const beforeMessageId = visibleMessages[0]?.id;
-    if (!beforeMessageId) return;
+    if (!oldestVisibleMessageId) return;
     loadingRef.current = true;
     setLoadingOlder(true);
     setLoadError(false);
     try {
-      const page = await onLoadOlder(beforeMessageId);
+      const page = await onLoadOlder(oldestVisibleMessageId);
       setHasMore(page.hasMore);
     } catch {
       setLoadError(true);
@@ -828,7 +878,7 @@ export function MessageStream({
       loadingRef.current = false;
       setLoadingOlder(false);
     }
-  }, [hasMore, onLoadOlder, visibleMessages]);
+  }, [hasMore, oldestVisibleMessageId, onLoadOlder]);
 
   const handleRetryLoadOlder = useCallback(() => {
     void loadOlder();
@@ -872,6 +922,7 @@ export function MessageStream({
 
   const jumpToLatest = useCallback(() => {
     userScrolledUpRef.current = false;
+    atBottomRef.current = true;
     if (searchJump) {
       handleDismissSearchJump();
     }
@@ -1161,6 +1212,7 @@ export const MessageRow = memo(function MessageRow({
         {containsActionCard ? (
           <div
             data-message-body="true"
+            data-streaming={isStreaming ? 'true' : undefined}
             data-translatable={isStreaming ? undefined : 'true'}
             data-quotable={isStreaming ? undefined : 'true'}
             data-quote-source={displayName}
@@ -1184,6 +1236,7 @@ export const MessageRow = memo(function MessageRow({
           <div className="buddy-agent-row flex w-full min-w-0 max-w-full items-end gap-2">
             <div
               data-message-body="true"
+              data-streaming={isStreaming ? 'true' : undefined}
               data-translatable={isStreaming ? undefined : 'true'}
               data-quotable={isStreaming ? undefined : 'true'}
               data-quote-source={displayName}

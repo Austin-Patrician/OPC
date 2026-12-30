@@ -18,6 +18,7 @@ import type {
   ChatSearchInput,
   ChatSearchPage,
   ChatSnapshot,
+  ChatStreamDelta,
   SendMessageInput,
   ToggleMessageReactionResult,
 } from '@opc/shared/ipc';
@@ -44,7 +45,7 @@ function formatClock(date: Date = new Date()): string {
  */
 export const ROUTER_ID = 'router';
 export const CHAT_MESSAGE_PAGE_SIZE = 100;
-const STREAM_BROADCAST_INTERVAL_MS = 40;
+const LAST_MESSAGE_PREVIEW_MAX_CHARS = 200;
 type StoredActionCard = Extract<ChatContentBlock, { type: 'approval' | 'workflow' }>;
 
 /** 聊天里说话的一方。`Agent` 结构上满足它；Router 不是 agent，也满足它。 */
@@ -88,7 +89,10 @@ export class ChatService {
   private snapshot: ChatSnapshot;
   private readonly db?: CompanyDatabase;
   private initialOlderMessagesByConversation: Record<string, boolean> = {};
-  private readonly routerStreams = new Map<string, { messageId: string; started: boolean; generation?: number }>();
+  private readonly routerStreams = new Map<
+    string,
+    { messageId: string; started: boolean; text: string; generation?: number }
+  >();
   private readonly activityGenerations = new Map<string, number>();
   private readonly activityTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Tracks last persisted serialized payload per message id so `persist()` only writes dirty/new rows. */
@@ -111,9 +115,8 @@ export class ChatService {
     attachments?: ChatAttachmentRef[];
   }) => void;
   private readonly listeners = new Set<(snapshot: ChatSnapshot) => void>();
+  private readonly streamListeners = new Set<(delta: ChatStreamDelta) => void>();
   private activeConversationId: string | null = null;
-  private lastBroadcastAt = 0;
-  private streamBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(seed: ChatServiceSeed & { db?: CompanyDatabase }) {
     this.db = seed.db;
@@ -419,6 +422,12 @@ export class ChatService {
   subscribe = (listener: (snapshot: ChatSnapshot) => void): (() => void) => {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  };
+
+  /** Subscribes to lightweight incremental text deltas during active streaming. */
+  subscribeStream = (listener: (delta: ChatStreamDelta) => void): (() => void) => {
+    this.streamListeners.add(listener);
+    return () => this.streamListeners.delete(listener);
   };
 
   /** Start a user-visible assistant turn and return its stale-update guard. */
@@ -1159,6 +1168,7 @@ export class ChatService {
     this.routerStreams.set(conversationId, {
       messageId,
       started: false,
+      text: '',
       ...(this.getActivityGeneration(conversationId) !== undefined
         ? { generation: this.getActivityGeneration(conversationId) }
         : {}),
@@ -1166,13 +1176,26 @@ export class ChatService {
     return messageId;
   };
 
-  /** Replace the visible partial text without writing every token to SQLite. */
-  updateRouterStream = (conversationId: string, messageId: string, text: string): void => {
+  /**
+   * Append an incremental visible text delta to an active Router stream.
+   *
+   * Only the first chunk sends a structural `chat:snapshot` (creating the
+   * transient streaming message shell). Subsequent chunks update the in-memory
+   * snapshot silently and emit a ~60B `ChatStreamDelta` over `subscribeStream`,
+   * avoiding ~150 KB full-snapshot IPC clones on every token.
+   */
+  appendRouterStreamDelta = (
+    conversationId: string,
+    messageId: string,
+    delta: string,
+  ): void => {
     const state = this.routerStreams.get(conversationId);
-    if (!state || state.messageId !== messageId || !text) return;
+    if (!state || state.messageId !== messageId || !delta) return;
     const conversation = this.snapshot.conversations.find((item) => item.id === conversationId);
     if (!conversation) return;
     this.setActivity(conversationId, 'typing', state.generation);
+    state.text += delta;
+    const text = state.text;
     const content: ChatContentBlock[] = [{ type: 'markdown', text }];
     if (!state.started) {
       state.started = true;
@@ -1193,12 +1216,14 @@ export class ChatService {
       );
       return;
     }
-    this.patchStreamMessage(conversationId, messageId, (message) => ({
+    this.patchStreamMessageInMemory(conversationId, messageId, (message) => ({
       ...message,
       text,
       content,
       streaming: true,
-    }), false, true);
+    }));
+    const event: ChatStreamDelta = { conversationId, messageId, delta };
+    this.streamListeners.forEach((listener) => listener(event));
   };
 
   /** Commit the final answer, or remove the transient message on a tool reply/error. */
@@ -1417,13 +1442,10 @@ export class ChatService {
   };
 
   dispose = (): void => {
-    if (this.streamBroadcastTimer) {
-      clearTimeout(this.streamBroadcastTimer);
-      this.streamBroadcastTimer = null;
-    }
     for (const timer of this.activityTimers.values()) clearTimeout(timer);
     this.activityTimers.clear();
     this.listeners.clear();
+    this.streamListeners.clear();
   };
 
   // ── internals ──────────────────────────────────────────────────────────
@@ -1473,12 +1495,38 @@ export class ChatService {
     }, { persist });
   }
 
+  private patchStreamMessageInMemory(
+    conversationId: string,
+    messageId: string,
+    update: (message: Message) => Message,
+  ): void {
+    const conversationIndex = this.snapshot.conversations.findIndex(
+      (conversation) => conversation.id === conversationId,
+    );
+    if (conversationIndex < 0) return;
+    const conversation = this.snapshot.conversations[conversationIndex]!;
+    const messageIndex = conversation.messages.findIndex((message) => message.id === messageId);
+    if (messageIndex < 0) return;
+    const nextMessage = update(conversation.messages[messageIndex]!);
+    const nextMessages = conversation.messages.slice();
+    nextMessages[messageIndex] = nextMessage;
+    const nextConversations = this.snapshot.conversations.slice();
+    nextConversations[conversationIndex] = {
+      ...conversation,
+      messages: nextMessages,
+      lastMessage: previewOf(nextMessage),
+    };
+    this.snapshot = {
+      ...this.snapshot,
+      conversations: nextConversations,
+    };
+  }
+
   private patchStreamMessage(
     conversationId: string,
     messageId: string,
     update: (message: Message) => Message,
     persist: boolean,
-    throttleBroadcast = false,
   ): void {
     const current = this.snapshot.conversations
       .find((conversation) => conversation.id === conversationId)
@@ -1497,7 +1545,7 @@ export class ChatService {
               lastMessage: previewOf(next),
             },
       ),
-    }, { persist, throttleBroadcast });
+    }, { persist });
   }
 
   private removeStreamMessage(conversationId: string, messageId: string, persist: boolean): void {
@@ -1530,11 +1578,10 @@ export class ChatService {
   }
 
   private broadcastSnapshot(): void {
-    this.lastBroadcastAt = Date.now();
     this.listeners.forEach((listener) => listener(this.snapshot));
   }
 
-  private commit(patch: Partial<ChatSnapshot>, options: { persist?: boolean; throttleBroadcast?: boolean } = {}): void {
+  private commit(patch: Partial<ChatSnapshot>, options: { persist?: boolean } = {}): void {
     const previous = this.snapshot;
     this.snapshot = { ...this.snapshot, ...patch };
     if (patch.conversations && options.persist !== false) {
@@ -1553,28 +1600,6 @@ export class ChatService {
       }
       for (const id of touched) this.persist(id);
     }
-    if (options.throttleBroadcast) {
-      const elapsed = Date.now() - this.lastBroadcastAt;
-      if (elapsed >= STREAM_BROADCAST_INTERVAL_MS) {
-        if (this.streamBroadcastTimer) {
-          clearTimeout(this.streamBroadcastTimer);
-          this.streamBroadcastTimer = null;
-        }
-        this.broadcastSnapshot();
-      } else if (!this.streamBroadcastTimer) {
-        const timer = setTimeout(() => {
-          this.streamBroadcastTimer = null;
-          this.broadcastSnapshot();
-        }, Math.max(0, STREAM_BROADCAST_INTERVAL_MS - elapsed));
-        (timer as ReturnType<typeof setTimeout> & { unref?: () => void }).unref?.();
-        this.streamBroadcastTimer = timer;
-      }
-      return;
-    }
-    if (this.streamBroadcastTimer) {
-      clearTimeout(this.streamBroadcastTimer);
-      this.streamBroadcastTimer = null;
-    }
     this.broadcastSnapshot();
   }
 }
@@ -1584,7 +1609,11 @@ function previewOf(message: Message): string {
     return `[任务·${message.task?.status ?? 'open'}] ${message.task?.title ?? ''}`;
   }
   if (message.kind === 'deliverable') return message.deliverable?.title ?? '交付物';
-  const text = message.text ?? '';
+  const raw = (message.text ?? '').replace(/\s+/g, ' ').trim();
+  const text =
+    raw.length > LAST_MESSAGE_PREVIEW_MAX_CHARS
+      ? `${raw.slice(0, LAST_MESSAGE_PREVIEW_MAX_CHARS)}…`
+      : raw;
   return message.senderId === 'user' ? text : `${message.senderName}: ${text}`;
 }
 

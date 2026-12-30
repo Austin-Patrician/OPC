@@ -1081,15 +1081,15 @@ async function bootstrap(): Promise<void> {
         return;
       }
       if (event.type === 'delta') {
-        const text = event.text ?? '';
-        if (!text) return;
+        const delta = event.delta ?? '';
+        if (!delta) return;
         if (!activeRouterStream) {
           const conversationId = chat.ensureAssistant();
           const messageId = chat.beginRouterStream(conversationId);
           if (!messageId) return;
           activeRouterStream = { conversationId, messageId };
         }
-        chat.updateRouterStream(activeRouterStream.conversationId, activeRouterStream.messageId, text);
+        chat.appendRouterStreamDelta(activeRouterStream.conversationId, activeRouterStream.messageId, delta);
         return;
       }
       // event.type === 'finish'

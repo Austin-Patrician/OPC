@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import type { Message } from '@opc/shared/domain';
 import {
   INITIAL_FIRST_ITEM_INDEX,
+  applyStreamDeltaToSnapshot,
   filterResolvedActionBlocks,
   isLocallyResolvedEmptyActionMessage,
+  isTailOnlyReferenceUpdate,
   mergeSnapshotMessages,
   prependOlderMessages,
+  preserveSnapshotReferences,
 } from './messageList';
 
 function makeMessage(id: string, overrides: Partial<Message> = {}): Message {
@@ -191,5 +194,75 @@ describe('messageList helpers', () => {
     expect(next[0]).toBe(m1);
     expect(next[1]).not.toBe(m2);
     expect(next[1]?.reactions?.[0]?.emoji).toBe('👌');
+  });
+
+  it('applyStreamDeltaToSnapshot 以 O(1) 原地结构共享追加流式正文并保留历史引用', () => {
+    const m1 = makeMessage('m1', {
+      senderId: 'user',
+      senderName: '我',
+      text: 'hi',
+      content: [
+        { type: 'file', source: { type: 'artifact', taskId: 't-1', relPath: 'a.pdf' }, name: 'a.pdf' },
+      ],
+    });
+    const m2 = makeMessage('m2', {
+      senderId: 'router',
+      senderName: '助手',
+      text: '你好',
+      content: [{ type: 'markdown', text: '你好' }],
+      streaming: true,
+    });
+    const snapshot = {
+      agents: [
+        {
+          id: 'router',
+          name: '助手',
+          role: '调度',
+          level: 'L1',
+          departmentId: 'core',
+          model: 'default',
+          status: 'online' as const,
+          skills: [],
+          briefMd: '',
+        },
+      ],
+      conversations: [
+        {
+          id: 'c1',
+          title: '助手',
+          kind: 'dm' as const,
+          memberIds: ['router'],
+          lastMessage: '助手: 你好',
+          timestamp: '10:00',
+          messages: [m1, m2],
+        },
+      ],
+      hasOlderMessagesByConversation: {},
+      typingByConversation: {},
+      activityByConversation: {},
+    };
+
+    const next = applyStreamDeltaToSnapshot(snapshot, {
+      conversationId: 'c1',
+      messageId: 'm2',
+      delta: '，世界',
+    });
+
+    expect(next.agents).toBe(snapshot.agents);
+    expect(next.conversations[0]!.messages[0]).toBe(m1);
+    expect(next.conversations[0]!.messages[1]!.text).toBe('你好，世界');
+    expect(next.conversations[0]!.messages[1]!.content).toEqual([
+      { type: 'markdown', text: '你好，世界' },
+    ]);
+    expect(
+      isTailOnlyReferenceUpdate(snapshot.conversations[0]!.messages, next.conversations[0]!.messages),
+    ).toBe(true);
+
+    // preserveSnapshotReferences reuses unchanged file-block message references without JSON.stringify
+    const cloned = structuredClone(next);
+    const preserved = preserveSnapshotReferences(next, cloned);
+    expect(preserved.agents).toBe(next.agents);
+    expect(preserved.conversations[0]!.messages[0]).toBe(m1);
+    expect(preserved.conversations[0]!.messages[1]).toBe(next.conversations[0]!.messages[1]);
   });
 });

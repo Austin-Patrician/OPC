@@ -412,6 +412,10 @@ export function registerIpc({
     broadcast(IPC.chat.snapshotEvent, snapshot);
     remoteEventHub?.publish('chat:snapshot', snapshot);
   });
+  const unsubscribeStream = chat.subscribeStream((delta) => {
+    broadcast(IPC.chat.streamEvent, delta);
+    remoteEventHub?.publishStreamSnapshot(chat.getSnapshot());
+  });
 
   ipcMain.handle(IPC.billing.get, () => billingSettings.get());
   ipcMain.handle(IPC.billing.update, (_event, input: unknown) => {
@@ -2850,6 +2854,7 @@ export function registerIpc({
     ipcMain.removeHandler(IPC.usage.report);
     ipcMain.removeHandler(IPC.usage.exportCsv);
     unsubscribe();
+    unsubscribeStream();
     ipcMain.removeHandler(IPC.work.listTasks);
     ipcMain.removeHandler(IPC.work.setIssueMeta);
     ipcMain.removeHandler(IPC.work.linkTasks);

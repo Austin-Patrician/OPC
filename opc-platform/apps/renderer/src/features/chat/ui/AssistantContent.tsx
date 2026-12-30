@@ -1,4 +1,4 @@
-import { memo, useContext, useEffect, useState, type ComponentProps } from 'react';
+import { memo, useContext, useDeferredValue, useEffect, useState, type ComponentProps } from 'react';
 import { Check, Download, Eye, Maximize2, RefreshCw, RotateCcw, Send } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { useTranslation } from 'react-i18next';
@@ -13,7 +13,7 @@ import { ImageLightboxDialog } from '@/shared/ui/ImageLightboxDialog';
 import { imageAspectCache, mediaUrlCache } from '../lib/renderCache';
 import { remarkChatEntities, transformMarkdownUrl } from '../lib/remarkChatEntities';
 import { remarkGuardInlineMath } from '../lib/remarkGuardInlineMath';
-import { splitStreamingMarkdownBlocks } from '../lib/streamingMarkdown';
+import { parseOpenCodeFence, splitStreamingMarkdownBlocks } from '../lib/streamingMarkdown';
 import { containsExternalVegaDataUrl } from '../lib/vegaSpec';
 import {
   CodeBlock,
@@ -37,11 +37,15 @@ const REMARK_PLUGINS: RemarkPlugins = [
   remarkGuardInlineMath,
   remarkChatEntities,
 ];
+// While the trailing block is still actively growing, skip remarkMath /
+// remarkGuardInlineMath (KaTeX is already deferred) and remarkChatEntities
+// (heavy regex + prevents premature `app.getFavicon` IPC calls for partial URLs).
+const REMARK_PLUGINS_STREAMING_ACTIVE: RemarkPlugins = [remarkGfm];
 const REHYPE_PLUGINS_FULL: RehypePlugins = [
   [rehypeKatex, { strict: 'ignore' }],
   rehypeHighlight,
 ];
-// Defer KaTeX and syntax highlighting until streaming finishes so 40ms chunks stay O(1) and jank-free.
+// Defer KaTeX and syntax highlighting until streaming finishes so rAF chunks stay O(1) and jank-free.
 const REHYPE_PLUGINS_STREAMING: RehypePlugins = [];
 
 const BASE_MARKDOWN_COMPONENTS: MarkdownComponents = {
@@ -1110,7 +1114,11 @@ function WorkflowCard({
   );
 }
 
-const StreamingMarkdownBlock = memo(function StreamingMarkdownBlock({ text }: { text: string }) {
+const StreamingStableMarkdownBlock = memo(function StreamingStableMarkdownBlock({
+  text,
+}: {
+  text: string;
+}) {
   return (
     <ReactMarkdown
       remarkPlugins={REMARK_PLUGINS}
@@ -1123,15 +1131,55 @@ const StreamingMarkdownBlock = memo(function StreamingMarkdownBlock({ text }: { 
   );
 });
 
+const StreamingActiveMarkdownBlock = memo(function StreamingActiveMarkdownBlock({
+  text,
+}: {
+  text: string;
+}) {
+  const openFence = parseOpenCodeFence(text);
+  if (openFence) {
+    return (
+      <div className="my-3.5 overflow-hidden rounded-xl border border-line bg-[var(--code-bg)]">
+        <div
+          data-search-ignore="true"
+          className="flex items-center justify-between gap-2 border-b border-line bg-[var(--code-header-bg)] px-3 py-1.5"
+        >
+          <span className="font-mono text-[11px] font-medium text-ink-tertiary">
+            {openFence.language}
+          </span>
+        </div>
+        <pre className="m-0 max-w-full overflow-x-auto bg-transparent px-3.5 py-3 font-mono text-[13px] leading-[1.65] whitespace-pre text-ink">
+          <code>{openFence.code}</code>
+        </pre>
+      </div>
+    );
+  }
+  return (
+    <ReactMarkdown
+      remarkPlugins={REMARK_PLUGINS_STREAMING_ACTIVE}
+      rehypePlugins={REHYPE_PLUGINS_STREAMING}
+      urlTransform={transformMarkdownUrl}
+      components={MARKDOWN_COMPONENTS_STREAMING}
+    >
+      {text}
+    </ReactMarkdown>
+  );
+});
+
 const Markdown = memo(function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
-  if (streaming) {
+  // When flipping `streaming: true -> false`, keep the lightweight streaming view
+  // for the urgent frame and let React 19 upgrade to full KaTeX + highlight.js
+  // + Mermaid inside a non-blocking deferred transition (preventing INP spikes).
+  const deferredStreaming = useDeferredValue(streaming);
+  const useStreamingView = streaming || deferredStreaming;
+  if (useStreamingView) {
     const { stableBlocks, activeBlock } = splitStreamingMarkdownBlocks(text);
     return (
       <>
         {stableBlocks.map((block, index) => (
-          <StreamingMarkdownBlock key={index} text={block} />
+          <StreamingStableMarkdownBlock key={index} text={block} />
         ))}
-        {activeBlock ? <StreamingMarkdownBlock text={activeBlock} /> : null}
+        {activeBlock ? <StreamingActiveMarkdownBlock text={activeBlock} /> : null}
       </>
     );
   }

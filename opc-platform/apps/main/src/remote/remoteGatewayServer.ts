@@ -274,6 +274,7 @@ export class RemoteGatewayServer {
     this.unsubscribeChatUpdates = this.deps.eventHub.subscribeChatUpdates((update) => {
       this.broadcastChatUpdate(update);
     });
+    this.syncStreamingInterest();
   }
 
   /** Sets the bundled relay version read from `resources/relay/manifest.json` (if available). */
@@ -1181,6 +1182,7 @@ export class RemoteGatewayServer {
     if (timer) {
       clearTimeout(timer);
       this.disconnectGraceTimers.delete(deviceId);
+      this.syncStreamingInterest();
     }
   }
 
@@ -1188,6 +1190,7 @@ export class RemoteGatewayServer {
     this.clearDisconnectGrace(deviceId);
     const finalize = () => {
       this.disconnectGraceTimers.delete(deviceId);
+      this.syncStreamingInterest();
       const stillOnline = [...this.connections.values()].some((c) => c.deviceId === deviceId);
       if (stillOnline) return;
       this.deps.onDeviceDisconnected?.(deviceId);
@@ -1199,6 +1202,7 @@ export class RemoteGatewayServer {
     const timer = setTimeout(finalize, this.deviceDisconnectGraceMs);
     timer.unref?.();
     this.disconnectGraceTimers.set(deviceId, timer);
+    this.syncStreamingInterest();
   }
 
   private buildAdvertisedEndpoints(settings: RemoteSettings): RemoteEndpoint[] {
@@ -1250,7 +1254,14 @@ export class RemoteGatewayServer {
     this.relayClient.start();
   }
 
+  private syncStreamingInterest(): void {
+    this.deps.eventHub.setStreamingInterest(
+      !this.stopped && (this.connections.size > 0 || this.disconnectGraceTimers.size > 0),
+    );
+  }
+
   private syncPowerSaveState(): void {
+    this.syncStreamingInterest();
     const settings = this.deps.repository.getSettings();
     const hasPairedDevices = this.deps.repository.listDevices(false).some((d) => d.revokedAt === null);
     const relayStandbyReady = this.relayState === 'connected' && hasPairedDevices;

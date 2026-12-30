@@ -1,10 +1,12 @@
-import type {
-  ChatAttachmentRef,
-  ChatContentBlock,
-  Message,
-  MessageQuoteMeta,
-  MessageReaction,
-} from '@opc/shared/domain';
+import type { ChatContentBlock, Message } from '@opc/shared/domain';
+import { areMessagesEqual } from '@/shared/api/chatSnapshotUtils';
+
+export {
+  applyStreamDeltaToSnapshot,
+  areMessagesEqual,
+  isTailOnlyReferenceUpdate,
+  preserveSnapshotReferences,
+} from '@/shared/api/chatSnapshotUtils';
 
 export const INITIAL_FIRST_ITEM_INDEX = 1_000_000;
 
@@ -49,100 +51,6 @@ export function isLocallyResolvedEmptyActionMessage(
   if (!content || content.length === 0) return false;
   if (!content.some(isActionCardBlock)) return false;
   return filterResolvedActionBlocks(content, resolvedReportIds).length === 0;
-}
-
-function areAttachmentsEqual(
-  a?: readonly ChatAttachmentRef[],
-  b?: readonly ChatAttachmentRef[],
-): boolean {
-  if (a === b) return true;
-  if (!a || !b) return !a?.length && !b?.length;
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    const left = a[i]!;
-    const right = b[i]!;
-    if (
-      left.id !== right.id ||
-      left.name !== right.name ||
-      left.size !== right.size ||
-      left.availability !== right.availability
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function areContentBlocksEqual(
-  a?: readonly ChatContentBlock[],
-  b?: readonly ChatContentBlock[],
-): boolean {
-  if (a === b) return true;
-  if (!a || !b) return !a?.length && !b?.length;
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    const left = a[i]!;
-    const right = b[i]!;
-    if (left === right) continue;
-    if (left.type !== right.type) return false;
-    if (left.type === 'markdown' && right.type === 'markdown') {
-      if (left.text !== right.text) return false;
-      continue;
-    }
-    if (JSON.stringify(left) !== JSON.stringify(right)) return false;
-  }
-  return true;
-}
-
-function areReactionsEqual(
-  a?: readonly MessageReaction[],
-  b?: readonly MessageReaction[],
-): boolean {
-  if (a === b) return true;
-  if (!a || !b) return !a?.length && !b?.length;
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    const left = a[i]!;
-    const right = b[i]!;
-    if (
-      left.emoji !== right.emoji ||
-      left.actor !== right.actor ||
-      left.createdAt !== right.createdAt
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function areQuoteMetaEqual(a?: MessageQuoteMeta, b?: MessageQuoteMeta): boolean {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  return (
-    a.actor === b.actor &&
-    a.sourceLabel === b.sourceLabel &&
-    a.messageId === b.messageId
-  );
-}
-
-export function areMessagesEqual(a: Message, b: Message): boolean {
-  if (a === b) return true;
-  return (
-    a.id === b.id &&
-    a.kind === b.kind &&
-    a.senderId === b.senderId &&
-    a.senderName === b.senderName &&
-    a.senderRole === b.senderRole &&
-    a.senderAvatarUrl === b.senderAvatarUrl &&
-    a.timestamp === b.timestamp &&
-    a.timeHeader === b.timeHeader &&
-    a.text === b.text &&
-    a.streaming === b.streaming &&
-    areAttachmentsEqual(a.attachments, b.attachments) &&
-    areContentBlocksEqual(a.content, b.content) &&
-    areReactionsEqual(a.reactions, b.reactions) &&
-    areQuoteMetaEqual(a.quoteMeta, b.quoteMeta)
-  );
 }
 
 /**

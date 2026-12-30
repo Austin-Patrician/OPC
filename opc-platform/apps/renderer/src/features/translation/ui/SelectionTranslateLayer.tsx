@@ -526,7 +526,7 @@ export function SelectionTranslateLayer() {
     document.addEventListener('contextmenu', onContextMenu);
     document.addEventListener('selectionchange', onSelectionChange);
     document.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('scroll', onScroll, { capture: true, passive: true });
     window.addEventListener('keydown', onKeyDown, true);
 
     return () => {
