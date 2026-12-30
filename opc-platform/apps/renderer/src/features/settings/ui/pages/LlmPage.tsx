@@ -26,6 +26,7 @@ import { cn } from '@/shared/lib/cn';
 import {
   buttonClass,
   KeyTag,
+  ModelTable,
   PageHeader,
   Section,
   SecretField,
@@ -1282,102 +1283,66 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                         ) : null}
                       </search>
 
-                      <div className="min-h-0 flex-1 overflow-hidden rounded-lg border border-line">
-                        {/* One table in one scroller: horizontal scrolling keeps the
-                            header aligned with the body, and a sticky header survives
-                            the vertical scroll. The cache columns are folded away by
-                            default so the name column keeps its room. */}
-                        <div
-                          ref={tableScrollRef}
-                          data-testid="llm-model-table"
-                          tabIndex={0}
-                          role="region"
-                          aria-labelledby="llm-models-table-title"
-                          className="h-full overflow-auto overscroll-contain [scrollbar-gutter:stable] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/40"
-                        >
-                          <table
-                            className="w-full table-fixed border-collapse text-sm"
-                            style={{ minWidth: showAdvancedColumns ? '57rem' : '47.5rem' }}
-                          >
-                            <colgroup>
-                              <col />
-                              <col style={{ width: '9.5rem' }} />
-                              <col style={{ width: '4.5rem' }} />
-                              <col style={{ width: '5.25rem' }} />
+                      <ModelTable
+                        testId="llm-model-table"
+                        ariaLabelledBy="llm-models-table-title"
+                        scrollerRef={tableScrollRef}
+                        frameClassName="min-h-0 flex-1"
+                        scrollerClassName="h-full"
+                        minWidth={showAdvancedColumns ? '57.25rem' : '47.75rem'}
+                      >
+                        <colgroup>
+                          <col />
+                          <col style={{ width: '9.5rem' }} />
+                          <col style={{ width: '4.75rem' }} />
+                          <col style={{ width: '5.25rem' }} />
+                          <col style={{ width: '4.75rem' }} />
+                          <col style={{ width: '4.75rem' }} />
+                          {showAdvancedColumns ? (
+                            <>
                               <col style={{ width: '4.75rem' }} />
                               <col style={{ width: '4.75rem' }} />
-                              {showAdvancedColumns ? (
-                                <>
-                                  <col style={{ width: '4.75rem' }} />
-                                  <col style={{ width: '4.75rem' }} />
-                                </>
-                              ) : null}
-                              <col style={{ width: '3.25rem' }} />
-                            </colgroup>
-                            <thead>
-                              <tr className="text-2xs text-ink-tertiary">
-                                <th
-                                  scope="col"
-                                  className="sticky top-0 z-10 border-b border-line bg-surface-muted px-3 py-1.5 text-left font-medium"
-                                >
-                                  {t('settings.llm.col.name')}
+                            </>
+                          ) : null}
+                          <col style={{ width: '3.25rem' }} />
+                        </colgroup>
+                        <thead>
+                          <tr className="text-2xs text-ink-tertiary">
+                            <th scope="col" className="px-3 text-left font-medium">
+                              {t('settings.llm.col.name')}
+                            </th>
+                            <th scope="col" className="px-1.5 text-left font-medium">
+                              {t('settings.llm.col.protocol')}
+                            </th>
+                            <th scope="col" className="px-1 text-center font-medium">
+                              {t('settings.llm.col.capability')}
+                            </th>
+                            <th scope="col" className="px-1 text-right font-medium">
+                              {t('settings.llm.col.context')}
+                            </th>
+                            <th scope="col" className="px-1 text-right font-medium">
+                              {t('settings.pricing.input')}
+                            </th>
+                            <th scope="col" className="px-1 text-right font-medium">
+                              {t('settings.pricing.output')}
+                            </th>
+                            {showAdvancedColumns ? (
+                              <>
+                                <th scope="col" className="px-1 text-right font-medium">
+                                  {t('settings.pricing.cacheRead')}
                                 </th>
-                                <th
-                                  scope="col"
-                                  className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1.5 py-1.5 text-left font-medium"
-                                >
-                                  {t('settings.llm.col.protocol')}
+                                <th scope="col" className="px-1 text-right font-medium">
+                                  {t('settings.pricing.cacheWrite')}
                                 </th>
-                                <th
-                                  scope="col"
-                                  className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-center font-medium"
-                                >
-                                  {t('settings.llm.col.capability')}
-                                </th>
-                                <th
-                                  scope="col"
-                                  className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-right font-medium"
-                                >
-                                  {t('settings.llm.col.context')}
-                                </th>
-                                <th
-                                  scope="col"
-                                  className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-right font-medium"
-                                >
-                                  {t('settings.pricing.input')}
-                                </th>
-                                <th
-                                  scope="col"
-                                  className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-right font-medium"
-                                >
-                                  {t('settings.pricing.output')}
-                                </th>
-                                {showAdvancedColumns ? (
-                                  <>
-                                    <th
-                                      scope="col"
-                                      className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-right font-medium"
-                                    >
-                                      {t('settings.pricing.cacheRead')}
-                                    </th>
-                                    <th
-                                      scope="col"
-                                      className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-right font-medium"
-                                    >
-                                      {t('settings.pricing.cacheWrite')}
-                                    </th>
-                                  </>
-                                ) : null}
-                                <th
-                                  scope="col"
-                                  className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-center font-medium"
-                                >
-                                  <span className="sr-only">{t('settings.llm.col.enabled')}</span>
-                                </th>
-                              </tr>
-                            </thead>
-                            <tbody className="[&>tr:first-child]:border-t-0">
-                              {filteredChatModels.map((model) => {
+                              </>
+                            ) : null}
+                            <th scope="col" className="px-1 text-center font-medium">
+                              <span className="sr-only">{t('settings.llm.col.enabled')}</span>
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filteredChatModels.map((model) => {
                                 const price = priceOf(model);
                                 const priceDirty = Boolean(priceDraft[model.id]);
                                 const currentApi = apiOf(model);
@@ -1393,7 +1358,7 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                                   <tr
                                     key={model.id}
                                     data-testid="llm-model-row"
-                                    className="border-t border-line align-middle"
+                                    className="align-middle"
                                   >
                                     <td className="px-3 py-1.5">
                                       <div
@@ -1585,7 +1550,7 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                                 );
                               })}
                               {chatModels.length > 0 && filteredChatModels.length === 0 && !customOpen ? (
-                                <tr className="border-t border-line">
+                                <tr>
                                   <td
                                     colSpan={showAdvancedColumns ? 9 : 7}
                                     className="px-3 py-6 text-center text-xs text-ink-tertiary"
@@ -1608,7 +1573,7 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                                 <tr
                                   ref={customRowRef}
                                   data-testid="custom-model-row"
-                                  className="border-t border-accent/40 bg-accent/5 align-middle"
+                                  className="buddy-model-table-draft bg-accent/5 align-middle"
                                 >
                                   <td className="px-3 py-1.5">
                                     <div className="flex items-center gap-1.5">
@@ -1746,10 +1711,8 @@ export function LlmPage({ initialProviderId }: { initialProviderId?: string } = 
                                   <td className="px-1 py-1.5" />
                                 </tr>
                               ) : null}
-                            </tbody>
-                          </table>
-                        </div>
-                      </div>
+                        </tbody>
+                      </ModelTable>
                       <p className="mt-1.5 shrink-0 text-xs text-ink-tertiary">{t('settings.pricing.hint')}</p>
                     </div>
 

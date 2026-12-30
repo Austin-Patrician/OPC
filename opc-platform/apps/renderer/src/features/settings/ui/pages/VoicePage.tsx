@@ -12,6 +12,7 @@ import { cn } from '@/shared/lib/cn';
 import {
   buttonClass,
   KeyTag,
+  ModelTable,
   PageHeader,
   SecretField,
   Section,
@@ -593,7 +594,7 @@ export function VoicePage() {
 
                   <div>
                     <div className="mb-1.5 flex items-center justify-between gap-2">
-                      <span className="text-sm font-medium text-ink-secondary">
+                      <span id="voice-models-table-title" className="text-sm font-medium text-ink-secondary">
                         {t('settings.voice.modelsTitle')}
                       </span>
                       <div className="flex items-center gap-3">
@@ -621,47 +622,36 @@ export function VoicePage() {
                     </div>
                     {customError ? <p className="mb-2 text-xs text-danger">{customError}</p> : null}
 
-                    <div className="overflow-hidden rounded-lg border border-line">
-                      <div className="overflow-y-auto border-b border-line bg-surface-muted [scrollbar-gutter:stable]">
-                        <table className="w-full table-fixed border-collapse text-sm">
-                          <colgroup>
-                            <col />
-                            <col style={{ width: '9rem' }} />
-                            <col style={{ width: '3.25rem' }} />
-                          </colgroup>
-                          <thead>
-                            <tr className="text-2xs text-ink-tertiary">
-                              <th className="px-3 py-1.5 text-left font-medium">
-                                {t('settings.llm.col.name')}
-                              </th>
-                              <th className="px-3 py-1.5 text-left font-medium">
-                                {t('settings.voice.protocol')}
-                              </th>
-                              <th className="px-1 py-1.5 text-center font-medium">
-                                <span className="sr-only">{t('settings.voice.enabled')}</span>
-                              </th>
-                            </tr>
-                          </thead>
-                        </table>
-                      </div>
-
-                      <div
-                        data-testid="voice-model-table"
-                        className="max-h-[22rem] overflow-y-auto [scrollbar-gutter:stable]"
-                      >
-                        <table className="w-full table-fixed border-collapse text-sm">
-                          <colgroup>
-                            <col />
-                            <col style={{ width: '9rem' }} />
-                            <col style={{ width: '3.25rem' }} />
-                          </colgroup>
-                          <tbody className="[&>tr:first-child]:border-t-0">
-                            {selected.models.map((model) => (
-                              <tr
-                                key={model.id}
-                                data-testid="voice-model-row"
-                                className="border-t border-line align-middle"
-                              >
+                    <ModelTable
+                      testId="voice-model-table"
+                      ariaLabelledBy="voice-models-table-title"
+                      scrollerClassName="max-h-[22rem]"
+                    >
+                      <colgroup>
+                        <col />
+                        <col style={{ width: '9rem' }} />
+                        <col style={{ width: '3.25rem' }} />
+                      </colgroup>
+                      <thead>
+                        <tr className="text-2xs text-ink-tertiary">
+                          <th scope="col" className="px-3 text-left font-medium">
+                            {t('settings.llm.col.name')}
+                          </th>
+                          <th scope="col" className="px-3 text-left font-medium">
+                            {t('settings.voice.protocol')}
+                          </th>
+                          <th scope="col" className="px-1 text-center font-medium">
+                            <span className="sr-only">{t('settings.voice.enabled')}</span>
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {selected.models.map((model) => (
+                          <tr
+                            key={model.id}
+                            data-testid="voice-model-row"
+                            className="align-middle"
+                          >
                                 <td className="px-3 py-1.5">
                                   <div className="flex items-center gap-2">
                                     <ProviderMark providerId={selected.id} size="sm" />
@@ -717,7 +707,7 @@ export function VoicePage() {
                               <tr
                                 ref={customRowRef}
                                 data-testid="custom-voice-model-row"
-                                className="border-t border-accent/40 bg-accent/5 align-middle"
+                                className="buddy-model-table-draft bg-accent/5 align-middle"
                               >
                                 <td className="px-3 py-1.5">
                                   <div className="flex items-start gap-1.5">
@@ -782,10 +772,8 @@ export function VoicePage() {
                                 <td className="px-1 py-1.5" />
                               </tr>
                             ) : null}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
+                      </tbody>
+                    </ModelTable>
                     <p className="mt-1.5 text-xs text-ink-tertiary">{t('settings.voice.billingHint')}</p>
                     <p className="mt-1 text-xs text-ink-tertiary">{t('settings.voice.configHint')}</p>
                   </div>

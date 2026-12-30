@@ -14,6 +14,7 @@ import { cn } from '@/shared/lib/cn';
 import {
   buttonClass,
   KeyTag,
+  ModelTable,
   PageHeader,
   SecretField,
   Section,
@@ -692,7 +693,7 @@ export function ImagePage() {
 
                   <div>
                     <div className="mb-1.5 flex items-center justify-between gap-2">
-                      <span className="text-sm font-medium text-ink-secondary">
+                      <span id="image-models-table-title" className="text-sm font-medium text-ink-secondary">
                         {t('settings.image.modelsTitle')}
                       </span>
                       <div className="flex flex-wrap items-center gap-3">
@@ -762,45 +763,40 @@ export function ImagePage() {
                       </p>
                     ) : null}
 
-                    <div className="overflow-hidden rounded-lg border border-line">
-                      {/* One table in one scroller (same pattern as LlmPage): horizontal
-                          scrolling keeps the sticky header aligned when cache columns expand,
-                          and 5.75rem columns give 6-decimal prices full room without clipping. */}
-                      <div
-                        data-testid="image-model-table"
-                        className="max-h-[22rem] overflow-x-auto overflow-y-auto [scrollbar-gutter:stable]"
-                      >
-                        <table
-                          className="w-full table-fixed border-collapse text-sm"
-                          style={showAdvancedColumns ? { minWidth: '41.5rem' } : undefined}
-                        >
-                          <colgroup>
-                            <col />
-                            {priceFields.map((field) => (
-                              <col key={field} style={{ width: '5.75rem' }} />
-                            ))}
-                            <col style={{ width: '3.25rem' }} />
-                          </colgroup>
-                          <thead>
-                            <tr className="text-2xs text-ink-tertiary">
-                              <th className="sticky top-0 z-10 border-b border-line bg-surface-muted px-3 py-1.5 text-left font-medium">
-                                {t('settings.llm.col.name')}
-                              </th>
-                              {priceFields.map((field) => (
-                                <th
-                                  key={field}
-                                  className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-right font-medium"
-                                >
-                                  {t(PRICE_COL_LABEL[field])}
-                                </th>
-                              ))}
-                              <th className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-center font-medium">
-                                <span className="sr-only">{t('settings.image.enabled')}</span>
-                              </th>
-                            </tr>
-                          </thead>
-                          <tbody className="[&>tr:first-child]:border-t-0">
-                            {selected.images.map((model) => {
+                    <ModelTable
+                      testId="image-model-table"
+                      ariaLabelledBy="image-models-table-title"
+                      scrollerClassName="max-h-[22rem]"
+                      minWidth={showAdvancedColumns ? '41.5rem' : undefined}
+                    >
+                      <colgroup>
+                        <col />
+                        {priceFields.map((field) => (
+                          <col key={field} style={{ width: '5.75rem' }} />
+                        ))}
+                        <col style={{ width: '3.25rem' }} />
+                      </colgroup>
+                      <thead>
+                        <tr className="text-2xs text-ink-tertiary">
+                          <th scope="col" className="px-3 text-left font-medium">
+                            {t('settings.llm.col.name')}
+                          </th>
+                          {priceFields.map((field) => (
+                            <th
+                              key={field}
+                              scope="col"
+                              className="px-1 text-right font-medium"
+                            >
+                              {t(PRICE_COL_LABEL[field])}
+                            </th>
+                          ))}
+                          <th scope="col" className="px-1 text-center font-medium">
+                            <span className="sr-only">{t('settings.image.enabled')}</span>
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {selected.images.map((model) => {
                               const price = priceOf(model);
                               const rowPriced = Boolean(priceDraft[model.id]);
                               const rowEnabled =
@@ -810,7 +806,7 @@ export function ImagePage() {
                                 <tr
                                   key={model.id}
                                   data-testid="image-model-row"
-                                  className="border-t border-line align-middle"
+                                  className="align-middle"
                                 >
                                   <td className="px-3 py-1.5">
                                     <div className="flex items-center gap-2">
@@ -878,7 +874,7 @@ export function ImagePage() {
                               <tr
                                 ref={customRowRef}
                                 data-testid="custom-image-model-row"
-                                className="border-t border-accent/40 bg-accent/5 align-middle"
+                                className="buddy-model-table-draft bg-accent/5 align-middle"
                               >
                                 <td className="px-3 py-1.5">
                                   <div className="flex items-start gap-1.5">
@@ -960,10 +956,8 @@ export function ImagePage() {
                                 <td className="px-1 py-1.5" />
                               </tr>
                             ) : null}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
+                      </tbody>
+                    </ModelTable>
                   </div>
 
                   {models.error ? <p className="text-xs text-danger">{models.error}</p> : null}

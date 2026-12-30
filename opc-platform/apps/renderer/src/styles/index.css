@@ -156,6 +156,73 @@
   .app-drag {
     -webkit-app-region: drag;
   }
+
+  /*
+   * Scrollable model catalog tables (LLM, Image, Video, Voice, Decision).
+   * Keeps one semantic <table> inside a single scroll container so horizontal
+   * scrolling and sticky column headers stay locked in 1:1 sync without JS,
+   * while offsetting the vertical scrollbar track below <thead> and extending
+   * the header surface + divider seamlessly across the stable scrollbar gutter.
+   */
+  .buddy-model-table-scroller {
+    --buddy-table-head-h: 1.75rem;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    scroll-padding-top: var(--buddy-table-head-h);
+    background-image: linear-gradient(
+      to bottom,
+      var(--surface-muted) 0,
+      var(--surface-muted) calc(var(--buddy-table-head-h) - 1px),
+      var(--border) calc(var(--buddy-table-head-h) - 1px),
+      var(--border) var(--buddy-table-head-h),
+      transparent var(--buddy-table-head-h)
+    );
+    background-repeat: no-repeat;
+    background-size: 100% var(--buddy-table-head-h);
+  }
+
+  .buddy-model-table-scroller::-webkit-scrollbar-track:vertical {
+    margin-top: calc(var(--buddy-table-head-h) + 2px);
+    margin-bottom: 2px;
+  }
+
+  .buddy-model-table-scroller::-webkit-scrollbar-track:horizontal {
+    margin-inline: 2px;
+  }
+
+  .buddy-model-table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: separate;
+    border-spacing: 0;
+  }
+
+  .buddy-model-table thead th {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 10;
+    height: var(--buddy-table-head-h);
+    padding-block: 0;
+    line-height: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: middle;
+    background-color: var(--surface-muted);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .buddy-model-table tbody > tr > td {
+    border-top: 1px solid var(--border);
+  }
+
+  .buddy-model-table tbody > tr:first-child > td {
+    border-top: 0;
+  }
+
+  .buddy-model-table tbody > tr.buddy-model-table-draft > td {
+    border-top-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  }
 }
 
 /* The Electron client area is the one and only Buddy window surface. */

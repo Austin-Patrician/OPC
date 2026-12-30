@@ -12,6 +12,7 @@ import { cn } from '@/shared/lib/cn';
 import {
   buttonClass,
   KeyTag,
+  ModelTable,
   PageHeader,
   SecretField,
   Section,
@@ -682,7 +683,7 @@ export function VideoPage() {
 
                   <div>
                     <div className="mb-1.5 flex items-center justify-between gap-2">
-                      <span className="text-sm font-medium text-ink-secondary">
+                      <span id="video-models-table-title" className="text-sm font-medium text-ink-secondary">
                         {t('settings.video.modelsTitle')}
                       </span>
                       <div className="flex items-center gap-3">
@@ -720,49 +721,38 @@ export function VideoPage() {
                     {modelNotice ? <p className="mb-2 text-xs text-ink-tertiary">{modelNotice}</p> : null}
                     {customError ? <p className="mb-2 text-xs text-danger">{customError}</p> : null}
 
-                    <div className="overflow-hidden rounded-lg border border-line">
-                      <div className="overflow-y-auto border-b border-line bg-surface-muted [scrollbar-gutter:stable]">
-                        <table className="w-full table-fixed border-collapse text-sm">
-                          <colgroup>
-                            <col />
-                            <col style={{ width: '6.25rem' }} />
-                            <col style={{ width: '3.25rem' }} />
-                          </colgroup>
-                          <thead>
-                            <tr className="text-2xs text-ink-tertiary">
-                              <th className="px-3 py-1.5 text-left font-medium">
-                                {t('settings.llm.col.name')}
-                              </th>
-                              <th className="px-2 py-1.5 text-right font-medium">
-                                {t('settings.video.pricePerSecond')}
-                              </th>
-                              <th className="px-1 py-1.5 text-center font-medium">
-                                <span className="sr-only">{t('settings.video.enabled')}</span>
-                              </th>
-                            </tr>
-                          </thead>
-                        </table>
-                      </div>
-
-                      <div
-                        data-testid="video-model-table"
-                        className="max-h-[22rem] overflow-y-auto [scrollbar-gutter:stable]"
-                      >
-                        <table className="w-full table-fixed border-collapse text-sm">
-                          <colgroup>
-                            <col />
-                            <col style={{ width: '6.25rem' }} />
-                            <col style={{ width: '3.25rem' }} />
-                          </colgroup>
-                          <tbody className="[&>tr:first-child]:border-t-0">
-                            {selected.videos.map((model) => {
+                    <ModelTable
+                      testId="video-model-table"
+                      ariaLabelledBy="video-models-table-title"
+                      scrollerClassName="max-h-[22rem]"
+                    >
+                      <colgroup>
+                        <col />
+                        <col style={{ width: '6.25rem' }} />
+                        <col style={{ width: '3.25rem' }} />
+                      </colgroup>
+                      <thead>
+                        <tr className="text-2xs text-ink-tertiary">
+                          <th scope="col" className="px-3 text-left font-medium">
+                            {t('settings.llm.col.name')}
+                          </th>
+                          <th scope="col" className="px-2 text-right font-medium">
+                            {t('settings.video.pricePerSecond')}
+                          </th>
+                          <th scope="col" className="px-1 text-center font-medium">
+                            <span className="sr-only">{t('settings.video.enabled')}</span>
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {selected.videos.map((model) => {
                               const rate = rateOf(model);
                               const rowEdited = rateDraft[model.id] !== undefined;
                               return (
                                 <tr
                                   key={model.id}
                                   data-testid="video-model-row"
-                                  className="border-t border-line align-middle"
+                                  className="align-middle"
                                 >
                                   <td className="px-3 py-1.5">
                                     <div className="min-w-0">
@@ -820,7 +810,7 @@ export function VideoPage() {
                               <tr
                                 ref={customRowRef}
                                 data-testid="custom-video-model-row"
-                                className="border-t border-accent/40 bg-accent/5 align-middle"
+                                className="buddy-model-table-draft bg-accent/5 align-middle"
                               >
                                 <td className="px-3 py-1.5">
                                   <div className="flex items-start gap-1.5">
@@ -898,10 +888,8 @@ export function VideoPage() {
                                 <td className="px-1 py-1.5" />
                               </tr>
                             ) : null}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
+                      </tbody>
+                    </ModelTable>
                   </div>
 
                   {models.error ? <p className="text-xs text-danger">{models.error}</p> : null}

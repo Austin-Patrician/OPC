@@ -22,6 +22,7 @@ import { cn } from '@/shared/lib/cn';
 import {
   buttonClass,
   KeyTag,
+  ModelTable,
   PageHeader,
   SecretField,
   Section,
@@ -892,7 +893,7 @@ export function DecisionPage() {
 
                   <div>
                     <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-sm font-medium text-ink-secondary">
+                      <span id="decision-models-table-title" className="text-sm font-medium text-ink-secondary">
                         {t('settings.decision.modelsTitle')}
                       </span>
                       <div className="flex flex-wrap items-center gap-3">
@@ -956,83 +957,56 @@ export function DecisionPage() {
                       </p>
                     ) : null}
 
-                    <div className="overflow-hidden rounded-lg border border-line">
-                      <div
-                        tabIndex={0}
-                        role="region"
-                        aria-label={t('settings.decision.modelsTitle')}
-                        data-testid="decision-model-table"
-                        className="max-h-[22rem] overflow-auto [scrollbar-gutter:stable] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/40"
-                      >
-                        <table
-                          className="w-full table-fixed border-collapse text-sm"
-                          style={{ minWidth: showAdvancedColumns ? '49.5rem' : '40rem' }}
-                        >
-                          <colgroup>
-                            <col />
-                            <col style={{ width: '9.5rem' }} />
+                    <ModelTable
+                      testId="decision-model-table"
+                      ariaLabelledBy="decision-models-table-title"
+                      scrollerClassName="max-h-[22rem]"
+                      minWidth={showAdvancedColumns ? '49.5rem' : '40rem'}
+                    >
+                      <colgroup>
+                        <col />
+                        <col style={{ width: '9.5rem' }} />
+                        <col style={{ width: '4.75rem' }} />
+                        <col style={{ width: '4.75rem' }} />
+                        {showAdvancedColumns ? (
+                          <>
                             <col style={{ width: '4.75rem' }} />
                             <col style={{ width: '4.75rem' }} />
-                            {showAdvancedColumns ? (
-                              <>
-                                <col style={{ width: '4.75rem' }} />
-                                <col style={{ width: '4.75rem' }} />
-                              </>
-                            ) : null}
-                            <col style={{ width: '3.25rem' }} />
-                          </colgroup>
-                          <thead>
-                            <tr className="text-2xs text-ink-tertiary">
-                              <th
-                                scope="col"
-                                className="sticky top-0 z-10 border-b border-line bg-surface-muted px-3 py-1.5 text-left font-medium"
-                              >
-                                {t('settings.llm.col.name')}
+                          </>
+                        ) : null}
+                        <col style={{ width: '3.25rem' }} />
+                      </colgroup>
+                      <thead>
+                        <tr className="text-2xs text-ink-tertiary">
+                          <th scope="col" className="px-3 text-left font-medium">
+                            {t('settings.llm.col.name')}
+                          </th>
+                          <th scope="col" className="px-2 text-left font-medium">
+                            {t('settings.decision.protocol')}
+                          </th>
+                          <th scope="col" className="px-1 text-right font-medium">
+                            {t('settings.pricing.input')}
+                          </th>
+                          <th scope="col" className="px-1 text-right font-medium">
+                            {t('settings.pricing.output')}
+                          </th>
+                          {showAdvancedColumns ? (
+                            <>
+                              <th scope="col" className="px-1 text-right font-medium">
+                                {t('settings.pricing.cacheRead')}
                               </th>
-                              <th
-                                scope="col"
-                                className="sticky top-0 z-10 border-b border-line bg-surface-muted px-2 py-1.5 text-left font-medium"
-                              >
-                                {t('settings.decision.protocol')}
+                              <th scope="col" className="px-1 text-right font-medium">
+                                {t('settings.pricing.cacheWrite')}
                               </th>
-                              <th
-                                scope="col"
-                                className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-right font-medium"
-                              >
-                                {t('settings.pricing.input')}
-                              </th>
-                              <th
-                                scope="col"
-                                className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-right font-medium"
-                              >
-                                {t('settings.pricing.output')}
-                              </th>
-                              {showAdvancedColumns ? (
-                                <>
-                                  <th
-                                    scope="col"
-                                    className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-right font-medium"
-                                  >
-                                    {t('settings.pricing.cacheRead')}
-                                  </th>
-                                  <th
-                                    scope="col"
-                                    className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-right font-medium"
-                                  >
-                                    {t('settings.pricing.cacheWrite')}
-                                  </th>
-                                </>
-                              ) : null}
-                              <th
-                                scope="col"
-                                className="sticky top-0 z-10 border-b border-line bg-surface-muted px-1 py-1.5 text-center font-medium"
-                              >
-                                <span className="sr-only">{t('settings.decision.enabled')}</span>
-                              </th>
-                            </tr>
-                          </thead>
-                          <tbody className="[&>tr:first-child]:border-t-0">
-                            {selected.models.map((model) => {
+                            </>
+                          ) : null}
+                          <th scope="col" className="px-1 text-center font-medium">
+                            <span className="sr-only">{t('settings.decision.enabled')}</span>
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {selected.models.map((model) => {
                               const price = priceOf(model);
                               const priceDirty = Boolean(priceDraft[model.id]);
                               const firstStoredTier = model.tiers?.[0];
@@ -1051,7 +1025,7 @@ export function DecisionPage() {
                                     }
                                   : null;
                               return (
-                                <tr key={model.id} data-testid="decision-model-row" className="border-t border-line align-middle">
+                                <tr key={model.id} data-testid="decision-model-row" className="align-middle">
                                   <td className="px-3 py-1.5">
                                     <div className="flex items-center gap-2">
                                       <ProviderMark
@@ -1136,7 +1110,7 @@ export function DecisionPage() {
                               <tr
                                 ref={customRowRef}
                                 data-testid="custom-decision-model-row"
-                                className="border-t border-accent/40 bg-accent/5 align-middle"
+                                className="buddy-model-table-draft bg-accent/5 align-middle"
                               >
                                 <td className="px-3 py-1.5">
                                   <div className="flex items-start gap-1.5">
@@ -1213,10 +1187,8 @@ export function DecisionPage() {
                                 <td className="px-1 py-1.5" />
                               </tr>
                             ) : null}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
+                      </tbody>
+                    </ModelTable>
                     <p className="mt-1.5 text-xs text-ink-tertiary">{t('settings.decision.pricingHint')}</p>
                     <p className="mt-1 text-xs text-ink-tertiary">{t('settings.decision.configHint')}</p>
                   </div>

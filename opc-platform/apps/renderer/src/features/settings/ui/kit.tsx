@@ -1,4 +1,4 @@
-import { Children, isValidElement, useState, type KeyboardEvent } from 'react';
+import { Children, isValidElement, useState, type KeyboardEvent, type Ref } from 'react';
 import { Eye, EyeOff, Info } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { ReactNode } from 'react';
@@ -403,6 +403,50 @@ export function SecretField({
       >
         {visible ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
       </button>
+    </div>
+  );
+}
+
+export function ModelTable({
+  testId,
+  ariaLabel,
+  ariaLabelledBy,
+  scrollerRef,
+  frameClassName = '',
+  scrollerClassName = '',
+  minWidth,
+  children,
+}: {
+  testId: string;
+  ariaLabel?: string;
+  ariaLabelledBy?: string;
+  scrollerRef?: Ref<HTMLDivElement>;
+  frameClassName?: string;
+  scrollerClassName?: string;
+  minWidth?: string;
+  children: ReactNodeType;
+}) {
+  return (
+    <div className={cn('overflow-hidden rounded-lg border border-line bg-surface', frameClassName)}>
+      <div
+        ref={scrollerRef}
+        data-testid={testId}
+        tabIndex={0}
+        role="region"
+        aria-label={ariaLabel}
+        aria-labelledby={ariaLabelledBy}
+        className={cn(
+          'buddy-model-table-scroller overflow-auto focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent',
+          scrollerClassName,
+        )}
+      >
+        <table
+          className="buddy-model-table text-sm"
+          style={minWidth ? { minWidth } : undefined}
+        >
+          {children}
+        </table>
+      </div>
     </div>
   );
 }
