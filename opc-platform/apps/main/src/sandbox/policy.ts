@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-export type SandboxBackend = 'seatbelt' | 'bwrap' | 'windows-guarded' | 'none';
+export type SandboxBackend = 'seatbelt' | 'bwrap' | 'windows-restricted' | 'none';
 
 export interface SandboxPolicy {
   /** Absolute path of the task workspace: the only writable root. */
@@ -115,6 +115,28 @@ export function buildBwrapArgv(policy: SandboxPolicy, shellCommand: string): str
 
   args.push('/bin/sh', '-c', shellCommand);
   return args;
+}
+
+/**
+ * Builds argv for the Windows NT `CreateRestrictedToken(WRITE_RESTRICTED)` helper
+ * (`opc-win-sandbox.exe`). Every process in the spawned tree can write ONLY under
+ * `workspace` (plus `workspace/.tmp`).
+ */
+export function buildWindowsRestrictedArgv(
+  helperPath: string,
+  workspace: string,
+  cwd: string,
+  commandArgv: readonly string[],
+): string[] {
+  return [
+    helperPath,
+    '--workspace',
+    path.resolve(workspace),
+    '--cwd',
+    path.resolve(cwd),
+    '--',
+    ...commandArgv,
+  ];
 }
 
 /** Wraps a shell command in whatever the host can enforce. */

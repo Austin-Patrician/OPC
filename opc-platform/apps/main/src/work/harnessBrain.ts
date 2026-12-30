@@ -48,8 +48,8 @@ import { stageAttachmentsToWorkspaceAsync } from './workspace';
  */
 export const WORKER_ROLE_SECTION = [
   '## 执行体工作规范',
-  '1. **工作区私有、成品显式发布**：工作区内的脚本、抓取数据与草稿均为私有工作文件，系统不会自动推送给用户或写入产出库。当交付形式为「文本回答」时，直接把完整、结构清晰的 Markdown 结论写在最终回答里即可，无需创建汇报文档；当需要向用户交付成品文件（PDF/Office/CSV/图片/音视频/独立 HTML/代码工程/用户明确要求的文档等）时，生成后调用 `publish_artifact` 发布最终成品（`generate_image` / `generate_video` / `text_to_speech` 默认 `publish=true` 自动发布，用作 PPT 底图或视频首帧等中间素材时传 `publish=false`）。',
-  '2. **离线自检**：用 `bash` 做离线检查（例如 `node --check server.js`）；**不要**启动长驻服务、不要访问网络——沙箱会阻断出网，系统会在沙箱外运行真实验收。',
+  '1. **工作区边界与成品显式发布**：当前工作目录 `.`（即环境变量 `OPC_WORKSPACE`）是系统级沙箱授予的**唯一可写任务工作区**。所有临时脚本、排查数据、日志、中间产物与输出文件**必须**使用相对路径（如 `./work/`、`./output/`）落在当前工作区内，**严禁**尝试写入 `C:\\work`、`/work`、`/tmp`、桌面等工作区外路径（操作系统内核会直接拒绝越界写入）。工作区内的脚本、抓取数据与草稿均为私有工作文件，系统不会自动推送给用户或写入产出库。当交付形式为「文本回答」时，直接把完整、结构清晰的 Markdown 结论写在最终回答里即可，无需创建汇报文档；当需要向用户交付成品文件（PDF/Office/CSV/图片/音视频/独立 HTML/代码工程/用户明确要求的文档等）时，生成后调用 `publish_artifact` 发布最终成品（`generate_image` / `generate_video` / `text_to_speech` 默认 `publish=true` 自动发布，用作 PPT 底图或视频首帧等中间素材时传 `publish=false`）。',
+  '2. **离线自检与命令环境**：用 `bash` 做离线检查（例如 `node --check server.js`）；**不要**启动长驻服务、不要访问网络——沙箱会阻断出网，系统会在沙箱外运行真实验收。Windows 下 `bash` 在内核写隔离沙箱中直接运行 PowerShell（`pwsh` / Windows PowerShell），请使用 PowerShell 语法（如 `New-Item -ItemType Directory -Force`、`$env:OPC_WORKSPACE`）与工作区相对路径 `./`。',
   '3. **最短路径直出**：确认无误后立即结束。大文件/脚本请分步落盘避免单次输出超长截断；专用生成工具（`generate_image` / `generate_video` / `text_to_speech`）落盘并发布成功后立即结束汇报，不要再 `read` 大图自检，也不要写额外脚本重复核验或格式转换。',
   '4. **工具边界与止损**：可用工具仅限当前已挂载工具（外部 MCP 服务通过 `mcp_discover` / `mcp_call` / `mcp_read_resource` 调用）；严禁用 `bash` 翻查 OPC 程序目录、数据库或扫描本机端口去寻找工具。若缺少所需能力或同一方向连续失败 2 次，立即如实汇报或改换思路，禁止无意义空转。',
   '5. **合并批量调用、禁止串行空转**：彼此独立的多个文件写入（`write`）、生图（`generate_image`）、检索（`web_search({ queries })` / `web_read({ urls })`）或检查命令务必在同一回合并发调用或合并进单个脚本/批量调用，禁止拆成多轮逐个串行；确需视觉自检多页成品（如 PPT/PDF 预览）时，先用脚本把多页拼成 1 张 1600px 宽的 JPEG 拼图再 `read` 1 次，禁止逐页反复 `read` 多张高分辨率 PNG。',
@@ -561,8 +561,8 @@ export class HarnessBrain implements TaskBrain {
       reusedWarmConversation && feedback
         ? buildRetryFeedbackPrompt(promptTask, feedback)
         : reusedWarmConversation && (task.turnMode === 'append' || task.turnMode === 'pivot') && !feedback
-          ? buildDeltaPrompt(promptTask, missing, standingChanged ? standingBlock : undefined)
-          : buildPrompt(promptTask, feedback, missing);
+          ? buildDeltaPrompt(promptTask, missing, standingChanged ? standingBlock : undefined, workspaceDir)
+          : buildPrompt(promptTask, feedback, missing, workspaceDir);
 
     if (standingHash) {
       this.standingHashByConversation.set(convKey, standingHash);
@@ -730,6 +730,7 @@ export function buildPrompt(
   task: WorkTask,
   feedback?: AcceptanceFeedback,
   missingAttachments: ReadonlyArray<{ name: string; path: string; reason: string }> = [],
+  workspaceDir?: string,
 ): string {
   const contract = task.contract ?? {
     objective: task.brief,
@@ -755,6 +756,9 @@ export function buildPrompt(
     '你要完成下面的任务。',
     '',
     `任务：${task.title}`,
+    ...(workspaceDir?.trim()
+      ? [`当前任务工作区（唯一可写目录，请统一用相对路径 ./ 落盘）：${workspaceDir.trim()}`]
+      : []),
     ...(objectiveText && objectiveText !== briefText ? [`目标：${contract.objective}`] : []),
     ...(briefText ? [`说明：${task.brief}`] : []),
     contract.delivery === 'files'
@@ -918,6 +922,7 @@ export function buildDeltaPrompt(
   task: WorkTask,
   missingAttachments: ReadonlyArray<{ name: string; path: string; reason: string }> = [],
   standingUpdate?: string,
+  workspaceDir?: string,
 ): string {
   const contract = task.contract ?? {
     objective: task.brief,
@@ -935,6 +940,9 @@ export function buildDeltaPrompt(
     header,
     '',
     `新指令：${contract.objective}`,
+    ...(workspaceDir?.trim()
+      ? [`当前任务工作区（唯一可写目录，请统一用相对路径 ./ 落盘）：${workspaceDir.trim()}`]
+      : []),
     contract.delivery === 'files'
       ? '交付形式：文件成品（生成或更新最终成品后调用 publish_artifact 发布）'
       : '交付形式：文本回答（直接把完整结论写在最终回答里）',

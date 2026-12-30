@@ -5,7 +5,6 @@ import type {
   RuntimeSnapshot,
   RuntimeStatus,
   ShellExecutionStatus,
-  WindowsShellMode,
 } from '@opc/shared/domain';
 import type { OcrSettings } from '@opc/shared/ocr';
 
@@ -31,9 +30,8 @@ export interface OcrCardSummary {
 }
 
 export interface ShellCardSummary {
-  state: 'loading' | 'windows' | 'none' | 'sandbox';
+  state: 'loading' | 'none' | 'sandbox';
   tone: OverviewTone;
-  windowsMode: WindowsShellMode | null;
   backend: ShellExecutionStatus['sandboxBackend'] | null;
 }
 
@@ -114,30 +112,18 @@ export function summarizeOcrCard(
 
 export function summarizeShellCard(shell: ShellExecutionStatus | null): ShellCardSummary {
   if (!shell) {
-    return { state: 'loading', tone: 'gray', windowsMode: null, backend: null };
-  }
-  if (shell.sandboxBackend === 'windows-guarded') {
-    const mode = shell.settings.windowsMode;
-    const tone: OverviewTone = mode === 'safe-auto' || mode === 'ask' ? 'green' : mode === 'auto' ? 'amber' : 'gray';
-    return {
-      state: 'windows',
-      tone,
-      windowsMode: mode,
-      backend: shell.sandboxBackend,
-    };
+    return { state: 'loading', tone: 'gray', backend: null };
   }
   if (shell.sandboxBackend === 'none') {
     return {
       state: 'none',
       tone: 'amber',
-      windowsMode: null,
       backend: 'none',
     };
   }
   return {
     state: 'sandbox',
     tone: 'green',
-    windowsMode: null,
     backend: shell.sandboxBackend,
   };
 }

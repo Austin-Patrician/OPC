@@ -541,19 +541,27 @@ describe('把话插进正在跑的活', () => {
   });
 
   it('WORKER_ROLE_SECTION、buildPrompt 与 buildDeltaPrompt 清晰区分私有工作区与 publish_artifact 显式发布协议', () => {
-    expect(WORKER_ROLE_SECTION).toContain('工作区私有、成品显式发布');
+    expect(WORKER_ROLE_SECTION).toContain('工作区边界与成品显式发布');
+    expect(WORKER_ROLE_SECTION).toContain('OPC_WORKSPACE');
+    expect(WORKER_ROLE_SECTION).toContain('唯一可写任务工作区');
     expect(WORKER_ROLE_SECTION).toContain('publish_artifact');
     expect(WORKER_ROLE_SECTION).toContain('publish=false');
 
     const textPrompt = buildPrompt(
       task({
+        memoryCore: '- [铁律] 保持简洁',
         contract: {
           objective: '对比 Meta Muse 与 Buddy 的架构差异',
           delivery: 'text',
         },
       }),
+      undefined,
+      [],
+      'C:\\Users\\demo\\AppData\\Roaming\\Buddy\\workspace\\threads\\thread-1',
     );
     expect(textPrompt).toContain('交付形式：文本回答');
+    expect(textPrompt).toContain('当前任务工作区（唯一可写目录，请统一用相对路径 ./ 落盘）：C:\\Users\\demo\\AppData\\Roaming\\Buddy\\workspace\\threads\\thread-1');
+    expect(textPrompt.indexOf('用户环境、习惯与长期铁律')).toBeLessThan(textPrompt.indexOf('当前任务工作区'));
     expect(textPrompt).not.toContain('publish_artifact');
 
     const filePrompt = buildPrompt(
@@ -578,7 +586,10 @@ describe('把话插进正在跑的活', () => {
         },
       }),
       [],
+      undefined,
+      'C:\\Users\\demo\\AppData\\Roaming\\Buddy\\workspace\\threads\\thread-1',
     );
     expect(textDelta).toContain('交付形式：文本回答');
+    expect(textDelta).toContain('当前任务工作区（唯一可写目录，请统一用相对路径 ./ 落盘）：C:\\Users\\demo\\AppData\\Roaming\\Buddy\\workspace\\threads\\thread-1');
   });
 });

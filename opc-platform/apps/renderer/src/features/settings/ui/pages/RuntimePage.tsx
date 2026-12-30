@@ -7,7 +7,6 @@ import type {
   RuntimeKind,
   RuntimeProfile,
   RuntimeStatus,
-  WindowsShellMode,
 } from '@opc/shared/domain';
 import type { OcrSettings } from '@opc/shared/ocr';
 import { cn } from '@/shared/lib/cn';
@@ -217,32 +216,6 @@ export function RuntimePage() {
             <Row label={t('settings.runtime.loading')}>
               <Loader2 className="size-4 animate-spin text-ink-tertiary" />
             </Row>
-          ) : runtime.shellExecution.sandboxBackend === 'windows-guarded' ? (
-            <>
-              <Row
-                label={t('settings.runtime.shellModeLabel')}
-                hint={t('settings.runtime.shellModeHint')}
-              >
-                <Segmented<WindowsShellMode>
-                  label={t('settings.runtime.shellModeLabel')}
-                  value={runtime.shellExecution.settings.windowsMode}
-                  onChange={(windowsMode) => {
-                    if (!runtime.savingShellExecution) {
-                      void runtime.setShellExecution({ windowsMode });
-                    }
-                  }}
-                  options={[
-                    { value: 'safe-auto', label: t('settings.runtime.shellModeSafeAuto') },
-                    { value: 'ask', label: t('settings.runtime.shellModeAsk') },
-                    { value: 'auto', label: t('settings.runtime.shellModeAuto') },
-                    { value: 'disabled', label: t('settings.runtime.shellModeDisabled') },
-                  ]}
-                />
-              </Row>
-              <div className="border-t border-line px-4 py-3">
-                <Note tone="info">{t('settings.runtime.shellWindowsNote')}</Note>
-              </div>
-            </>
           ) : runtime.shellExecution.sandboxBackend === 'none' ? (
             <div className="p-4">
               <Note tone="warn">{runtime.shellExecution.sandboxDetail}</Note>

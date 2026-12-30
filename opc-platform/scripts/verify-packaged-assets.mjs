@@ -191,6 +191,17 @@ function checkSkillsAndCaches(resources) {
   return { ok: true, detail: `${skillPacks.length} skill-pack files, ${skills.length} skill files` };
 }
 
+function checkWindowsSandboxHelper(resources, platform) {
+  if (platform !== 'win32') {
+    return { ok: true, detail: `not required on ${platform}` };
+  }
+  const helperPath = join(resources, 'sandbox', 'opc-win-sandbox.exe');
+  if (!existsSync(helperPath) || statSync(helperPath).size === 0) {
+    return { ok: false, detail: 'resources/sandbox/opc-win-sandbox.exe missing or empty' };
+  }
+  return { ok: true, detail: `opc-win-sandbox.exe (${statSync(helperPath).size} bytes)` };
+}
+
 export function verifyUnpackedDirectory(targetDir, label = targetDir) {
   const found = locateUnpackedResources(targetDir, label);
   if (!found) {
@@ -203,6 +214,7 @@ export function verifyUnpackedDirectory(targetDir, label = targetDir) {
     ['OCR assets', checkOcrAssets(found.resources)],
     ['relay bundle', checkRelayBundle(found.resources)],
     ['brand icons', checkBrandIcons(found.resources, found.platform)],
+    ['windows sandbox helper', checkWindowsSandboxHelper(found.resources, found.platform)],
     ['skills & pycache filter', checkSkillsAndCaches(found.resources)],
   ];
   const failed = checks.filter(([, result]) => !result.ok);

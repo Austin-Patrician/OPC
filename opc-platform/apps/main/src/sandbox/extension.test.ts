@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { HookApi, ToolHookCall } from '@earendil-works/pi-durable';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { createSandboxExtension, type SandboxExtensionOptions } from './extension';
 import { registerSandboxWorkspace } from './workspaces';
 
@@ -70,56 +70,31 @@ describe('createSandboxExtension', () => {
     expect(beforeTool(makeCall('7', 'write', { path: 'output.docx', content: 'ok' }), api, {})).toBeUndefined();
   });
 
-  it('enforces Windows shell policy modes: disabled, auto, and ask approval gate', () => {
-    const { workspace, skillDir } = setupWorkspace();
+  it('allows bash and powershell directly under windows-restricted (enforced by OpcExecutionEnv) and blocks when backend is none', () => {
+    const { workspace } = setupWorkspace();
     const convId = `conv-win-${Date.now()}`;
     registerSandboxWorkspace(convId, workspace);
     const api = { conversationId: convId } as unknown as HookApi;
-    const winBackend = { backend: 'windows-guarded' as const, detail: 'test', supported: true };
 
-    const disabledHook = hookOf({
-      backend: winBackend,
-      readOnlyRoots: () => [skillDir],
-      windowsShellMode: () => 'disabled',
+    const restrictedHook = hookOf({
+      backend: { backend: 'windows-restricted', detail: 'test', supported: true },
     });
     expect(
-      disabledHook(makeCall('1', 'bash', { command: 'python scripts/build.py inputs/resume.pdf' }), api, {})?.block,
-    ).toContain('禁用');
+      restrictedHook(makeCall('1', 'bash', { command: 'python scripts/build.py' }), api, {}),
+    ).toBeUndefined();
+    expect(
+      restrictedHook(makeCall('2', 'powershell', { command: 'Get-Process' }), api, {}),
+    ).toBeUndefined();
+    expect(
+      restrictedHook(makeCall('3', 'bash', { command: '' }), api, {})?.block,
+    ).toContain('缺少 command 参数');
 
-    const authorizeSpy = vi.fn(() => true);
-    const autoHook = hookOf({
-      backend: winBackend,
-      windowsShellMode: () => 'auto',
-      authorizeShell: authorizeSpy,
+    const failClosedHook = hookOf({
+      backend: { backend: 'none', detail: '未找到 Windows 沙箱执行器', supported: false },
     });
-    expect(autoHook(makeCall('2', 'bash', { command: 'python scripts/build.py' }), api, {})).toBeUndefined();
-    expect(authorizeSpy).not.toHaveBeenCalled();
-
-    let allowed = false;
-    const askAuth = vi.fn(() => allowed);
-    const askHook = hookOf({
-      backend: winBackend,
-      windowsShellMode: () => 'ask',
-      authorizeShell: askAuth,
-    });
-    expect(askHook(makeCall('3', 'bash', { command: 'python scripts/build.py' }), api, {})?.block).toContain('审批');
-    expect(askAuth).toHaveBeenCalledTimes(1);
-
-    allowed = true;
-    expect(askHook(makeCall('4', 'bash', { command: 'python scripts/build.py' }), api, {})).toBeUndefined();
-    expect(askAuth).toHaveBeenCalledTimes(2);
-
-    // safe-auto auto-allows safe workspace commands without approval, while prompting on risky/out-of-workspace commands
-    const safeAutoAuth = vi.fn(() => false);
-    const safeAutoHook = hookOf({
-      backend: winBackend,
-      windowsShellMode: () => 'safe-auto',
-      authorizeShell: safeAutoAuth,
-    });
-    expect(safeAutoHook(makeCall('5', 'bash', { command: 'python scripts/build.py inputs/data.csv' }), api, {})).toBeUndefined();
-    expect(safeAutoAuth).not.toHaveBeenCalled();
-    expect(safeAutoHook(makeCall('6', 'bash', { command: 'rm -rf C:\\Windows\\Temp\\x' }), api, {})?.block).toContain('审批');
-    expect(safeAutoAuth).toHaveBeenCalledTimes(1);
+    expect(
+      failClosedHook(makeCall('4', 'bash', { command: 'echo hi' }), api, {})?.block,
+    ).toContain('沙箱不可用');
   });
 
   it('isolates workspaces by scopeKey when concurrent Workers share the same numeric conversationId', () => {
@@ -140,28 +115,5 @@ describe('createSandboxExtension', () => {
 
     expect(hookSecond(makeCall('3', 'read', { path: path.join(second.workspace, 'only-second.txt') }), api, {})).toBeUndefined();
     expect(hookSecond(makeCall('4', 'read', { path: path.join(first.workspace, 'only-first.txt') }), api, {})?.block).toContain('拒绝越界访问');
-  });
-
-  it('supports async authorizeShell in-tool approval fast-path on Windows', async () => {
-    const { workspace } = setupWorkspace();
-    const convId = `conv-win-async-${Date.now()}`;
-    registerSandboxWorkspace(convId, workspace);
-    const api = { conversationId: convId } as unknown as HookApi;
-    const winBackend = { backend: 'windows-guarded' as const, detail: 'test', supported: true };
-
-    const allowHook = hookOf({
-      backend: winBackend,
-      windowsShellMode: () => 'ask',
-      authorizeShell: async () => true,
-    });
-    expect(await allowHook(makeCall('1', 'bash', { command: 'node -v' }), api, {})).toBeUndefined();
-
-    const denyHook = hookOf({
-      backend: winBackend,
-      windowsShellMode: () => 'ask',
-      authorizeShell: async () => false,
-    });
-    const denied = await denyHook(makeCall('2', 'bash', { command: 'node -v' }), api, {});
-    expect(denied?.block).toContain('用户拒绝');
   });
 });

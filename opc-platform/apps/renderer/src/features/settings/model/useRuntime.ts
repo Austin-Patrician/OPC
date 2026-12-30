@@ -5,7 +5,6 @@ import type {
   RuntimeKind,
   RuntimeProfileDraft,
   RuntimeSnapshot,
-  ShellExecutionSettings,
   ShellExecutionStatus,
 } from '@opc/shared/domain';
 import type { OcrSettings } from '@opc/shared/ocr';
@@ -21,9 +20,8 @@ interface RuntimeViewState {
   ocr: OcrSettings | null;
   /** A switch or segmented control is being written back. */
   savingOcr: boolean;
-  /** Host sandbox and Windows shell execution policy. */
+  /** Host OS sandbox status. */
   shellExecution: ShellExecutionStatus | null;
-  savingShellExecution: boolean;
   error: string | null;
 }
 
@@ -49,7 +47,6 @@ export function useRuntime() {
     ocr: null,
     savingOcr: false,
     shellExecution: null,
-    savingShellExecution: false,
     error: null,
   });
 
@@ -147,18 +144,6 @@ export function useRuntime() {
           return saved;
         } finally {
           setState((previous) => ({ ...previous, savingOcr: false }));
-        }
-      }),
-    setShellExecution: (next: ShellExecutionSettings) =>
-      run(async () => {
-        if (!bridge?.setShellExecution) return undefined;
-        setState((previous) => ({ ...previous, savingShellExecution: true }));
-        try {
-          const saved = await bridge.setShellExecution(next);
-          setState((previous) => ({ ...previous, shellExecution: saved }));
-          return saved;
-        } finally {
-          setState((previous) => ({ ...previous, savingShellExecution: false }));
         }
       }),
     setActive: (kind: RuntimeKind, profileId: string | null) =>

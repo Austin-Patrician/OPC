@@ -18,7 +18,6 @@ describe('remote-protocol capabilities allowlist', () => {
       'window.close',
       'buddy.syncState',
       'runtime.chooseBinary',
-      'runtime.setShellExecution',
       'desktop.capturePreview',
       'remote.approvePairing',
       'remote.revokeDevice',

@@ -2308,16 +2308,9 @@ export interface RouterContextStats {
   compacting: boolean;
 }
 
-export type WindowsShellMode = 'safe-auto' | 'ask' | 'auto' | 'disabled';
-
-export interface ShellExecutionSettings {
-  windowsMode: WindowsShellMode;
-}
-
 export interface ShellExecutionStatus {
-  settings: ShellExecutionSettings;
   platform: string;
-  sandboxBackend: 'seatbelt' | 'bwrap' | 'windows-guarded' | 'none';
+  sandboxBackend: 'seatbelt' | 'bwrap' | 'windows-restricted' | 'none';
   sandboxDetail: string;
 }
 

@@ -85,7 +85,9 @@ describe('verifyUnpackedDirectory', () => {
 
     const winRoot = makeTempDir('buddy-win-');
     writeFixtureFile(winRoot, 'Buddy.exe', 'mz');
-    populateCompleteResources(path.join(winRoot, 'resources'));
+    const winResources = path.join(winRoot, 'resources');
+    populateCompleteResources(winResources);
+    writeFixtureFile(winResources, 'sandbox/opc-win-sandbox.exe', 'mz');
     const winResult = verifyUnpackedDirectory(winRoot);
     expect(winResult.found.platform).toBe('win32');
     expect(winResult.failed).toHaveLength(0);
@@ -118,6 +120,12 @@ describe('verifyUnpackedDirectory', () => {
       'OCR assets',
       'skills & pycache filter',
     ]);
+
+    const winMissingSandbox = makeTempDir('buddy-win-nosb-');
+    writeFixtureFile(winMissingSandbox, 'Buddy.exe', 'mz');
+    populateCompleteResources(path.join(winMissingSandbox, 'resources'));
+    const winMissingResult = verifyUnpackedDirectory(winMissingSandbox);
+    expect(winMissingResult.failed.map(([name]) => name)).toEqual(['windows sandbox helper']);
   });
 });
 

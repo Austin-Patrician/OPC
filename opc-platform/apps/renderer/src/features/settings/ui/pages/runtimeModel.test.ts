@@ -101,26 +101,25 @@ describe('runtimeModel', () => {
     });
   });
 
-  it('summarizes Shell execution modes across Windows, OS sandbox, and unguarded host', () => {
+  it('summarizes Shell execution sandbox states across Windows, macOS, Linux, and unavailable hosts', () => {
     const base: ShellExecutionStatus = {
-      settings: { windowsMode: 'ask' },
       platform: 'win32',
-      sandboxBackend: 'windows-guarded',
-      sandboxDetail: 'guarded',
+      sandboxBackend: 'windows-restricted',
+      sandboxDetail: 'Windows 内核受限令牌写隔离 · opc-win-sandbox.exe',
     };
 
     expect(summarizeShellCard(null).state).toBe('loading');
     expect(summarizeShellCard(base)).toMatchObject({
-      state: 'windows',
+      state: 'sandbox',
       tone: 'green',
-      windowsMode: 'ask',
+      backend: 'windows-restricted',
     });
-    expect(
-      summarizeShellCard({ ...base, settings: { windowsMode: 'auto' } }),
-    ).toMatchObject({ state: 'windows', tone: 'amber', windowsMode: 'auto' });
     expect(
       summarizeShellCard({ ...base, platform: 'darwin', sandboxBackend: 'seatbelt' }),
     ).toMatchObject({ state: 'sandbox', tone: 'green', backend: 'seatbelt' });
+    expect(
+      summarizeShellCard({ ...base, platform: 'linux', sandboxBackend: 'bwrap' }),
+    ).toMatchObject({ state: 'sandbox', tone: 'green', backend: 'bwrap' });
     expect(
       summarizeShellCard({ ...base, platform: 'linux', sandboxBackend: 'none' }),
     ).toMatchObject({ state: 'none', tone: 'amber', backend: 'none' });

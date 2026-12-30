@@ -5,7 +5,7 @@ export type RemoteCapabilityTier = 'standard';
  *
  * Security invariant: desktop-local / secret-exposing methods such as
  * `models:getKey`, `app:openLocalPath`, `app:revealLocalPath`, `window:*`,
- * `buddy:*`, `runtime:chooseBinary`, `shellExecution:set`, and direct browser
+ * `buddy:*`, `runtime:chooseBinary`, and direct browser
  * CDP takeover are NEVER listed here.
  */
 export const REMOTE_STANDARD_METHODS = [

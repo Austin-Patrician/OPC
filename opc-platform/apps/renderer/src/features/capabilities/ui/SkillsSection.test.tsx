@@ -15,8 +15,8 @@ const mockPacks: SkillPackCatalogView = {
     venvDir: '/tmp/venv',
     packages: [],
     installedPackages: {},
-    sandboxBackend: 'windows-guarded',
-    sandboxDetail: 'guarded',
+    sandboxBackend: 'windows-restricted',
+    sandboxDetail: 'Windows 内核受限令牌写隔离 · opc-win-sandbox.exe',
   },
   packs: [
     {

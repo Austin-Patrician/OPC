@@ -127,9 +127,6 @@ const PROBES: Probe[] = [
       if (status.backend === 'none') {
         return { status: 'skipped', detail: `${status.detail} · 工具执行会被拒绝` };
       }
-      if (status.backend === 'windows-guarded') {
-        return { status: 'ok', detail: status.detail };
-      }
       const result = await selfTest(path.join(appPaths.workspaceDir, '_sandbox_probe'));
       return {
         status: result.ok ? 'ok' : 'failed',

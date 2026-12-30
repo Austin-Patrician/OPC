@@ -13,9 +13,10 @@
     "node": ">=22.19.0"
   },
   "scripts": {
-    "dev": "electron-vite dev",
-    "prebuild": "node scripts/fetch-ocr-assets.mjs --check && node scripts/build-relay-bundle.mjs",
+    "dev": "node scripts/build-win-sandbox.mjs && electron-vite dev",
+    "prebuild": "node scripts/fetch-ocr-assets.mjs --check && node scripts/build-relay-bundle.mjs && node scripts/build-win-sandbox.mjs",
     "build": "electron-vite build",
+    "sandbox:build": "node scripts/build-win-sandbox.mjs",
     "ocr:assets": "node scripts/fetch-ocr-assets.mjs",
     "relay:bundle": "node scripts/build-relay-bundle.mjs",
     "start": "electron-vite preview",

@@ -27,6 +27,6 @@ Windows 常有 C 盘、D 盘等多个盘符。系统盘总览展示全盘情况�
 - `C:\Windows\SoftwareDistribution\Download`：Windows 更新安装包缓存，**不手删**，建议用 Windows 自带 `cleanmgr`（磁盘清理 → 清理系统文件 → Windows 更新清理）。
 - **Buddy 自身工作区与隐私数据库**：`%APPDATA%\Buddy` 及其子目录严禁列为可清理目录。
 
-## 回收站安全机制（Plan A）
+## 内核只读边界与可逆回收站脚本
 
-Windows 下只有用户明确点名绿灯安全目录、并经过 Buddy 终端确认卡批准后，才使用 `scripts/safe_trash_win.py` 调用系统 `SHFileOperationW`（`FOF_ALLOWUNDO`）送入回收站。脚本会自动拒绝驱动器根目录、Windows 系统目录、Program Files、符号链接/Junction 联接点与常见密钥目录。
+Windows 下 Buddy 通过操作系统内核级写隔离沙箱保护工作区外所有目录，执行体仅可只读扫描，不能直接删改 C 盘或用户目录中的文件。当用户明确点名需要清理 🟢 绿灯安全目录时，可用 `scripts/safe_trash_win.py --dry-run` 校验路径不落入驱动器根目录、Windows 系统目录、Program Files、符号链接/Junction 联接点或常见密钥目录，随后导出可读的 PowerShell 可逆回收站脚本到 `./output/` 交由用户在本地终端复核执行。

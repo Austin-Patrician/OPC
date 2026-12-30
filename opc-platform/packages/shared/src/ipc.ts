@@ -58,7 +58,6 @@ import type {
   RuntimeProfileDraft,
   RuntimeSnapshot,
   RuntimeState,
-  ShellExecutionSettings,
   ShellExecutionStatus,
   ApprovalPermitScope,
   SpeechStreamEvent,
@@ -418,7 +417,6 @@ export const IPC = {
     ocr: "runtime:ocr",
     setOcr: "runtime:setOcr",
     shellExecution: "runtime:shellExecution",
-    setShellExecution: "runtime:setShellExecution",
   },
   company: {
     get: "company:get",
@@ -1036,7 +1034,7 @@ export interface SkillPackEnvStatus {
   packages: string[];
   installedPackages: Record<string, string>;
   diskUsageBytes?: number;
-  sandboxBackend: "seatbelt" | "bwrap" | "windows-guarded" | "none";
+  sandboxBackend: "seatbelt" | "bwrap" | "windows-restricted" | "none";
   sandboxDetail: string;
   error?: string;
 }
@@ -1518,9 +1516,8 @@ export interface RuntimeBridge {
   /** On/off and output shape for `ocr_image`; applies to the next call. */
   ocr(): Promise<OcrSettings>;
   setOcr(next: OcrSettings): Promise<OcrSettings>;
-  /** Command execution policy (Windows approval/auto/disabled + host sandbox status). */
+  /** Host OS sandbox status (seatbelt / bwrap / windows-restricted / none). */
   shellExecution(): Promise<ShellExecutionStatus>;
-  setShellExecution(next: ShellExecutionSettings): Promise<ShellExecutionStatus>;
 }
 
 /**

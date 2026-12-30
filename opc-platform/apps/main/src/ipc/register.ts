@@ -34,7 +34,6 @@ import type {
   ModelRef,
   ProviderDraft,
   RuntimeProfileDraft,
-  ShellExecutionSettings,
   ShellExecutionStatus,
   BillingSettingsPatch,
   TriagePolicyPatch,
@@ -75,6 +74,7 @@ import {
 } from "../system/localPathActions";
 import type { ChatService } from "../chat/chatService";
 import { runDiagnostics } from "../diagnostics/report";
+import { detectBackend } from "../sandbox/detect";
 import type { OcrSettings } from "@opc/shared/ocr";
 import type { FactService } from "../memory/factService";
 import type { TriagePolicyStore } from "../router/triagePolicy";
@@ -187,11 +187,6 @@ interface RegisterOptions {
     get: () => OcrSettings;
     set: (next: OcrSettings) => OcrSettings;
   };
-  /** 终端命令执行权限与沙箱状态。 */
-  shellExecution?: {
-    status: () => ShellExecutionStatus;
-    set: (next: ShellExecutionSettings) => ShellExecutionSettings;
-  };
   /** 计费口径：定价策略、展示币种、手工汇率（设置 → 通用 → 计费）。 */
   billingSettings: BillingSettingsService;
   usage: UsageRepository;
@@ -271,7 +266,6 @@ export function registerIpc({
   runtime,
   bundled,
   ocrSettings,
-  shellExecution,
   billingSettings,
   usage,
   piExtensions,
@@ -700,26 +694,13 @@ export function registerIpc({
     });
   });
 
-  ipcMain.handle(IPC.runtime.shellExecution, () => {
-    if (!shellExecution) throw new Error("runtime:shellExecution 未初始化");
-    return shellExecution.status();
-  });
-
-  ipcMain.handle(IPC.runtime.setShellExecution, (_event, next: unknown) => {
-    if (!shellExecution) throw new Error("runtime:setShellExecution 未初始化");
-    if (!next || typeof next !== "object")
-      throw new Error("runtime:setShellExecution 参数非法");
-    const raw = next as { windowsMode?: unknown };
-    if (
-      raw.windowsMode !== 'safe-auto' &&
-      raw.windowsMode !== 'ask' &&
-      raw.windowsMode !== 'auto' &&
-      raw.windowsMode !== 'disabled'
-    ) {
-      throw new Error("runtime:setShellExecution windowsMode 非法");
-    }
-    shellExecution.set({ windowsMode: raw.windowsMode });
-    return shellExecution.status();
+  ipcMain.handle(IPC.runtime.shellExecution, (): ShellExecutionStatus => {
+    const sandbox = detectBackend();
+    return {
+      platform: process.platform,
+      sandboxBackend: sandbox.backend,
+      sandboxDetail: sandbox.detail,
+    };
   });
 
   ipcMain.handle(IPC.company.get, () => company.get());

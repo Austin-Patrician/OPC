@@ -1,8 +1,6 @@
 import { defineExtension, hook, ToolTask } from '@earendil-works/pi-durable';
-import type { WindowsShellMode } from '@opc/shared/domain';
 import { buildPolicy, defaultDeniedRoots, detectBackend, type SandboxStatus } from './detect';
 import { isInside, resolveRealPathOrAncestor, resolveToolPath } from './policy';
-import { classifyWindowsShellCommand } from './windowsCommandPolicy';
 import { sandboxedShellCommand, workspaceOf } from './workspaces';
 
 const WRITE_PATH_TOOLS = new Set(['write', 'edit']);
@@ -13,21 +11,6 @@ export interface SandboxExtensionOptions {
   /** Isolates `conversationId` workspace lookups per worker/runtime SQLite file. */
   scopeKey?: string;
   readOnlyRoots?: () => readonly string[];
-  /** Windows shell execution policy; defaults to `'ask'` when omitted. */
-  windowsShellMode?: () => WindowsShellMode;
-  /**
-   * Authorizes a shell command when `windowsShellMode()` is `'ask'`.
-   * Return `true` (or resolve `true`) to allow; return `false` (or resolve `false`)
-   * to block the tool call. Returning a Promise suspends the tool in-place until
-   * the user responds to the approval card (avoiding extra Worker LLM rounds).
-   */
-  authorizeShell?: (input: {
-    conversationId: unknown;
-    tool: 'bash';
-    command: string;
-    cwd: string;
-    signal?: AbortSignal;
-  }) => boolean | Promise<boolean>;
   /** Optional backend override for deterministic unit testing across platforms. */
   backend?: SandboxStatus;
 }
@@ -66,7 +49,7 @@ function isReadablePath(
  *   - `write` / `edit` may not leave the conversation's workspace;
  *   - `read` allows the workspace (including `inputs/` copies) and non-denied `readOnlyRoots`;
  *   - `bash` / `powershell` run under `sandbox-exec` (macOS), `bwrap` (Linux), or
- *     user-configured approval/auto/disabled policy on Windows (`windows-guarded`).
+ *     Win32 `CreateRestrictedToken(WRITE_RESTRICTED)` (`windows-restricted`, enforced in `OpcExecutionEnv`).
  */
 export function createSandboxExtension(options: SandboxExtensionOptions = {}) {
   const status = options.backend ?? detectBackend();
@@ -76,7 +59,7 @@ export function createSandboxExtension(options: SandboxExtensionOptions = {}) {
     name: 'opc.sandbox',
     hooks: [
       hook(ToolTask, {
-        beforeTool: (call, api, context) => {
+        beforeTool: (call, api) => {
           if (!enforce) return undefined;
 
           const workspace = workspaceOf(api.conversationId, options.scopeKey);
@@ -114,41 +97,10 @@ export function createSandboxExtension(options: SandboxExtensionOptions = {}) {
             const command = typeof args.command === 'string' ? args.command : '';
             if (!command) return { block: '拒绝：缺少 command 参数' };
 
-            if (status.backend === 'windows-guarded') {
-              const mode = options.windowsShellMode?.() ?? 'safe-auto';
-              if (mode === 'disabled') {
-                return { block: '终端命令执行已在「设置 → 运行时」中禁用。' };
-              }
-              const needsApproval =
-                mode === 'ask' ||
-                (mode === 'safe-auto' && !classifyWindowsShellCommand(command, workspace).safe);
-              if (needsApproval && options.authorizeShell) {
-                const signal = (context as { abortSignal?: AbortSignal } | undefined)?.abortSignal;
-                const verdict = options.authorizeShell({
-                  conversationId: api.conversationId,
-                  tool: 'bash',
-                  command,
-                  cwd: workspace,
-                  ...(signal ? { signal } : {}),
-                });
-                if (typeof verdict === 'boolean') {
-                  if (!verdict) {
-                    return {
-                      block:
-                        '当前模式需要审批该终端命令，已向用户弹出执行确认卡片：请暂停等待用户批准，不要换路绕过或重复请求同一命令。',
-                    };
-                  }
-                  return undefined;
-                }
-                return verdict.then((allowed) =>
-                  allowed
-                    ? undefined
-                    : {
-                        block:
-                          '用户拒绝执行该终端命令，请尊重用户决定，不要换路绕过或重复请求同一命令。',
-                      },
-                );
-              }
+            // On Windows, `OpcExecutionEnv` wraps every shell invocation in
+            // `opc-win-sandbox.exe --workspace <ws> --cwd <cwd> -- ...` at the OS layer,
+            // so both `bash` and `powershell` execute directly inside the restricted token.
+            if (status.backend === 'windows-restricted') {
               return undefined;
             }
 

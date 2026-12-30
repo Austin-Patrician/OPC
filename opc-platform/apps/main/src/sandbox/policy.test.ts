@@ -1,7 +1,13 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { detectBackend } from './detect';
-import { buildSeatbeltProfile, isInside, resolveToolPath, wrapCommand } from './policy';
+import { defaultDeniedRoots, detectBackend } from './detect';
+import {
+  buildSeatbeltProfile,
+  buildWindowsRestrictedArgv,
+  isInside,
+  resolveToolPath,
+  wrapCommand,
+} from './policy';
 import { sandboxedShellCommand } from './workspaces';
 
 const workspace = path.resolve('/tmp/opc-workspace');
@@ -87,6 +93,28 @@ describe('wrapCommand', () => {
   });
 });
 
+describe('buildWindowsRestrictedArgv', () => {
+  it('constructs exact launcher argv with resolved workspace and cwd', () => {
+    const argv = buildWindowsRestrictedArgv(
+      'C:\\App\\resources\\sandbox\\opc-win-sandbox.exe',
+      workspace,
+      path.join(workspace, 'sub'),
+      ['python', 'script.py', '--flag'],
+    );
+    expect(argv).toEqual([
+      'C:\\App\\resources\\sandbox\\opc-win-sandbox.exe',
+      '--workspace',
+      path.resolve(workspace),
+      '--cwd',
+      path.resolve(workspace, 'sub'),
+      '--',
+      'python',
+      'script.py',
+      '--flag',
+    ]);
+  });
+});
+
 describe('sandboxedShellCommand', () => {
   it('passes the shell command once, without leaving literal quote characters', () => {
     const command = sandboxedShellCommand('bwrap', policy, 'echo hi');
@@ -103,12 +131,28 @@ describe('sandboxedShellCommand', () => {
 });
 
 describe('Windows execution backend & path matching', () => {
-  it.skipIf(process.platform !== 'win32')('reports windows-guarded backend on Windows', () => {
-    expect(detectBackend()).toMatchObject({ backend: 'windows-guarded', supported: true });
-  });
+  it.skipIf(process.platform !== 'win32')(
+    'reports windows-restricted backend on Windows when opc-win-sandbox.exe is built',
+    () => {
+      expect(detectBackend()).toMatchObject({ backend: 'windows-restricted', supported: true });
+    },
+  );
 
-  it.skipIf(process.platform !== 'win32')('matches Windows drive letters case-insensitively in isInside', () => {
-    expect(isInside('D:\\Workspaces\\task-1', 'd:\\workspaces\\task-1\\out.pdf')).toBe(true);
-    expect(isInside('D:\\', 'd:\\temp\\a.txt')).toBe(true);
-  });
+  it.skipIf(process.platform !== 'win32')(
+    'protects Buddy company.db and agents state in defaultDeniedRoots',
+    () => {
+      const denied = defaultDeniedRoots().map((entry) => entry.toLowerCase());
+      expect(denied.some((entry) => entry.endsWith('\\buddy\\company.db'))).toBe(true);
+      expect(denied.some((entry) => entry.endsWith('\\buddy\\agents'))).toBe(true);
+      expect(denied.some((entry) => entry.endsWith('\\buddy\\opc.sqlite'))).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform !== 'win32')(
+    'matches Windows drive letters case-insensitively in isInside',
+    () => {
+      expect(isInside('D:\\Workspaces\\task-1', 'd:\\workspaces\\task-1\\out.pdf')).toBe(true);
+      expect(isInside('D:\\', 'd:\\temp\\a.txt')).toBe(true);
+    },
+  );
 });

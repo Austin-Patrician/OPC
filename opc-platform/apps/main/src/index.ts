@@ -51,7 +51,6 @@ import {
 import { RuntimeService } from './runtime/service';
 import { inspectOcrRuntime, resolveOcrAssetsDir } from './ocr/assets';
 import { OcrSettingsStore } from './ocr/settings';
-import { ShellExecutionSettingsStore } from './sandbox/settings';
 import { handleChatMediaProtocol } from './chat/mediaProtocol';
 import { handleWallpaperProtocol } from './appearance/wallpaperProtocol';
 import { WallpaperService } from './appearance/wallpaperService';
@@ -760,7 +759,6 @@ async function bootstrap(): Promise<void> {
 
   const ocrSettings = new OcrSettingsStore(db);
   const ocr = ensureOcr(ocrSettings);
-  const shellExecutionSettings = new ShellExecutionSettingsStore(db);
   // 计费口径：定价策略 + 展示币种 + 手工汇率。汇率只影响渲染，不写进账本。
   // Pi extensions on this machine (`~/.pi/agent/extensions`). Scanning is free;
   // only the ones you turned on are imported.
@@ -844,7 +842,6 @@ async function bootstrap(): Promise<void> {
       const conversationId = chat?.ensureAssistant();
       if (conversationId) chat?.setActivity(conversationId, 'thinking');
     },
-    shellExecution: shellExecutionSettings,
     mcp: readMcp,
     modelConfig,
     assistantTools,
@@ -1606,7 +1603,6 @@ async function bootstrap(): Promise<void> {
     // rather than a stored preference.
     bundled: { inspect: async () => [await inspectOcrRuntime(ocrAssetsDir())] },
     ocrSettings,
-    shellExecution: shellExecutionSettings,
     billingSettings,
     usage,
     auth: new AuthService(() => modelConfig.runtime.createModels(), credentialStore, {

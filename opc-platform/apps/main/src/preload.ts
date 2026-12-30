@@ -66,7 +66,6 @@ import type {
   RuntimeProfileDraft,
   RuntimeSnapshot,
   RuntimeState,
-  ShellExecutionSettings,
   ShellExecutionStatus,
   SpeechStreamEvent,
   SpeechStreamStartInput,
@@ -191,8 +190,6 @@ const bridge: OpcBridge = {
       ipcRenderer.invoke(IPC.runtime.setOcr, next) as Promise<OcrSettings>,
     shellExecution: () =>
       ipcRenderer.invoke(IPC.runtime.shellExecution) as Promise<ShellExecutionStatus>,
-    setShellExecution: (next: ShellExecutionSettings) =>
-      ipcRenderer.invoke(IPC.runtime.setShellExecution, next) as Promise<ShellExecutionStatus>,
   },
   company: {
     get: () => ipcRenderer.invoke(IPC.company.get) as Promise<CompanyProfile>,

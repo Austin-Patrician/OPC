@@ -35,9 +35,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createSandboxExtension } from '../sandbox/extension';
+import { resolveWindowsSandboxHelperPath } from '../sandbox/detect';
 import { revokeMediaForFile } from '../chat/mediaProtocol';
 import { OpcExecutionEnv } from '../sandbox/executionEnv';
-import type { ShellExecutionSettingsStore } from '../sandbox/settings';
 import type { CompanyDatabase } from '../data/companyDatabase';
 import type { UsageRepository } from '../data/usageRepository';
 import type { FaultSink } from '../data/systemEventRepository';
@@ -349,7 +349,6 @@ export interface WorkServiceDeps {
     mcp?: McpApprovalMetadata;
   }) => void;
   onApprovalResolved?: (reportId: string, state: 'allowed' | 'denied') => void;
-  shellExecution?: ShellExecutionSettingsStore;
   modelConfig?: ModelConfigService;
   images?: ImageService;
   videos?: VideoService;
@@ -1960,9 +1959,6 @@ export class WorkService {
         return;
       }
       this.repository.grantMcpPermit(targetTaskId, tool);
-      if (scope === 'always' && tool === 'bash') {
-        this.deps.shellExecution?.set({ windowsMode: 'auto' });
-      }
     };
     if (report.readAt !== null) {
       // A card can outlive the report resolution (for example after a renderer
@@ -3401,12 +3397,6 @@ export class WorkService {
 
     // Coding tools first (sorted deterministically for byte-identical Layer 0 KV prefix);
     // the sandbox is installed right after so `beforeTool` is the single choke point for path policy.
-    const personId = subject.ownerId ?? subject.id;
-    const fallbackTask = () => {
-      const active = this.activeTasksByHarness.get(scopeKey);
-      if (active && active.size === 1) return active.values().next().value;
-      return currentTaskIdFor(scopeKey, personId);
-    };
     const essentialSlots = slots
       .filter((slot) => slot.essential)
       .sort((left, right) => left.name.localeCompare(right.name));
@@ -3415,18 +3405,6 @@ export class WorkService {
       createSandboxExtension({
         scopeKey,
         readOnlyRoots: () => this.runtime.sandboxRoots(),
-        windowsShellMode: () => this.deps.shellExecution?.get().windowsMode ?? 'safe-auto',
-        authorizeShell: ({ conversationId, tool, command, cwd, signal }) => {
-          const taskId = resolveTaskIdForConversation(scopeKey, conversationId, fallbackTask);
-          if (!taskId) return true;
-          return this.requestToolApproval({
-            taskId,
-            tool,
-            title: '在工作区执行终端命令',
-            shell: { command, cwd },
-            ...(signal ? { signal } : {}),
-          });
-        },
       }),
     );
     const optionalSlots = slots
@@ -4259,9 +4237,24 @@ export class WorkService {
       this.executionEnvCache.set(resolved, cached);
       return cached;
     }
+    const winHelper =
+      process.platform === 'win32' && process.env.OPC_SANDBOX !== 'off'
+        ? resolveWindowsSandboxHelperPath()
+        : null;
     const created = new OpcExecutionEnv({
       cwd: resolved,
-      shellEnv: this.runtime.envFor(),
+      shellEnv: {
+        ...this.runtime.envFor(),
+        OPC_WORKSPACE: resolved,
+      },
+      ...(winHelper
+        ? {
+            windowsSandbox: {
+              helperPath: winHelper,
+              workspaceDir: resolved,
+            },
+          }
+        : {}),
     });
     this.executionEnvCache.set(resolved, created);
     while (this.executionEnvCache.size > WorkService.MAX_EXECUTION_ENV_CACHE) {
