@@ -73,7 +73,11 @@ class RouterSqliteDatabase implements SqliteDatabase {
         try {
           this.database.exec('ROLLBACK');
         } catch (rollbackError) {
-          throw new AggregateError([error, rollbackError], 'SQLite transaction failed and rollback failed');
+          throw new AggregateError(
+            [error, rollbackError],
+            'SQLite transaction failed and rollback failed',
+            { cause: rollbackError },
+          );
         }
         throw error;
       }
