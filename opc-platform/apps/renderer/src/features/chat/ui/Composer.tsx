@@ -96,7 +96,6 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [stopIntent, setStopIntent] = useState<'draft' | 'send' | null>(null);
-  const [sendBurstNonce, setSendBurstNonce] = useState(0);
   const festivalTheme = useResolvedFestivalTheme();
   const lastTypingSignalRef = useRef(0);
   const draftRef = useRef<InlineQuoteDraft>(draft);
@@ -428,9 +427,6 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
         composed.inlineQuotes,
       );
       emitBuddySignal({ kind: 'sent' });
-      if (festivalTheme !== 'none') {
-        setSendBurstNonce((count) => count + 1);
-      }
       if (editorRef.current) {
         editorRef.current.setContent('');
       } else {
@@ -444,7 +440,7 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
       window.requestAnimationFrame(() => editorRef.current?.focus());
       return true;
     },
-    [festivalTheme, onSend],
+    [onSend],
   );
 
   const startVoice = useCallback(() => {
@@ -729,7 +725,6 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
       {attachments.length > 0 ? (
         <AttachmentTray
           attachments={attachments}
-          withExtraMargin={festivalTheme !== 'none'}
           onRemove={(id) => setAttachments((current) => current.filter((item) => item.id !== id))}
         />
       ) : null}
@@ -756,7 +751,7 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
           void addFiles(files);
         }}
       >
-        <ComposerFestivalSurface festivalTheme={festivalTheme} sendBurstNonce={sendBurstNonce} />
+        <ComposerFestivalSurface festivalTheme={festivalTheme} compact={isVoicePill || dragging} />
         {dragging ? <div className="buddy-composer-drop-hint" aria-hidden="true"><Paperclip size={15} />松开即可添加附件</div> : null}
         <input ref={fileInputRef} type="file" multiple hidden onChange={(event) => { void addFiles([...event.target.files ?? []]); event.currentTarget.value = ''; }} />
         {quote ? <ComposerQuoteTray quote={quote} onRemove={removeQuote} /> : null}
@@ -917,9 +912,9 @@ export const Composer = memo(function Composer({ onSend, history, busy = false, 
   );
 });
 
-function AttachmentTray({ attachments, withExtraMargin = false, onRemove }: { attachments: readonly ChatAttachmentRef[]; withExtraMargin?: boolean; onRemove: (id: string) => void }) {
+function AttachmentTray({ attachments, onRemove }: { attachments: readonly ChatAttachmentRef[]; onRemove: (id: string) => void }) {
   return (
-    <div className={`buddy-attachment-tray mx-auto ${withExtraMargin ? 'mb-4' : 'mb-2'} w-full max-w-[760px]`} aria-label={`已选择 ${attachments.length} 个附件`}>
+    <div className="buddy-attachment-tray mx-auto mb-2 w-full max-w-[760px]" aria-label={`已选择 ${attachments.length} 个附件`}>
       <div className="buddy-attachment-tray-head">
         <span className="buddy-attachment-tray-label">附件</span>
         <span className="buddy-attachment-tray-count">{attachments.length}/20</span>

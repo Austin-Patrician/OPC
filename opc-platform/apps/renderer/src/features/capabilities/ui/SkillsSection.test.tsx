@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { I18nextProvider } from 'react-i18next';
 import { describe, expect, it } from 'vitest';
-import type { DouyinStatus, PiSkillCatalog, SkillPackCatalogView } from '@opc/shared/ipc';
+import type { PiSkillCatalog, SkillPackCatalogView } from '@opc/shared/ipc';
 import i18n from '@/shared/i18n';
 import { SkillsSection } from './SkillsSection';
 
@@ -154,68 +154,6 @@ describe('SkillsSection 4-category view', () => {
       expect(html).not.toMatch(/capabilities\.(ui|skills)\.[a-z]/i);
     },
   );
-
-  it('renders unified Douyin card inside Work Assistants category without duplicate standalone douyin-open-cli entry', () => {
-    const douyinStatus: DouyinStatus = {
-      installState: 'ready',
-      authState: 'authenticated',
-      enabled: true,
-      healthy: true,
-      binary: '/tmp/douyin/bin/douyin-open-cli',
-      version: '1.0.12',
-      configDir: '/tmp/douyin/config',
-      skillDir: '/tmp/douyin/skills/douyin-open-cli',
-      skillReady: true,
-      accountLabel: '星图运营号',
-    };
-    const skillsWithManagedDouyin: PiSkillCatalog = {
-      ...mockSkills,
-      entries: [
-        ...mockSkills.entries,
-        {
-          id: '/tmp/douyin/skills/douyin-open-cli/SKILL.md',
-          name: 'douyin-open-cli',
-          title: 'douyin-open-cli',
-          summary: 'Douyin CLI companion skill',
-          category: 'work',
-          description: 'Douyin CLI',
-          scope: 'managed',
-          dir: '/tmp/douyin/skills/douyin-open-cli',
-          file: '/tmp/douyin/skills/douyin-open-cli/SKILL.md',
-          files: 2,
-          enabled: true,
-          promptTokens: 120,
-        },
-      ],
-    };
-
-    const html = renderToStaticMarkup(
-      <I18nextProvider i18n={i18n.cloneInstance({ lng: 'zh-CN' })}>
-        <SkillsSection
-          skillPacks={mockPacks}
-          skillPackProgress={null}
-          busySkillPack=""
-          skillPackEnvBusy={false}
-          skillPackError=""
-          skills={skillsWithManagedDouyin}
-          busySkill=""
-          skillError=""
-          douyin={douyinStatus}
-          onTogglePack={noop}
-          onToggleSkill={noop}
-          onToggleDouyin={noop}
-          onManageDouyin={noop}
-        />
-      </I18nextProvider>,
-    );
-
-    expect(html).toContain('data-testid="skill-douyin-open-cli"');
-    expect(html).toContain('星图运营号');
-    expect(html).toContain('扫码登录 / 管理');
-    expect(html).toContain('v1.0.12');
-    expect(html).not.toContain('skill-managed-douyin-open-cli');
-    expect(html).not.toMatch(/capabilities\.douyin\.[a-z]/i);
-  });
 
   it('renders the six newly bundled daily office and lifestyle skills with bespoke icon artwork', () => {
     const everydaySkills: PiSkillCatalog = {

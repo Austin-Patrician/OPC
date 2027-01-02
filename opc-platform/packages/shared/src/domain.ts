@@ -133,20 +133,6 @@ export interface QrCodeChatBlock {
   note?: string;
 }
 
-export interface DouyinApprovalMetadata {
-  action: 'takeover' | 'write';
-  kind?: 'login' | 'publish' | 'comment' | 'update' | 'delete' | 'other';
-  accountLabel?: string;
-  instructions?: string;
-  verificationUrl?: string;
-  qrImage?: { taskId: string; relPath: string };
-  expiresAt?: string;
-  retryAfterSeconds?: number;
-  commandPreview?: string;
-  dryRunOutput?: string;
-  mediaPreview?: { taskId: string; relPath: string; kind: 'video' | 'image' };
-}
-
 /** Ordered, renderer-safe content in an assistant reply. */
 export type ChatContentBlock =
   | { type: 'markdown'; text: string }
@@ -178,7 +164,6 @@ export type ChatContentBlock =
         sessionId?: string;
         screenshot?: { taskId: string; relPath: string };
       };
-      douyin?: DouyinApprovalMetadata;
       shell?: { command: string; cwd?: string };
       title: string;
       body: string;

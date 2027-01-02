@@ -57,10 +57,6 @@ const ROUTER_VISIBLE_TOOLS = new Set([
   'desktop_click',
   'desktop_scroll',
   'ocr_image',
-  'douyin_auth_login',
-  'douyin_help',
-  'douyin_query',
-  'douyin_write',
   'generate_image',
   'generate_video',
   'transcribe_audio',
@@ -76,10 +72,6 @@ const ROUTER_TOOL_PRIORITY = [
   'browser_tabs',
   'browser_screenshot',
   'browser_request_takeover',
-  'douyin_auth_login',
-  'douyin_query',
-  'douyin_write',
-  'douyin_help',
   'desktop_list',
   'desktop_observe',
   'desktop_act',
@@ -195,19 +187,8 @@ export function renderRouterWorkerCapabilities(capabilities: readonly RouterWork
       '用户要求分析或清理 C 盘/磁盘空间、或整理桌面与下载文件夹时，交给具备对应技能的 Worker 先执行只读扫描并产出报告/整理清单；未经用户在对话里点名确认，严禁要求 Worker 直接删除、覆盖或移动工作区外本机文件。',
     );
   }
-  if (
-    sortedCapabilities.some(
-      (capability) =>
-        capability.tools.some((tool) => tool.startsWith('douyin_')) ||
-        capability.skills?.some((skill) => skill.name === 'douyin-open-cli'),
-    )
-  ) {
-    lines.push(
-      '处理抖音账号授权、作品查询、文稿提取或发布操作时，默认只走 douyin_* / douyin-open-cli 官方 CLI 能力；其开放接口仅覆盖作品列表、文本提取、收藏与发布等字段，不含播放量、粉丝数或完播率等网页端数据。派活时以 CLI 支持范围为准，不要顺带要求或回退到浏览器抓网页，除非用户明确指定打开网页后台。',
-    );
-  }
   lines.push(
-    '职责边界：简单的时间、天气、单次联网检索、计算或 GitHub 快速查询若 Router 自身已配好对应工具可直接答复；文档/表格读写优先用办公技能或 bash；抖音操作只用 douyin_*（默认不开浏览器抓网页）；其他网页自动化用 browser_*；仅本机桌面软件操作用 desktop_*。',
+    '职责边界：简单的时间、天气、单次联网检索、计算或 GitHub 快速查询若 Router 自身已配好对应工具可直接答复；文档/表格读写优先用办公技能或 bash；网页自动化用 browser_*；仅本机桌面软件操作用 desktop_*。',
     '涉及文件读写、脚本执行、办公技能、浏览器/桌面自动化、生图视频或外部 MCP 时，应调用 open_line_of_work 交给 Worker；能力目录不授予 Router 本身执行权限。',
   );
   return lines.join('\n');

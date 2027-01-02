@@ -222,8 +222,6 @@
       "actualSize": "Toggle 1:1 actual size and fit",
       "downloadDesc": "Save a copy of this image to your computer",
       "refreshing": "Refreshing…",
-      "refreshQr": "Refresh QR code",
-      "refreshQrDesc": "Capture the latest QR code screen",
       "refreshScreenshot": "Refresh screenshot",
       "refreshScreenshotDesc": "Capture the latest browser page view",
       "hint": "Ctrl + wheel to zoom at pointer · Drag to pan · Double-click to toggle",
@@ -395,7 +393,7 @@
     "buddyResetPosHint": "Return Buddy to the bottom-right corner or pop back out from edge peek mode.",
     "buddyResetPosAction": "Reset to corner",
     "festival": "Seasonal & Festival Theme",
-    "festivalDesc": "Brings bespoke full-width top ceiling crowns across every page and collector-grade sculpted composer surfaces.",
+    "festivalDesc": "Adds a whisper-quiet seasonal glow to the chat backdrop and hand-crafted festive charms perched on the outer corners of the composer.",
     "festival.auto": "Smart Festival Auto",
     "festival.autoShort": "Auto",
     "festival.none": "Classic",
@@ -2576,52 +2574,6 @@
       "confirmUninstall": "Disable built-in office skills and remove their local components? You can re-enable them anytime.",
       "sandboxUnavailable": "Sandbox backend unavailable ({{detail}}): executors cannot run bash skill scripts on this platform."
     },
-    "douyin": {
-      "cardTitle": "Douyin Open CLI (douyin-open-cli)",
-      "cardDescription": "Query account & video data, inspect references, and safely run write actions after --dry-run preview and single-use confirmation.",
-      "badgeReady": "Authorized",
-      "badgeLoggedOut": "QR Login Needed",
-      "badgeUninstalled": "Toggle to Install",
-      "badgeDisabled": "Disabled",
-      "badgeError": "Error",
-      "manageAction": "QR Login / Manage",
-      "dialogTitle": "Douyin Open CLI Management",
-      "dialogSubtitle": "Isolated inside Buddy's managed data directory with dedicated credentials and skill docs.",
-      "installBtn": "Install now",
-      "installingBtn": "Installing…",
-      "checkUpdateBtn": "Check update",
-      "checkingUpdateBtn": "Checking…",
-      "upgradeBtn": "Upgrade to v{{version}}",
-      "upgradingBtn": "Upgrading…",
-      "uninstallBtn": "Uninstall CLI",
-      "confirmUninstallTitle": "Uninstall Douyin Open CLI?",
-      "confirmUninstallBody": "Removes Buddy's managed CLI binary and skill files. You can toggle it back on anytime to reinstall.",
-      "deleteConfigOption": "Also delete saved Douyin credentials and config files",
-      "confirmUninstallBtn": "Confirm uninstall",
-      "cancelBtn": "Cancel",
-      "versionLabel": "Installed version",
-      "latestVersionLabel": "Latest version",
-      "configDirLabel": "Isolated config directory",
-      "diskUsageLabel": "Disk usage",
-      "notInstalled": "Not installed",
-      "upToDate": "Up to date",
-      "updateAvailable": "Update v{{version}} available",
-      "authSectionTitle": "Douyin Account Authorization",
-      "authConnected": "Signed in: {{account}}",
-      "authConnectedFallback": "Signed in (active session)",
-      "authPending": "Waiting for Douyin App scan and confirmation…",
-      "authDisconnected": "Not signed in to Douyin",
-      "loginQrBtn": "Get login QR code",
-      "reloginQrBtn": "Re-scan / switch account",
-      "refreshQrBtn": "Refresh QR code",
-      "logoutBtn": "Sign out",
-      "qrOpenLink": "Open web verification link",
-      "qrExpiresAt": "Expires at {{expires}}",
-      "approvalSectionTitle": "Write Safety Policy",
-      "requireApprovalLabel": "Require --dry-run preview and single-use confirmation for writes",
-      "requireApprovalHint": "Recommended. Every publish, edit, or delete shows a preview card requiring one-time approval.",
-      "closeBtn": "Close"
-    },
     "extensionsTitle": "Built-in extensions",
     "extensionsHint": "Grouped by built-in module. Click any card to inspect its tools. External MCP tools are managed on the MCP page.",
     "extensionsHintSecondary": "Conditional capabilities install per runtime: without a configured image/voice model, or with no other executor, the related tools do not appear.",
@@ -2670,11 +2622,7 @@
       "ocr_image": "Extract text from an image.",
       "remember": "Save one durable lesson for future tasks.",
       "decompose_task": "Split a task into subtasks for other executors.",
-      "decide": "Judge a piece of evidence and return a label, a score or a probability.",
-      "douyin_auth_login": "Check Douyin CLI session and trigger inline QR login takeover in chat.",
-      "douyin_help": "Inspect douyin-open-cli help or read Buddy-managed reference docs.",
-      "douyin_query": "Run read-only Douyin CLI queries (video lists, transcripts, favorites, etc.).",
-      "douyin_write": "Preview with --dry-run and run mutating Douyin CLI actions after single-use approval."
+      "decide": "Judge a piece of evidence and return a label, a score or a probability."
     },
     "noSkills": "No skills",
     "empty": "No executors yet.",
@@ -2743,10 +2691,6 @@
       "desktop": {
         "title": "Desktop control",
         "description": "Performs permission-gated desktop window, screen, and OS-level interactions."
-      },
-      "douyin": {
-        "title": "Douyin Open CLI",
-        "description": "Manages Douyin account auth, read queries, and single-use approved writes via Buddy-managed douyin-open-cli."
       },
       "assistantTools": {
         "title": "Common web & utility tools",
@@ -3262,59 +3206,7 @@
       "poke4": "Let's make today awesome~",
       "ambient1": "Ping me anytime~",
       "ambient2": "Keeping you company",
-      "ambient3": "Drop an idea whenever you're ready",
-      "festival": {
-        "christmas": {
-          "poke1": "Snowy twilight vibes—cozy and ready whenever you are ❄️",
-          "poke2": "Jingle bells~ Wishing you a warm holiday 🎄",
-          "ambient1": "Soft snow outside, calm focus inside ❄️"
-        },
-        "newYear": {
-          "poke1": "Happy New Year! Starlight ready—let’s kick off something great ✨",
-          "poke2": "Midnight sparks lit—ready for your next big plan 🎉",
-          "ambient1": "Fresh year, fresh energy—ping me anytime 🎆"
-        },
-        "springFestival": {
-          "poke1": "Happy Spring Festival! Wishing you good fortune 🧧",
-          "poke2": "Plum blossoms & glowing lanterns—wishing you a joyful year 🏮",
-          "ambient1": "Lanterns glowing warm—here whenever you need me 🧧"
-        },
-        "dragonBoat": {
-          "poke1": "Happy Dragon Boat Festival! Time for a zongzi 🎋",
-          "poke2": "Misty bamboo breeze—wishing you smooth sailing~",
-          "ambient1": "Fresh bamboo breeze while we work 🍃"
-        },
-        "worldCup": {
-          "poke1": "Kickoff time! Who are you cheering for today? ⚽",
-          "poke2": "Full sprint toward today’s championship cup 🏆",
-          "ambient1": "Pitch-side and ready for the next play ⚽"
-        },
-        "springEquinox": {
-          "poke1": "Happy Spring Equinox! Swallows & blossoms have arrived 🌸",
-          "poke2": "Fresh willow breeze—let’s plant great ideas today 🌿",
-          "ambient1": "Soft petals drifting by while we work 🌸"
-        },
-        "summerSolstice": {
-          "poke1": "Longest day of the year—cool lotus breeze by your side 🪷",
-          "poke2": "Midsummer fireflies are out! Stay hydrated and cool 💧",
-          "ambient1": "Quiet lotus-pond calm while we get things done 🪷"
-        },
-        "midAutumn": {
-          "poke1": "Happy Mid-Autumn Festival! Wishing you a radiant full moon 🌕",
-          "poke2": "Osmanthus blossoms & moonlight—cheers to reunion ✨",
-          "ambient1": "Serene moonlight over your desk—ping me anytime 🌕"
-        },
-        "autumnEquinox": {
-          "poke1": "Happy Autumn Equinox! Golden ginkgo & maple season 🍁",
-          "poke2": "Crisp harvest air—let’s gather great momentum 🍂",
-          "ambient1": "Warm autumn hues keeping your workspace cozy 🍁"
-        },
-        "winterSolstice": {
-          "poke1": "Happy Winter Solstice! Stay warm with dumplings or tangyuan ❄️",
-          "poke2": "Winter plum blossoms in the snow—cozy hearth vibes~",
-          "ambient1": "Quiet winter ink & plum blossoms while we focus ❄️"
-        }
-      }
+      "ambient3": "Drop an idea whenever you're ready"
     }
   },
   "todos": {

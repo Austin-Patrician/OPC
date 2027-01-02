@@ -9,7 +9,6 @@ import {
 } from '@opc/shared/buddyActions';
 import type { AssistantActivity, AssistantActivityPhase } from '@opc/shared/ipc';
 import { useUiPrefs } from '@/shared/prefs/useUiPrefs';
-import { useResolvedFestivalTheme } from '@/shared/theme/useResolvedFestivalTheme';
 import type { BuddyPosition } from '@/shared/theme/types';
 import { subscribeBuddySignal } from '@/shared/ui/buddyEvents';
 import { BuddyMark } from '@/shared/ui/BuddyMark';
@@ -17,7 +16,6 @@ import { BuddyStatusBubble } from './BuddyStatusBubble';
 import {
   buildLiveStatusBubble,
   BUSY_PHASES,
-  getFestivalSparkleGlyphs,
   isCelebrationOverridden,
   NEXT_SIZE,
   pickBuddyBubbleKey,
@@ -63,7 +61,6 @@ export function BuddyCompanion({ activity, hidden = false, isOnChatPage }: Buddy
   const { t } = useTranslation();
   const navigate = useNavigate();
   const companion = useUiPrefs((state) => state.buddyCompanion);
-  const festivalTheme = useResolvedFestivalTheme();
   const updateBuddyCompanion = useUiPrefs((state) => state.updateBuddyCompanion);
   const resetBuddyPosition = useUiPrefs((state) => state.resetBuddyPosition);
 
@@ -440,12 +437,12 @@ export function BuddyCompanion({ activity, hidden = false, isOnChatPage }: Buddy
       const now = Date.now();
       if (now - lastAmbientAtRef.current < 180_000) return;
       lastAmbientAtRef.current = now;
-      const key = pickBuddyBubbleKey('ambient', festivalTheme);
+      const key = pickBuddyBubbleKey('ambient');
       showBubble({ text: t(key) }, 3400);
     }, 60_000);
 
     return () => window.clearTimeout(timer);
-  }, [companion.enabled, companion.bubbles, festivalTheme, hidden, isPeek, dragging, resolvedClip, showBubble, t]);
+  }, [companion.enabled, companion.bubbles, hidden, isPeek, dragging, resolvedClip, showBubble, t]);
 
   const handleTap = useCallback(() => {
     const wasSleeping = sleeping;
@@ -494,13 +491,13 @@ export function BuddyCompanion({ activity, hidden = false, isOnChatPage }: Buddy
     setReplayNonce((n) => n + 1);
     const key = wasSleeping
       ? 'buddy.bubble.wakeFromSleep'
-      : pickBuddyBubbleKey('poke', festivalTheme);
+      : pickBuddyBubbleKey('poke');
     showBubble({ text: t(key) }, 3200);
     pokeTimerRef.current = window.setTimeout(() => {
       pokeTimerRef.current = null;
       setPoked(false);
     }, 3500);
-  }, [festivalTheme, isPeek, showBubble, sleeping, t, updateBuddyCompanion]);
+  }, [isPeek, showBubble, sleeping, t, updateBuddyCompanion]);
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -600,7 +597,6 @@ export function BuddyCompanion({ activity, hidden = false, isOnChatPage }: Buddy
   });
   const alignBubbleLeft = activePos.right < 110;
   const showSparkles = !isPeek && (poked || (celebrating && !rawLiveBubble));
-  const [sparkleA, sparkleB, sparkleC] = getFestivalSparkleGlyphs(festivalTheme);
 
   return (
     <div
@@ -634,9 +630,9 @@ export function BuddyCompanion({ activity, hidden = false, isOnChatPage }: Buddy
 
       {showSparkles ? (
         <span className="buddy-companion-sparkles pointer-events-none" aria-hidden>
-          <span className="buddy-sparkle buddy-sparkle-a">{sparkleA}</span>
-          <span className="buddy-sparkle buddy-sparkle-b">{sparkleB}</span>
-          <span className="buddy-sparkle buddy-sparkle-c">{sparkleC}</span>
+          <span className="buddy-sparkle buddy-sparkle-a">✦</span>
+          <span className="buddy-sparkle buddy-sparkle-b">✦</span>
+          <span className="buddy-sparkle buddy-sparkle-c">✧</span>
         </span>
       ) : null}
 

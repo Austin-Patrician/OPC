@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
 import { ChatPanel } from '@/features/chat/ui/ChatPanel';
 import { useChatRuntime } from '@/features/chat/model/useChatRuntime';
+import { useResolvedFestivalTheme } from '@/shared/theme/useResolvedFestivalTheme';
+import { FestivalAmbientLayer } from '@/shared/ui/FestivalAmbientLayer';
+import { notifyMainWindowReady } from '@/shared/lib/windowReady';
 import type { SearchFilterCriteria, SearchJumpTarget } from '@/features/chat/lib/searchHighlight';
 import type { ChatAttachmentRef, MessageInlineQuote, MessageQuoteMeta } from '@opc/shared/domain';
 import type { AssistantActivity } from '@opc/shared/ipc';
@@ -109,6 +112,7 @@ export function ChatPage() {
     [typingNamesKey],
   );
   const [resolving, setResolving] = useState(false);
+  const festivalTheme = useResolvedFestivalTheme();
 
   useEffect(() => {
     if (!urlMessageId || !urlNonce) return;
@@ -220,7 +224,22 @@ export function ChatPage() {
     if (activeId && activeUnreadCount > 0) markRead(activeId);
   }, [activeId, activeUnreadCount, markRead]);
 
+  useEffect(() => {
+    if (!active && hydrated && !resolving) {
+      notifyMainWindowReady();
+    }
+  }, [active, hydrated, resolving]);
+
   if (!active) {
+    // Avoid flashing the empty-assistant notice while the initial IPC snapshot
+    // or automatic assistant creation is still in flight during app startup.
+    if (!hydrated || resolving) {
+      return (
+        <main className="buddy-chat relative flex min-w-0 flex-1 overflow-hidden">
+          <FestivalAmbientLayer festivalTheme={festivalTheme} />
+        </main>
+      );
+    }
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-panel px-6 text-center">
         <p className="text-sm-plus font-medium text-ink">还没有可以对话的执行体</p>

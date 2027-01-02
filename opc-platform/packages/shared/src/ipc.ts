@@ -2,7 +2,6 @@ import type {
   ShortcutSettingsPatch,
   ShortcutSnapshot,
 } from "./shortcuts";
-import type { FestivalThemeId } from "./themePresets";
 import type {
   Agent,
   BillingSettings,
@@ -300,21 +299,6 @@ export const IPC = {
     changedEvent: "desktop:changed",
     installProgressEvent: "desktop:installProgress",
   },
-  douyin: {
-    status: "douyin:status",
-    install: "douyin:install",
-    uninstall: "douyin:uninstall",
-    checkUpdate: "douyin:checkUpdate",
-    upgrade: "douyin:upgrade",
-    getSettings: "douyin:getSettings",
-    setSettings: "douyin:setSettings",
-    beginLogin: "douyin:beginLogin",
-    completeLogin: "douyin:completeLogin",
-    refreshTakeoverQr: "douyin:refreshTakeoverQr",
-    logout: "douyin:logout",
-    changedEvent: "douyin:changed",
-    installProgressEvent: "douyin:installProgress",
-  },
   watchdog: {
     incidents: "watchdog:incidents",
     actions: "watchdog:actions",
@@ -385,6 +369,7 @@ export const IPC = {
     minimize: "window:minimize",
     toggleMaximize: "window:toggleMaximize",
     close: "window:close",
+    ready: "window:ready",
   },
   shortcuts: {
     get: "shortcuts:get",
@@ -1710,6 +1695,8 @@ export interface OpcBridge {
     minimize(): Promise<void>;
     toggleMaximize(): Promise<boolean>;
     close(): Promise<void>;
+    /** One-way signal fired once after initial view hydration/paint so main can reveal the window cleanly. */
+    notifyReady?(): void;
   };
   network: NetworkBridge;
   assistantTools: AssistantToolsBridge;
@@ -1740,7 +1727,6 @@ export interface OpcBridge {
   mcp: McpBridge;
   browser: BrowserBridge;
   desktop: DesktopBridge;
-  douyin: DouyinBridge;
   buddy: BuddyBridge;
   watchdog: WatchdogBridge;
   observatory: ObservatoryBridge;
@@ -1803,7 +1789,6 @@ export interface BuddyOverlayState {
   isOnChatPage: boolean;
   activity?: AssistantActivity;
   theme: "light" | "dark";
-  festivalTheme?: FestivalThemeId;
   locale: string;
 }
 
@@ -2317,104 +2302,6 @@ export interface DesktopBridge {
   onChanged(listener: (status: DesktopStatus) => void): () => void;
   onInstallProgress(
     listener: (progress: DesktopInstallProgress | null) => void,
-  ): () => void;
-}
-
-export type DouyinInstallState =
-  | "uninstalled"
-  | "installing"
-  | "ready"
-  | "disabled"
-  | "error";
-
-export type DouyinAuthState =
-  | "unknown"
-  | "logged_out"
-  | "pending"
-  | "authenticated"
-  | "error";
-
-export type DouyinInstallPhase =
-  | "version"
-  | "download"
-  | "verify"
-  | "extract"
-  | "finalizing";
-
-export interface DouyinInstallProgress {
-  phase: DouyinInstallPhase;
-  percent: number;
-  message: string;
-  downloadedBytes?: number;
-  totalBytes?: number;
-}
-
-export interface DouyinSettings {
-  enabled: boolean;
-  requireApprovalForWrites: boolean;
-}
-
-export interface DouyinStatus {
-  installState: DouyinInstallState;
-  authState: DouyinAuthState;
-  enabled: boolean;
-  healthy: boolean;
-  binary?: string;
-  version?: string;
-  latestVersion?: string;
-  updateAvailable?: boolean;
-  configDir: string;
-  skillDir: string;
-  skillReady: boolean;
-  accountLabel?: string;
-  diskUsageBytes?: number;
-  error?: string;
-}
-
-export interface DouyinAuthBeginResult {
-  status: "authenticated" | "pending" | "error";
-  qrDataUrl?: string;
-  verificationUrl?: string;
-  expiresAt?: string;
-  retryAfterSeconds?: number;
-  accountLabel?: string;
-  message?: string;
-}
-
-export interface DouyinAuthCompleteResult {
-  status: "authenticated" | "pending" | "error";
-  retryAfterSeconds?: number;
-  accountLabel?: string;
-  message?: string;
-}
-
-export interface DouyinTakeoverPreviewResult {
-  ok: boolean;
-  taskId?: string;
-  relPath?: string;
-  verificationUrl?: string;
-  expiresAt?: string;
-  retryAfterSeconds?: number;
-  authenticated?: boolean;
-  accountLabel?: string;
-  error?: string;
-}
-
-export interface DouyinBridge {
-  status(): Promise<DouyinStatus>;
-  install(): Promise<DouyinStatus>;
-  uninstall(deleteConfig?: boolean): Promise<DouyinStatus>;
-  checkUpdate(): Promise<DouyinStatus>;
-  upgrade(): Promise<DouyinStatus>;
-  getSettings(): Promise<DouyinSettings>;
-  setSettings(patch: Partial<DouyinSettings>): Promise<DouyinSettings>;
-  beginLogin(force?: boolean): Promise<DouyinAuthBeginResult>;
-  completeLogin(): Promise<DouyinAuthCompleteResult>;
-  refreshTakeoverQr(taskId: string): Promise<DouyinTakeoverPreviewResult>;
-  logout(): Promise<DouyinStatus>;
-  onChanged(listener: (status: DouyinStatus) => void): () => void;
-  onInstallProgress(
-    listener: (progress: DouyinInstallProgress | null) => void,
   ): () => void;
 }
 

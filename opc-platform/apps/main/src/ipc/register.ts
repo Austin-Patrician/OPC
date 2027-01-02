@@ -129,7 +129,6 @@ import type { BillingSettingsService } from "../work/billingSettings";
 import type { RealtimeFlowService } from "../realtime/service";
 import type { BrowserBroker } from "../browser/broker";
 import type { DesktopBroker } from "../desktop/broker";
-import type { DouyinBroker } from "../douyin/broker";
 import type { AssistantToolsService } from "../assistant/assistantTools";
 import type { UsageRepository } from "../data/usageRepository";
 import type { RouterScheduleRepository } from "../data/routerScheduleRepository";
@@ -215,7 +214,6 @@ interface RegisterOptions {
   skillPacks?: SkillPackService;
   browser?: BrowserBroker;
   desktop?: DesktopBroker;
-  douyin?: DouyinBroker;
   /** Interrupt and context hygiene controls for the live Router session. */
   routerControls?: {
     interrupt(reason?: string): Promise<{ ok: boolean; abortedThreads: number }>;
@@ -279,7 +277,6 @@ export function registerIpc({
   watchdog,
   browser,
   desktop,
-  douyin,
   routerControls,
   observatory,
   docPreview,
@@ -1999,86 +1996,6 @@ export function registerIpc({
     });
   }
 
-  let unsubscribeDouyin: (() => void) | undefined;
-  if (douyin) {
-    const douyinBroadcast = () => broadcast(IPC.douyin.changedEvent, douyin.status());
-    unsubscribeDouyin = douyin.onChanged((status) => broadcast(IPC.douyin.changedEvent, status));
-    ipcMain.handle(IPC.douyin.status, () => douyin.status());
-    ipcMain.handle(IPC.douyin.install, async () => {
-      try {
-        const result = await douyin.install((progress) => {
-          douyinBroadcast();
-          broadcast(IPC.douyin.installProgressEvent, progress);
-        });
-        piSkills.invalidateCache();
-        await work.invalidateAllHarnesses();
-        return result;
-      } finally {
-        broadcast(IPC.douyin.installProgressEvent, null);
-        douyinBroadcast();
-      }
-    });
-    ipcMain.handle(IPC.douyin.uninstall, async (_event, deleteConfig: unknown) => {
-      const result = douyin.uninstall(deleteConfig === true);
-      piSkills.invalidateCache();
-      await work.invalidateAllHarnesses();
-      douyinBroadcast();
-      return result;
-    });
-    ipcMain.handle(IPC.douyin.checkUpdate, async () => {
-      const result = await douyin.checkUpdate();
-      douyinBroadcast();
-      return result;
-    });
-    ipcMain.handle(IPC.douyin.upgrade, async () => {
-      try {
-        const result = await douyin.upgrade((progress) => {
-          douyinBroadcast();
-          broadcast(IPC.douyin.installProgressEvent, progress);
-        });
-        piSkills.invalidateCache();
-        await work.invalidateAllHarnesses();
-        return result;
-      } finally {
-        broadcast(IPC.douyin.installProgressEvent, null);
-        douyinBroadcast();
-      }
-    });
-    ipcMain.handle(IPC.douyin.getSettings, () => douyin.settings());
-    ipcMain.handle(IPC.douyin.setSettings, async (_event, patch: unknown) => {
-      if (!patch || typeof patch !== "object") throw new Error("douyin:setSettings 参数非法");
-      const next = douyin.setSettings(patch as Record<string, unknown>);
-      piSkills.invalidateCache();
-      await work.invalidateAllHarnesses();
-      douyinBroadcast();
-      return next;
-    });
-    ipcMain.handle(IPC.douyin.beginLogin, async (_event, force: unknown) => {
-      const res = await douyin.beginLogin(force === true);
-      const { qrImagePath: _internalQrPath, ...safe } = res;
-      douyinBroadcast();
-      return safe;
-    });
-    ipcMain.handle(IPC.douyin.completeLogin, async () => {
-      const res = await douyin.completeLogin();
-      douyinBroadcast();
-      return res;
-    });
-    ipcMain.handle(IPC.douyin.refreshTakeoverQr, async (_event, taskId: unknown) => {
-      if (typeof taskId !== "string" || !taskId.trim()) {
-        throw new Error("douyin:refreshTakeoverQr 需要 taskId");
-      }
-      const res = await douyin.refreshTakeoverQr(taskId.trim());
-      douyinBroadcast();
-      return res;
-    });
-    ipcMain.handle(IPC.douyin.logout, async () => {
-      const result = await douyin.logout();
-      douyinBroadcast();
-      return result;
-    });
-  }
-
   ipcMain.handle(IPC.threads.answer, async (_event, raw: unknown) => {
     if (typeof raw !== "object" || raw === null)
       throw new Error("threads:answer 参数非法");
@@ -2771,7 +2688,6 @@ export function registerIpc({
     unsubscribeRealtimeFlows?.();
     unsubscribeTodos?.();
     unsubscribeSkills();
-    unsubscribeDouyin?.();
     ipcMain.removeHandler(IPC.skills.list);
     ipcMain.removeHandler(IPC.skills.setEnabled);
     unsubscribeWorkProgress();
@@ -2856,7 +2772,6 @@ export function registerIpc({
       ipcMain.removeHandler(channel);
     }
     for (const channel of Object.values(IPC.browser)) ipcMain.removeHandler(channel);
-    for (const channel of Object.values(IPC.douyin)) ipcMain.removeHandler(channel);
     for (const channel of Object.values(IPC.buddy)) ipcMain.removeHandler(channel);
     for (const channel of [
       IPC.shortcuts.get,

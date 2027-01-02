@@ -133,10 +133,13 @@ async function applyProxyInner(config: ResolvedProxy): Promise<void> {
   const systemProxyResult =
     config.mode === 'system' ? await resolveSystemProxy() : undefined;
   const overrides = proxyChildEnvironment(config, systemProxyResult);
-  await Promise.all([
-    ses.closeAllConnections().catch(() => undefined),
-    updaterSession.closeAllConnections().catch(() => undefined),
-  ]);
+  const isInitialSystemBoot = active === null && config.mode === 'system';
+  if (!isInitialSystemBoot) {
+    await Promise.all([
+      ses.closeAllConnections().catch(() => undefined),
+      updaterSession.closeAllConnections().catch(() => undefined),
+    ]);
+  }
 
   active = config;
   childOverrides = overrides;

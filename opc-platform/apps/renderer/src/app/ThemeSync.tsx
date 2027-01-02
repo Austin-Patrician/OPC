@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import i18n from '@/shared/i18n';
 import { useUiPrefs } from '@/shared/prefs/useUiPrefs';
 import { applyTheme } from '@/shared/theme/applyTheme';
@@ -56,13 +56,18 @@ export function ThemeSync() {
     };
   }, [setBackground, updateBackground]);
 
-  useEffect(() => {
-    void ensureFontLoaded(fontFamilyId);
+  // Commit data attributes & CSS variables synchronously before first paint so
+  // festival padding, borders, and theme tokens never shift after frame 1.
+  useLayoutEffect(() => {
     applyTheme(
       { themeMode, fontFamilyId, fontScale, background, festivalTheme },
       { prefersDark },
     );
   }, [themeMode, fontFamilyId, fontScale, background, festivalTheme, festivalDayKey, prefersDark]);
+
+  useEffect(() => {
+    void ensureFontLoaded(fontFamilyId);
+  }, [fontFamilyId]);
 
   useEffect(() => {
     document.documentElement.lang = locale;

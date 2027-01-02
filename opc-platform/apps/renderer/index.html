@@ -6,6 +6,19 @@
     <link rel="icon" type="image/png" href="/favicon.png" />
     <meta name="color-scheme" content="light dark" />
     <title>Buddy</title>
+    <style>
+      /* Pre-CSS boot guard: prevent an unstyled gray/white flash while Vite injects styles in dev. */
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        background-color: #ffffff;
+      }
+      html[data-theme='dark'],
+      html[data-theme='dark'] body {
+        background-color: #141518;
+      }
+    </style>
     <script>
       // Pre-paint boot: apply persisted appearance before React mounts to avoid a flash.
       (function () {
@@ -31,6 +44,9 @@
           root.dataset.font = prefs.fontFamilyId || 'inter';
           if (prefs.background && prefs.background.kind) {
             root.dataset.bg = prefs.background.kind;
+          }
+          if (typeof prefs.festivalTheme === 'string' && prefs.festivalTheme !== 'auto') {
+            root.dataset.festival = prefs.festivalTheme;
           }
         } catch (error) {
           /* first run or blocked storage: fall back to defaults */

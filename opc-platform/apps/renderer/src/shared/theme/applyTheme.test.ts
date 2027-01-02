@@ -50,7 +50,7 @@ describe('applyTheme', () => {
 
     const resolved = applyTheme(
       { ...base, themeMode: 'dark', fontFamilyId: 'mono', fontScale: 'lg' },
-      { root, prefersDark: false },
+      { root, prefersDark: false, now: new Date(2026, 4, 15, 12, 0, 0) },
     );
 
     expect(resolved).toBe('dark');

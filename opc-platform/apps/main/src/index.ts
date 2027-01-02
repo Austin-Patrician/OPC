@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { app, BrowserWindow, powerMonitor, powerSaveBlocker, session, shell, utilityProcess } from 'electron';
+import { app, BrowserWindow, nativeTheme, powerMonitor, powerSaveBlocker, session, shell, utilityProcess } from 'electron';
 import { isSafeExternalUrl } from './system/localPathActions';
 import {
   ensureWindowsDevStartMenuShortcut,
@@ -101,8 +101,6 @@ import { BrowserInstallService } from './browser/install';
 import { BrowserBroker } from './browser/broker';
 import { DesktopInstallService } from './desktop/install';
 import { DesktopBroker } from './desktop/broker';
-import { DouyinInstallService } from './douyin/install';
-import { DouyinBroker } from './douyin/broker';
 import { AssistantToolsService } from './assistant/assistantTools';
 import { UsageRepository } from './data/usageRepository';
 import { RouterScheduleRepository } from './data/routerScheduleRepository';
@@ -194,7 +192,6 @@ let work: WorkService | null = null;
 let ocrService: OcrService | null = null;
 let browserBroker: BrowserBroker | null = null;
 let desktopBroker: DesktopBroker | null = null;
-let douyinBroker: DouyinBroker | null = null;
 let activeCompanyDb: CompanyDatabase | null = null;
 /** Kept at module scope so IPC can trigger a manual wake (§7.2 P0). */
 let disposeIpc: (() => void) | null = null;
@@ -226,7 +223,7 @@ function createMainWindow() {
 		minHeight: 650,
 		roundedCorners: true,
 		show: false,
-		backgroundColor: "#dcdce0",
+		backgroundColor: nativeTheme.shouldUseDarkColors ? "#141518" : "#ffffff",
 		title: "Buddy",
 		...(windowIcon ? { icon: windowIcon } : {}),
 		...process.platform === "darwin" ? {
@@ -254,9 +251,77 @@ function createMainWindow() {
 		window.setWindowButtonVisibility(false);
 	}
 	window.center();
-	window.once("ready-to-show", () => {
-		if (!isSmoke) window.show();
-	});
+	if (!isSmoke) {
+		// Wait for Chromium paint (`ready-to-show`), document/module load (`did-finish-load`),
+		// and the renderer's first hydrated paint (`IPC.window.ready`) before showing the
+		// window so startup never flashes an unstyled shell, empty placeholder, or scrolling jump.
+		let readyToShow = false;
+		let didFinishLoad = false;
+		let rendererReady = false;
+		let shown = false;
+		let hardFallback: ReturnType<typeof setTimeout> | null = null;
+		let postLoadFallback: ReturnType<typeof setTimeout> | null = null;
+		const clearTimers = () => {
+			if (hardFallback) {
+				clearTimeout(hardFallback);
+				hardFallback = null;
+			}
+			if (postLoadFallback) {
+				clearTimeout(postLoadFallback);
+				postLoadFallback = null;
+			}
+		};
+		const revealOnce = (reason: string) => {
+			if (shown || window.isDestroyed()) return;
+			shown = true;
+			clearTimers();
+			markBoot(`window-shown:${reason}`);
+			if (reason === "hard-fallback") {
+				console.warn(
+					`[main] window reveal hit hard fallback (readyToShow=${readyToShow}, didFinishLoad=${didFinishLoad}, rendererReady=${rendererReady}, url=${window.webContents.getURL() || "about:blank"})`,
+				);
+			}
+			window.show();
+		};
+		const tryReveal = () => {
+			if (!readyToShow || !didFinishLoad) return;
+			if (rendererReady) {
+				revealOnce("renderer-ready");
+				return;
+			}
+			if (!postLoadFallback) {
+				postLoadFallback = setTimeout(() => revealOnce("post-load-fallback"), 1_200);
+			}
+		};
+		hardFallback = setTimeout(() => revealOnce("hard-fallback"), isDev ? 6_000 : 3_000);
+		window.once("closed", clearTimers);
+		window.once("ready-to-show", () => {
+			readyToShow = true;
+			tryReveal();
+		});
+		window.webContents.once("did-finish-load", () => {
+			didFinishLoad = true;
+			markBoot("window-did-finish-load");
+			tryReveal();
+		});
+		window.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+			if (!isMainFrame || errorCode === -3) return;
+			console.error(
+				`[main] mainWindow did-fail-load: ${errorCode} ${errorDescription} (${validatedURL})`,
+			);
+			revealOnce("did-fail-load");
+		});
+		window.webContents.on("render-process-gone", (_event, details) => {
+			console.error(
+				`[main] mainWindow render-process-gone: reason=${details.reason} exitCode=${details.exitCode}`,
+			);
+		});
+		window.webContents.ipc.once(IPC.window.ready, () => {
+			rendererReady = true;
+			markBoot("window-renderer-ready");
+			tryReveal();
+		});
+	}
 	window.webContents.setWindowOpenHandler(({ url }) => {
 		if (isSafeExternalUrl(url)) void shell.openExternal(url);
 		return { action: "deny" };
@@ -755,7 +820,6 @@ async function bootstrap(): Promise<void> {
   if (isHeadlessMode) {
     await desktopBroker.initialize();
   }
-  const douyinInstall = new DouyinInstallService(db, appPaths.userData);
 
   const ocrSettings = new OcrSettingsStore(db);
   const ocr = ensureOcr(ocrSettings);
@@ -769,20 +833,9 @@ async function bootstrap(): Promise<void> {
     userDataDir: appPaths.userData,
     bundledDir: bundledSkillsDir,
     managedDir: skillPacks.managedSkillsDir,
-    extraManagedDirs: () =>
-      douyinInstall.settings().enabled && douyinInstall.isSkillReady()
-        ? [douyinInstall.skillsRootDir]
-        : [],
     reservedNames: skillPacks.reservedSkillNames(),
   });
   skillPacks.onSkillsChanged = () => piSkills.invalidateCache();
-  douyinInstall.onSkillsChanged = () => piSkills.invalidateCache();
-  douyinBroker = new DouyinBroker(douyinInstall, {
-    onSkillFilesUpdated: () => piSkills.invalidateCache(),
-  });
-  if (isHeadlessMode) {
-    await douyinBroker.initialize();
-  }
   // 外部能力（MCP）：读 `<userData>/mcp.json`，再读 pi 的 `~/.pi/agent/mcp.json`。
   // 一个服务器连不上只会让它的工具不在，不影响别的、也不影响这个应用能不能开。
   // OAuth 的 token 存在 userData 下（加密）：和模型的凭据分开放，两件事生命周期不一样。
@@ -802,7 +855,7 @@ async function bootstrap(): Promise<void> {
     faults: systemEvents,
     paths: appPaths,
     upsertTaskCard: () => undefined,
-    onApprovalCard: ({ report, task, tool, browser, desktop, douyin, shell, mcp }) => {
+    onApprovalCard: ({ report, task, tool, browser, desktop, shell, mcp }) => {
       const conversationId = chat?.ensureAssistant();
       if (!conversationId) return;
       chat?.appendApprovalCard(conversationId, {
@@ -814,7 +867,6 @@ async function bootstrap(): Promise<void> {
         ...(mcp ? { mcp } : {}),
         ...(browser ? { browser } : {}),
         ...(desktop ? { desktop } : {}),
-        ...(douyin ? { douyin } : {}),
         ...(shell ? { shell } : {}),
         title: report.title,
         body: report.body,
@@ -865,7 +917,6 @@ async function bootstrap(): Promise<void> {
     wakeRouter: () => wakeRouter(),
     browser: browserBroker,
     desktop: desktopBroker,
-    douyin: douyinBroker,
   });
   const seenTaskStatus = new Map<string, string>();
   for (const row of db
@@ -1568,7 +1619,6 @@ async function bootstrap(): Promise<void> {
     memoryReflector,
     browser: browserBroker,
     desktop: desktopBroker,
-    douyin: douyinBroker,
     favicons: faviconService,
     buddy: buddyWindowService,
     shortcuts: shortcutService,
@@ -2119,15 +2169,6 @@ async function bootstrap(): Promise<void> {
         .then(() => markBoot('desktop-broker-ready'))
         .catch((error) => {
           console.warn('[desktop] 后台初始化失败', error);
-        });
-      void douyinBroker
-        ?.initialize()
-        .then(() => {
-          piSkills.invalidateCache();
-          markBoot('douyin-broker-ready');
-        })
-        .catch((error) => {
-          console.warn('[douyin] 后台初始化失败', error);
         });
       void work
         ?.recover()
@@ -3279,7 +3320,6 @@ if (!hasLock) {
     browserBroker = null;
     const currentDesktop = desktopBroker;
     desktopBroker = null;
-    douyinBroker = null;
 
     const tasks: Array<() => Promise<unknown>> = [
       ...asyncQuitCleanups.splice(0),

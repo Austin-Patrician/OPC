@@ -43,8 +43,7 @@ export function App() {
           <Route index element={<Navigate to="/chat" replace />} />
           <Route path="attention" element={<Navigate to="/chat" replace />} />
           <Route path="runtime" element={<Navigate to="/chat" replace />} />
-          <Route path="chat" element={<ChatPage />} />
-          <Route path="chat/:conversationId" element={<ChatPage />} />
+          <Route path="chat/:conversationId?" element={<ChatPage />} />
           <Route path="tasks" element={<Navigate to="/chat" replace />} />
           {/* 技能与工具已并入设置：旧深链接重定向到对应的设置子页。 */}
           <Route path="skills" element={<Navigate to="/settings?page=capabilitiesSkills" replace />} />

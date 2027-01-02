@@ -32,8 +32,6 @@ export interface PiSkillHostOptions {
   bundledDir?: string;
   /** App-managed skill packs directory (`<userData>/skills-managed`). */
   managedDir?: string;
-  /** Dynamic managed skill root directories (for Buddy-managed external tool skills). */
-  extraManagedDirs?: () => readonly string[];
   reservedNames?: readonly string[];
   scan?: typeof scanSkills;
 }
@@ -48,7 +46,6 @@ export class PiSkillHost {
   private readonly storeFile: string;
   private readonly bundledDir?: string;
   private readonly managedDir?: string;
-  private readonly extraManagedDirs?: () => readonly string[];
   private readonly scanFn: typeof scanSkills;
   private readonly custom: CustomSkillStore;
   private readonly reservedNames: ReadonlySet<string>;
@@ -61,7 +58,6 @@ export class PiSkillHost {
     this.storeFile = path.join(options.userDataDir, 'pi-skills.json');
     this.bundledDir = options.bundledDir;
     this.managedDir = options.managedDir;
-    this.extraManagedDirs = options.extraManagedDirs;
     this.scanFn = options.scan ?? scanSkills;
     this.custom = new CustomSkillStore(options.userDataDir);
     this.reservedNames = new Set(options.reservedNames?.map((name) => name.toLowerCase()));
@@ -178,11 +174,9 @@ export class PiSkillHost {
   }
 
   private scanBuiltIns(): ScanSkillsResult {
-    const extraDirs = this.extraManagedDirs?.() ?? [];
     return this.scanFn({
       ...(this.bundledDir ? { bundledDir: this.bundledDir } : {}),
       ...(this.managedDir ? { managedDir: this.managedDir } : {}),
-      ...(extraDirs.length > 0 ? { extraManagedDirs: extraDirs } : {}),
     });
   }
 

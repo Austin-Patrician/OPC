@@ -464,61 +464,6 @@ export function ApprovalBlockCard({
         </div>
       ) : null}
 
-      {block.douyin?.qrImage ? (
-        <div className="mt-2.5 flex justify-center rounded-xl bg-white p-2">
-          <RemoteMediaBlock
-            block={{
-              type: 'image',
-              source: {
-                type: 'artifact',
-                taskId: block.douyin.qrImage.taskId,
-                relPath: block.douyin.qrImage.relPath,
-              },
-              alt: '抖音扫码登录二维码',
-            }}
-          />
-        </div>
-      ) : null}
-
-      {block.douyin?.verificationUrl ? (
-        <a
-          href={block.douyin.verificationUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="mt-2 block break-all rounded-xl border border-[var(--m-border)] bg-[var(--m-surface-muted)] px-3 py-2 font-mono text-[11px] text-[var(--m-accent-text)] underline"
-        >
-          {block.douyin.verificationUrl}
-        </a>
-      ) : null}
-
-      {block.douyin?.commandPreview ? (
-        <p className="mt-2 break-all rounded-xl border border-[var(--m-border)] bg-[var(--m-surface-muted)] px-3 py-2 font-mono text-[11px] text-[var(--m-ink)]">
-          {block.douyin.commandPreview}
-        </p>
-      ) : null}
-
-      {block.douyin?.mediaPreview ? (
-        <div className="mt-2">
-          <RemoteMediaBlock
-            block={{
-              type: block.douyin.mediaPreview.kind,
-              source: {
-                type: 'artifact',
-                taskId: block.douyin.mediaPreview.taskId,
-                relPath: block.douyin.mediaPreview.relPath,
-              },
-              alt: block.douyin.mediaPreview.relPath,
-            }}
-          />
-        </div>
-      ) : null}
-
-      {block.douyin?.dryRunOutput ? (
-        <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-xl border border-[var(--m-border)] bg-[var(--m-surface-muted)] px-3 py-2 font-mono text-[11px] text-[var(--m-ink-secondary)]">
-          {block.douyin.dryRunOutput}
-        </pre>
-      ) : null}
-
       {pending ? (
         <div className="mt-3 flex flex-wrap gap-2">
           <button
@@ -528,11 +473,7 @@ export function ApprovalBlockCard({
             className="mobile-touch-target inline-flex flex-1 items-center justify-center gap-1 rounded-full bg-[var(--m-ink)] px-3.5 text-xs font-semibold text-[var(--m-bg)] disabled:opacity-50"
           >
             <Check size={15} />
-            {block.douyin?.action === 'write'
-              ? '确认执行（仅本次）'
-              : isBrowserCard || block.douyin?.action === 'takeover'
-                ? '已完成，继续'
-                : '允许本次'}
+            {isBrowserCard ? '已完成，继续' : '允许本次'}
           </button>
           <button
             type="button"

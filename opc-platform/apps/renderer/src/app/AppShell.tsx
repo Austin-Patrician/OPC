@@ -4,9 +4,7 @@ import type { AssistantActivity, BuddyOverlayState } from '@opc/shared/ipc';
 import { useCompanySync } from '@/entities/company/model/useCompany';
 import { useBillingSync } from '@/entities/billing/model/useBilling';
 import { BackgroundLayer } from '@/shared/ui/BackgroundLayer';
-import { FestivalAmbientLayer } from '@/shared/ui/FestivalAmbientLayer';
 import { useUiPrefs } from '@/shared/prefs/useUiPrefs';
-import { useResolvedFestivalTheme } from '@/shared/theme/useResolvedFestivalTheme';
 import { subscribeBuddySignal } from '@/shared/ui/buddyEvents';
 import { NavRail } from '@/widgets/nav-rail/NavRail';
 import { TitleBar } from '@/widgets/title-bar/TitleBar';
@@ -20,6 +18,7 @@ import { AppUpdateModal } from '@/features/updates/ui/AppUpdateModal';
 import { useOnboardingOpen } from '@/features/onboarding/model/onboardingStore';
 import { useAppShortcuts } from '@/shared/shortcuts/useAppShortcuts';
 import { useShortcutsSync } from '@/shared/shortcuts/useShortcuts';
+import { notifyMainWindowReady } from '@/shared/lib/windowReady';
 
 const DARK_MEDIA_QUERY = '(prefers-color-scheme: dark)';
 
@@ -48,7 +47,6 @@ export function AppShell() {
   const background = useUiPrefs((state) => state.background);
   const themeMode = useUiPrefs((state) => state.themeMode);
   const locale = useUiPrefs((state) => state.locale);
-  const festivalTheme = useResolvedFestivalTheme();
   const buddyCompanion = useUiPrefs((state) => state.buddyCompanion);
   const updateBuddyCompanion = useUiPrefs((state) => state.updateBuddyCompanion);
   const [prefersDark, setPrefersDark] = useState(
@@ -86,11 +84,10 @@ export function AppShell() {
       isOnChatPage: isChat,
       ...(chatActivity ? { activity: chatActivity } : {}),
       theme: resolvedTheme,
-      festivalTheme,
       locale,
     };
     void bridge.syncState(payload);
-  }, [buddyCompanion, chatActivity, festivalTheme, isChat, locale, resolvedTheme, welcomeVisible]);
+  }, [buddyCompanion, chatActivity, isChat, locale, resolvedTheme, welcomeVisible]);
 
   useEffect(() => {
     if (!useDesktopBuddyOverlay) return undefined;
@@ -141,6 +138,10 @@ export function AppShell() {
   }, [isChat, locale]);
 
   useEffect(() => {
+    if (!isChat) notifyMainWindowReady();
+  }, [isChat]);
+
+  useEffect(() => {
     const onAction = window.opc?.notifications?.onAction;
     if (!onAction) return undefined;
     return onAction((event) => {
@@ -171,11 +172,6 @@ export function AppShell() {
       />
       <div className="buddy-desktop relative z-10 flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden">
         <div className="buddy-layout relative flex min-h-0 flex-1 overflow-hidden">
-          <FestivalAmbientLayer
-            festivalTheme={festivalTheme}
-            activeRouteIsChat={isChat}
-            hasTransparentCanvas={isChat || isSettings}
-          />
           <NavRail />
           <div className="buddy-main relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             <TitleBar

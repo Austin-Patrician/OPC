@@ -2,79 +2,56 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { ComposerFestivalSurface } from './ComposerFestivalSurface';
 
+const ALL_FESTIVALS = [
+  'christmas',
+  'new-year',
+  'spring-festival',
+  'spring-equinox',
+  'dragon-boat',
+  'summer-solstice',
+  'mid-autumn',
+  'autumn-equinox',
+  'winter-solstice',
+  'world-cup',
+] as const;
+
 describe('ComposerFestivalSurface', () => {
   it('renders nothing when festivalTheme is none', () => {
-    const html = renderToStaticMarkup(
-      <ComposerFestivalSurface festivalTheme="none" sendBurstNonce={0} />,
-    );
-    expect(html).toBe('');
+    expect(renderToStaticMarkup(<ComposerFestivalSurface festivalTheme="none" />)).toBe('');
   });
 
-  it('renders full-span alpine snowdrift crown, focus sheen, frost interior, snow strip, and send burst for christmas', () => {
-    const html = renderToStaticMarkup(
-      <ComposerFestivalSurface festivalTheme="christmas" sendBurstNonce={2} />,
-    );
-    expect(html).toContain('buddy-composer-surface-inner');
-    expect(html).toContain('buddy-composer-focus-sheen');
-    expect(html).toContain('buddy-composer-frost-layer');
-    expect(html).toContain('buddy-composer-frost-fern');
-    expect(html).toContain('data-composer-crown="christmas"');
-    expect(html).toContain('viewBox="0 0 760 22"');
-    expect(html).toContain('buddy-composer-snow-strip');
-    expect(html).toContain('buddy-composer-send-burst');
-  });
+  it('renders rim hairlines, paired outer corner charms, and low-profile top-edge accents without inside corner icons', () => {
+    for (const id of ALL_FESTIVALS) {
+      const html = renderToStaticMarkup(<ComposerFestivalSurface festivalTheme={id} />);
+      expect(html).toContain(`data-composer-rim="${id}"`);
+      expect(html).toContain(`data-composer-bottom-rim="${id}"`);
+      expect(html).toContain(`data-composer-charm-left="${id}"`);
+      expect(html).toContain(`data-composer-charm-right="${id}"`);
+      expect(html).toContain(`data-composer-edge-left="${id}"`);
+      expect(html).toContain(`data-composer-edge-center="${id}"`);
+      expect(html).toContain(`data-composer-edge-right="${id}"`);
+      expect(html).toContain('buddy-composer-rim-line');
+      expect(html).toContain('buddy-composer-charm-left');
+      expect(html).toContain('buddy-composer-charm-right');
+      expect(html).not.toContain('data-composer-glyph');
+      expect(html).not.toContain('buddy-composer-corner-glyph');
+      expect(html).not.toContain('data-composer-crown');
+      expect(html).not.toContain('buddy-composer-send-burst');
+      expect(html).not.toContain('buddy-composer-frost-layer');
 
-  it('renders distinct full-span top-edge crowns and inner tactile surfaces for every festival', () => {
-    const newYear = renderToStaticMarkup(
-      <ComposerFestivalSurface festivalTheme="new-year" sendBurstNonce={0} />,
-    );
-    const spring = renderToStaticMarkup(
-      <ComposerFestivalSurface festivalTheme="spring-festival" sendBurstNonce={0} />,
-    );
-    const dragonBoat = renderToStaticMarkup(
-      <ComposerFestivalSurface festivalTheme="dragon-boat" sendBurstNonce={0} />,
-    );
-    const worldCup = renderToStaticMarkup(
-      <ComposerFestivalSurface festivalTheme="world-cup" sendBurstNonce={0} />,
-    );
-
-    expect(newYear).toContain('buddy-composer-newyear-inner');
-    expect(newYear).toContain('buddy-composer-newyear-inlay');
-    expect(newYear).toContain('data-composer-crown="new-year"');
-    expect(newYear).toContain('viewBox="0 0 760 14"');
-
-    expect(spring).toContain('buddy-composer-spring-inner');
-    expect(spring).toContain('data-composer-crown="spring-festival"');
-    expect(spring).toContain('buddy-composer-lantern-pendulum');
-    expect(spring).toContain('viewBox="0 0 760 16"');
-
-    expect(dragonBoat).toContain('buddy-composer-dragon-inner');
-    expect(dragonBoat).toContain('data-composer-crown="dragon-boat"');
-    expect(dragonBoat).toContain('buddy-composer-sachet-pendulum');
-    expect(dragonBoat).toContain('viewBox="0 0 760 16"');
-
-    expect(worldCup).toContain('buddy-composer-worldcup-inner');
-    expect(worldCup).toContain('data-composer-crown="world-cup"');
-    expect(worldCup).toContain('buddy-composer-ball-spin');
-    expect(worldCup).toContain('viewBox="0 0 760 14"');
-
-    const seasonalCases = [
-      ['spring-equinox', 'buddy-composer-equinox-inner'],
-      ['summer-solstice', 'buddy-composer-solstice-inner'],
-      ['mid-autumn', 'buddy-composer-midautumn-inner'],
-      ['autumn-equinox', 'buddy-composer-autumn-inner'],
-      ['winter-solstice', 'buddy-composer-winter-inner'],
-    ] as const;
-
-    for (const [id, innerClass] of seasonalCases) {
-      const html = renderToStaticMarkup(
-        <ComposerFestivalSurface festivalTheme={id} sendBurstNonce={1} />,
-      );
-      expect(html).toContain(innerClass);
-      expect(html).toContain(`data-composer-crown="${id}"`);
-      expect(html).toContain('buddy-composer-seasonal-pendulum');
-      expect(html).toContain('viewBox="0 0 760 16"');
-      expect(html).toContain('buddy-composer-send-burst');
+      // Every SVG <defs> gradient ID rendered across charms and edge accents must be unique.
+      const defIds = [...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
+      expect(new Set(defIds).size).toBe(defIds.length);
     }
+  });
+
+  it('omits outer corner charms and edge accents when compact mode is active (voice pill or drag overlay)', () => {
+    const html = renderToStaticMarkup(<ComposerFestivalSurface festivalTheme="christmas" compact />);
+    expect(html).toContain('data-composer-rim="christmas"');
+    expect(html).not.toContain('data-composer-charm-left');
+    expect(html).not.toContain('data-composer-charm-right');
+    expect(html).not.toContain('data-composer-edge-left');
+    expect(html).not.toContain('data-composer-edge-center');
+    expect(html).not.toContain('data-composer-edge-right');
   });
 });

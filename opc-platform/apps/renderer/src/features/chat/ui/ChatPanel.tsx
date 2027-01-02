@@ -22,9 +22,10 @@ import {
 } from '../lib/searchHighlight';
 import { assistantName } from '@/entities/company/model/options';
 import { useCompanyProfile } from '@/entities/company/model/useCompany';
-import { getFestivalThemePreset } from '@/shared/theme/presets';
 import { useResolvedFestivalTheme } from '@/shared/theme/useResolvedFestivalTheme';
 import { BuddyMark } from '@/shared/ui/BuddyMark';
+import { FestivalAmbientLayer } from '@/shared/ui/FestivalAmbientLayer';
+import { notifyMainWindowReady } from '@/shared/lib/windowReady';
 import { subscribeShortcutCommand } from '@/shared/shortcuts/shortcutEvents';
 import type { ChatAttachmentRef, Message, MessageInlineQuote, MessageQuoteMeta } from '@opc/shared/domain';
 import { applyMessageReactionChange } from '@opc/shared/reactions';
@@ -127,6 +128,7 @@ export function ChatPanel({
   const streamStateRef = useRef(effectiveStreamState);
   streamStateRef.current = effectiveStreamState;
   const [runningThreads, setRunningThreads] = useState<Record<string, true>>({});
+  const festivalTheme = useResolvedFestivalTheme();
 
   useEffect(() => {
     const onProgress = window.opc?.work?.onProgress;
@@ -462,9 +464,16 @@ export function ChatPanel({
     return next;
   }, [effectiveStreamState.messages]);
 
+  useEffect(() => {
+    if (effectiveStreamState.messages.length === 0) {
+      notifyMainWindowReady();
+    }
+  }, [effectiveStreamState.messages.length]);
+
   return (
     <main className="buddy-chat relative flex min-w-0 flex-1 overflow-hidden">
-      <div className="flex min-w-0 flex-1 flex-col">
+      <FestivalAmbientLayer festivalTheme={festivalTheme} />
+      <div className="relative z-10 flex min-w-0 flex-1 flex-col">
         {effectiveStreamState.messages.length === 0 ? (
           <WelcomeCanvas onSend={(text) => handleSendMessage(text, [])} />
         ) : (
@@ -504,8 +513,6 @@ export function ChatPanel({
 function WelcomeCanvas({ onSend }: { onSend: (text: string) => void }) {
   const { t } = useTranslation();
   const profile = useCompanyProfile();
-  const festivalTheme = useResolvedFestivalTheme();
-  const festivalPreset = festivalTheme !== 'none' ? getFestivalThemePreset(festivalTheme) : null;
   const currentAssistantName = assistantName(profile, t('company.assistantFallback'));
 
   const starterItems = [
@@ -549,12 +556,6 @@ function WelcomeCanvas({ onSend }: { onSend: (text: string) => void }) {
         <div className="buddy-online-badge inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium">
           <span className="size-1.5 rounded-full bg-success" />
           <span>{t('chat.welcome.online')}</span>
-          {festivalPreset ? (
-            <>
-              <span aria-hidden="true" className="opacity-45">·</span>
-              <span>{t(festivalPreset.labelKey)}</span>
-            </>
-          ) : null}
         </div>
         <h1 className="buddy-welcome-title mt-2.5 text-[21px] font-bold tracking-tight">
           {t('chat.welcome.title', { name: currentAssistantName })}

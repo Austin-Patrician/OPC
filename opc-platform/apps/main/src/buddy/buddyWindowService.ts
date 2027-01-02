@@ -345,6 +345,7 @@ export class BuddyWindowService {
   private unbindMainListeners: (() => void) | null = null;
   private buddyWindow: BrowserWindow | null = null;
   private buddyReady = false;
+  private appliedAlwaysOnTop: boolean | null = null;
   private state: BuddyOverlayState | null = null;
   private interactive = false;
   private mainHiddenToTray = false;
@@ -1057,8 +1058,11 @@ export class BuddyWindowService {
     this.resetBoundsTrackingCache();
 
     const win = this.buddyWindow;
-    if (!win || win.isDestroyed() || !this.buddyReady) {
+    if (!win || win.isDestroyed()) {
       this.applyCurrentVisibilityAndBounds();
+      return;
+    }
+    if (!this.buddyReady) {
       return;
     }
 
@@ -1096,6 +1100,7 @@ export class BuddyWindowService {
       : { x: 0, y: 0, width: BUDDY_WINDOW_DIMENSIONS[size].width, height: BUDDY_WINDOW_DIMENSIONS[size].height };
 
     this.buddyReady = false;
+    this.appliedAlwaysOnTop = null;
     this.interactive = false;
     this.lastAppliedBounds = null;
     this.resetBoundsTrackingCache();
@@ -1159,6 +1164,7 @@ export class BuddyWindowService {
       if (this.buddyWindow === win) {
         this.buddyWindow = null;
         this.buddyReady = false;
+        this.appliedAlwaysOnTop = null;
         this.interactive = false;
       }
     });
@@ -1176,9 +1182,17 @@ export class BuddyWindowService {
 
   private applyWindowLevel(win: BrowserWindow, alwaysOnTop: boolean): void {
     if (win.isDestroyed()) return;
+    if (this.appliedAlwaysOnTop === alwaysOnTop) return;
+    this.appliedAlwaysOnTop = alwaysOnTop;
     win.setAlwaysOnTop(alwaysOnTop, process.platform === 'darwin' ? 'floating' : 'normal');
     if (process.platform === 'darwin') {
-      win.setVisibleOnAllWorkspaces(alwaysOnTop, { visibleOnFullScreen: false });
+      // `skipTransformProcessType: true` stops Electron from toggling macOS
+      // `TransformProcessType`, which otherwise blurs/refocuses `mainWindow` and
+      // strobes the window/Dock on startup.
+      win.setVisibleOnAllWorkspaces(alwaysOnTop, {
+        visibleOnFullScreen: false,
+        skipTransformProcessType: true,
+      });
     }
   }
 
@@ -1200,6 +1214,7 @@ export class BuddyWindowService {
     const win = this.buddyWindow;
     this.buddyWindow = null;
     this.buddyReady = false;
+    this.appliedAlwaysOnTop = null;
     this.interactive = false;
     this.lastAppliedBounds = null;
     this.resetBoundsTrackingCache();

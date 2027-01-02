@@ -21,7 +21,6 @@ type SkillKind =
   | 'json'
   | 'design'
   | 'installer'
-  | 'douyin'
   | 'default';
 
 interface GradientSpec {
@@ -106,10 +105,6 @@ const KIND_GRADIENT: Record<SkillKind, GradientSpec> = {
     stops: ['#2DD4BF', '#0D9488', '#115E59'],
     shadow: 'shadow-[0_4px_12px_-3px_rgba(13,148,136,0.42)]',
   },
-  douyin: {
-    stops: ['#27272A', '#18181B', '#09090B'],
-    shadow: 'shadow-[0_4px_12px_-3px_rgba(244,63,94,0.34)]',
-  },
   default: {
     stops: ['#818CF8', '#4F46E5', '#3730A3'],
     shadow: 'shadow-[0_4px_12px_-3px_rgba(79,70,229,0.42)]',
@@ -140,7 +135,6 @@ function detectSkillKind(nameOrId: string): SkillKind {
   if (key.includes('code') || key.includes('dev')) return 'code';
   if (key.includes('json') || key.includes('schema')) return 'json';
   if (key.includes('install')) return 'installer';
-  if (key.includes('douyin')) return 'douyin';
   if (key.includes('design') || key.includes('creative')) return 'design';
   return 'default';
 }
@@ -598,29 +592,6 @@ function renderArtwork(kind: SkillKind) {
             strokeWidth="2.4"
             strokeLinecap="round"
             strokeLinejoin="round"
-          />
-        </g>
-      );
-
-    case 'douyin':
-      return (
-        <g>
-          {/* Neon cyan-rose offset note */}
-          <path
-            d="M25 11.5v13.8a5.4 5.4 0 1 1-4-5.2v3.3a2.2 2.2 0 1 0 1.4 2V11.5h2.6c.4 2.4 2.1 4.3 4.5 4.9v2.7a7.2 7.2 0 0 1-4.5-1.8Z"
-            fill="#22D3EE"
-            transform="translate(-1.1 -0.6)"
-            fillOpacity="0.92"
-          />
-          <path
-            d="M25 11.5v13.8a5.4 5.4 0 1 1-4-5.2v3.3a2.2 2.2 0 1 0 1.4 2V11.5h2.6c.4 2.4 2.1 4.3 4.5 4.9v2.7a7.2 7.2 0 0 1-4.5-1.8Z"
-            fill="#FB7185"
-            transform="translate(1.1 0.6)"
-            fillOpacity="0.9"
-          />
-          <path
-            d="M25 11.5v13.8a5.4 5.4 0 1 1-4-5.2v3.3a2.2 2.2 0 1 0 1.4 2V11.5h2.6c.4 2.4 2.1 4.3 4.5 4.9v2.7a7.2 7.2 0 0 1-4.5-1.8Z"
-            fill="#FFFFFF"
           />
         </g>
       );

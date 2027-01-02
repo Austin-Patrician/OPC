@@ -14,8 +14,6 @@ import {
   type DocPreviewSource,
   type DesktopStatus,
   type DesktopInstallProgress,
-  type DouyinStatus,
-  type DouyinInstallProgress,
   type AssistantToolsSettings,
   type AssistantSearchProvider,
   type AssistantSearchTestResult,
@@ -131,6 +129,7 @@ const bridge: OpcBridge = {
     minimize: () => ipcRenderer.invoke(IPC.window.minimize),
     toggleMaximize: () => ipcRenderer.invoke(IPC.window.toggleMaximize),
     close: () => ipcRenderer.invoke(IPC.window.close),
+    notifyReady: () => ipcRenderer.send(IPC.window.ready),
   },
   network: {
     get: () => ipcRenderer.invoke(IPC.network.get) as Promise<ProxyConfig>,
@@ -343,30 +342,6 @@ const bridge: OpcBridge = {
       const handler = (_event: IpcRendererEvent, progress: DesktopInstallProgress | null) => listener(progress);
       ipcRenderer.on(IPC.desktop.installProgressEvent, handler);
       return () => ipcRenderer.off(IPC.desktop.installProgressEvent, handler);
-    },
-  },
-  douyin: {
-    status: () => ipcRenderer.invoke(IPC.douyin.status) as Promise<DouyinStatus>,
-    install: () => ipcRenderer.invoke(IPC.douyin.install) as Promise<DouyinStatus>,
-    uninstall: (deleteConfig?: boolean) =>
-      ipcRenderer.invoke(IPC.douyin.uninstall, deleteConfig === true) as Promise<DouyinStatus>,
-    checkUpdate: () => ipcRenderer.invoke(IPC.douyin.checkUpdate) as Promise<DouyinStatus>,
-    upgrade: () => ipcRenderer.invoke(IPC.douyin.upgrade) as Promise<DouyinStatus>,
-    getSettings: () => ipcRenderer.invoke(IPC.douyin.getSettings),
-    setSettings: (patch: unknown) => ipcRenderer.invoke(IPC.douyin.setSettings, patch),
-    beginLogin: (force?: boolean) => ipcRenderer.invoke(IPC.douyin.beginLogin, force === true),
-    completeLogin: () => ipcRenderer.invoke(IPC.douyin.completeLogin),
-    refreshTakeoverQr: (taskId: string) => ipcRenderer.invoke(IPC.douyin.refreshTakeoverQr, taskId),
-    logout: () => ipcRenderer.invoke(IPC.douyin.logout) as Promise<DouyinStatus>,
-    onChanged: (listener: (status: DouyinStatus) => void) => {
-      const handler = (_event: IpcRendererEvent, status: DouyinStatus) => listener(status);
-      ipcRenderer.on(IPC.douyin.changedEvent, handler);
-      return () => ipcRenderer.off(IPC.douyin.changedEvent, handler);
-    },
-    onInstallProgress: (listener: (progress: DouyinInstallProgress | null) => void) => {
-      const handler = (_event: IpcRendererEvent, progress: DouyinInstallProgress | null) => listener(progress);
-      ipcRenderer.on(IPC.douyin.installProgressEvent, handler);
-      return () => ipcRenderer.off(IPC.douyin.installProgressEvent, handler);
     },
   },
   threads: {

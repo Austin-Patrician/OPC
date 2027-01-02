@@ -363,4 +363,36 @@ describe('BuddyWindowService minimize & visibility latch', () => {
     main.emit('hide');
     expect(overlay.visible).toBe(true);
   });
+
+  it('does not re-apply window level on redundant syncState/focus/blur and skips macOS process transform', () => {
+    const { main, overlay, service } = setupAttachedService();
+    const initialAlwaysOnTopCalls = overlay.setAlwaysOnTop.mock.calls.length;
+    const initialWorkspaceCalls = overlay.setVisibleOnAllWorkspaces.mock.calls.length;
+
+    // Redundant syncs and focus/blur events with unchanged alwaysOnTop must be no-ops.
+    service.syncState(baseState({ peekSide: 'right', alwaysOnTop: true }));
+    main.emit('blur');
+    main.emit('focus');
+    service.syncState(baseState({ peekSide: 'right', alwaysOnTop: true }));
+    expect(overlay.setAlwaysOnTop).toHaveBeenCalledTimes(initialAlwaysOnTopCalls);
+    expect(overlay.setVisibleOnAllWorkspaces).toHaveBeenCalledTimes(initialWorkspaceCalls);
+
+    if (process.platform === 'darwin') {
+      expect(overlay.setVisibleOnAllWorkspaces).toHaveBeenLastCalledWith(true, {
+        visibleOnFullScreen: false,
+        skipTransformProcessType: true,
+      });
+    }
+
+    // Toggling alwaysOnTop applies once with the new value.
+    service.syncState(baseState({ peekSide: 'right', alwaysOnTop: false }));
+    expect(overlay.setAlwaysOnTop).toHaveBeenCalledTimes(initialAlwaysOnTopCalls + 1);
+    if (process.platform === 'darwin') {
+      expect(overlay.setVisibleOnAllWorkspaces).toHaveBeenCalledTimes(initialWorkspaceCalls + 1);
+      expect(overlay.setVisibleOnAllWorkspaces).toHaveBeenLastCalledWith(false, {
+        visibleOnFullScreen: false,
+        skipTransformProcessType: true,
+      });
+    }
+  });
 });

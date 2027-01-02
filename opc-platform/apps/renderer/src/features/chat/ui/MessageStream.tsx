@@ -26,6 +26,7 @@ import type { ChatAttachmentRef, MessageInlineQuote, MessageQuoteActor, MessageQ
 import type { ChatMessagePage } from '@opc/shared/ipc';
 import { formatFileSize, getFileIcon } from '@/shared/file-icon/file-icons';
 import { openDocPreview } from '@/shared/model/docPreviewStore';
+import { notifyMainWindowReady } from '@/shared/lib/windowReady';
 import { RichText } from '@/entities/message/ui/RichText';
 import {
   extractLeadingQuote,
@@ -294,6 +295,10 @@ export function MessageStream({
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
   const [loadError, setLoadError] = useState(false);
+  const [initialStreamReady, setInitialStreamReady] = useState(
+    () => visibleMessages.length <= 1 || Boolean(searchJump?.messageId),
+  );
+  const initialSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadingRef = useRef(false);
   const jumpingRef = useRef(false);
   const userScrolledUpRef = useRef(false);
@@ -862,6 +867,42 @@ export function MessageStream({
     onAtBottomChange?.(next);
   }, [onAtBottomChange]);
 
+  const markInitialStreamReady = useCallback(() => {
+    if (initialSettleTimerRef.current) {
+      clearTimeout(initialSettleTimerRef.current);
+      initialSettleTimerRef.current = null;
+    }
+    setInitialStreamReady(true);
+  }, []);
+
+  const handleTotalListHeightChanged = useCallback(() => {
+    if (initialStreamReady) return;
+    if (initialSettleTimerRef.current) {
+      clearTimeout(initialSettleTimerRef.current);
+    }
+    // Use a plain timer rather than rAF so hidden-window startup on macOS
+    // settles promptly before `BrowserWindow.show()` instead of stalling on throttled rAF.
+    initialSettleTimerRef.current = setTimeout(() => {
+      initialSettleTimerRef.current = null;
+      setInitialStreamReady(true);
+    }, 60);
+  }, [initialStreamReady]);
+
+  useEffect(() => {
+    if (initialStreamReady) {
+      notifyMainWindowReady();
+      return undefined;
+    }
+    const fallback = setTimeout(markInitialStreamReady, 420);
+    return () => {
+      clearTimeout(fallback);
+      if (initialSettleTimerRef.current) {
+        clearTimeout(initialSettleTimerRef.current);
+        initialSettleTimerRef.current = null;
+      }
+    };
+  }, [initialStreamReady, markInitialStreamReady]);
+
   const oldestVisibleMessageId = visibleMessages[0]?.id;
   const loadOlder = useCallback(async () => {
     if (!hasMore || loadingRef.current || jumpingRef.current) return;
@@ -1005,11 +1046,12 @@ export function MessageStream({
         data={visibleMessages}
         context={virtuosoContext}
         firstItemIndex={firstItemIndex}
-        className="h-full min-w-0 max-w-full overflow-x-hidden"
+        className={`h-full min-w-0 max-w-full overflow-x-hidden ${initialStreamReady ? 'opacity-100' : 'opacity-0'}`}
         defaultItemHeight={96}
         atBottomThreshold={48}
         followOutput={followOutput}
         atBottomStateChange={handleAtBottomChange}
+        totalListHeightChanged={handleTotalListHeightChanged}
         startReached={handleStartReached}
         initialTopMostItemIndex={initialTopMostItemIndex}
         computeItemKey={getMessageKey}
@@ -1021,7 +1063,7 @@ export function MessageStream({
         aria-hidden="true"
         className="buddy-stream-fade pointer-events-none absolute inset-x-0 bottom-0 z-10 h-6 bg-gradient-to-t from-[var(--panel-bg-base)] to-transparent"
       />
-      {!atBottom && visibleMessages.length > 0 ? (
+      {initialStreamReady && !atBottom && visibleMessages.length > 0 ? (
         <button
           type="button"
           onClick={jumpToLatest}

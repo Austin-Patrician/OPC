@@ -222,8 +222,6 @@
       "actualSize": "切换 1:1 原始尺寸与适应窗口",
       "downloadDesc": "保存图片副本到电脑",
       "refreshing": "刷新中…",
-      "refreshQr": "刷新二维码",
-      "refreshQrDesc": "重新截取最新二维码画面",
       "refreshScreenshot": "刷新截图",
       "refreshScreenshotDesc": "重新截取当前浏览器页面画面",
       "hint": "Ctrl + 滚轮局部放大 · 拖拽平移 · 双击切换",
@@ -395,7 +393,7 @@
     "buddyResetPosHint": "将拖走或贴边探头收纳的 Buddy 放回右下角默认位置。",
     "buddyResetPosAction": "回到右下角",
     "festival": "节日氛围主题",
-    "festivalDesc": "为所有页面的顶部天光檐饰与对话输入框带来专属节日材质、雕饰与沉浸氛围。",
+    "festivalDesc": "在对话背景加入轻柔的节日微光，并在输入框左右外角点缀精致的节日小挂饰，兼顾氛围感与专注体验。",
     "festival.auto": "智能跟随节日",
     "festival.autoShort": "自动应景",
     "festival.none": "经典原生",
@@ -2576,52 +2574,6 @@
       "confirmUninstall": "确认关闭并清理内置办公技能的本地组件吗？之后可随时重新开启。",
       "sandboxUnavailable": "当前系统未启用 bash 沙箱（{{detail}}），执行体在沙箱不可用时将无法运行技能脚本。"
     },
-    "douyin": {
-      "cardTitle": "抖音开放 CLI（douyin-open-cli）",
-      "cardDescription": "查询账号与作品数据、读取评论或参考资料，并在 --dry-run 预检与单次人工确认后安全执行发布等写入操作。",
-      "badgeReady": "已授权登录",
-      "badgeLoggedOut": "待扫码登录",
-      "badgeUninstalled": "点击开关自动安装",
-      "badgeDisabled": "已停用",
-      "badgeError": "异常",
-      "manageAction": "扫码登录 / 管理",
-      "dialogTitle": "抖音开放 CLI 管理",
-      "dialogSubtitle": "独立托管于 Buddy 数据目录，自动隔离凭据与技能文档。",
-      "installBtn": "立即安装",
-      "installingBtn": "正在安装…",
-      "checkUpdateBtn": "检查更新",
-      "checkingUpdateBtn": "检查中…",
-      "upgradeBtn": "升级到 v{{version}}",
-      "upgradingBtn": "正在升级…",
-      "uninstallBtn": "卸载 CLI",
-      "confirmUninstallTitle": "确认卸载抖音开放 CLI？",
-      "confirmUninstallBody": "卸载后将移除 Buddy 托管的 CLI 可执行文件与技能目录，可随时重新开启开关自动安装。",
-      "deleteConfigOption": "同时删除已保存的抖音登录态与配置文件",
-      "confirmUninstallBtn": "确认卸载",
-      "cancelBtn": "取消",
-      "versionLabel": "当前版本",
-      "latestVersionLabel": "最新版本",
-      "configDirLabel": "独立配置目录",
-      "diskUsageLabel": "占用空间",
-      "notInstalled": "未安装",
-      "upToDate": "已是最新",
-      "updateAvailable": "可升级至 v{{version}}",
-      "authSectionTitle": "抖音开放平台账号授权",
-      "authConnected": "已登录：{{account}}",
-      "authConnectedFallback": "已登录（有效会话）",
-      "authPending": "等待手机抖音 App 扫码并确认授权…",
-      "authDisconnected": "尚未登录抖音账号",
-      "loginQrBtn": "获取登录二维码",
-      "reloginQrBtn": "重新扫码切换账号",
-      "refreshQrBtn": "刷新二维码",
-      "logoutBtn": "退出登录",
-      "qrOpenLink": "打开网页授权链接",
-      "qrExpiresAt": "有效期至 {{expires}}",
-      "approvalSectionTitle": "写入安全策略",
-      "requireApprovalLabel": "写入操作强制 --dry-run 预检与单次确认",
-      "requireApprovalHint": "强烈建议保持开启。每次发布视频、修改信息或删除内容前都会先展示预检结果，仅单次放行有效。",
-      "closeBtn": "关闭"
-    },
     "extensionsTitle": "内置扩展",
     "extensionsHint": "按内置模块分组，点击任意卡片可查看包含的工具明细。MCP 外部工具请在「MCP」页管理。",
     "extensionsHintSecondary": "有条件的能力按运行环境安装：未配置图像 / 语音模型，或没有其他执行体时，对应工具不会出现。",
@@ -2670,11 +2622,7 @@
       "ocr_image": "识别图片里的文字。",
       "remember": "为未来的自己保存一条长期经验。",
       "decompose_task": "把任务拆成子任务交给其他执行体。",
-      "decide": "对一段材料做有边界的判断，返回标签、分数或概率。",
-      "douyin_auth_login": "检查抖音 CLI 登录状态，并在对话内发起二维码扫码接管登录。",
-      "douyin_help": "查询 douyin-open-cli 命令帮助或读取 Buddy 托管的参考文档。",
-      "douyin_query": "执行抖音只读查询命令（作品列表、文案解析、账号收藏等）。",
-      "douyin_write": "先执行 --dry-run 预检并经单次人工确认后，安全执行抖音写入操作。"
+      "decide": "对一段材料做有边界的判断，返回标签、分数或概率。"
     },
     "noSkills": "未设置技能",
     "empty": "还没有执行体。",
@@ -2743,10 +2691,6 @@
       "desktop": {
         "title": "桌面控制",
         "description": "按权限执行桌面窗口、屏幕与系统级交互操作。"
-      },
-      "douyin": {
-        "title": "抖音开放 CLI",
-        "description": "通过 Buddy 托管的 douyin-open-cli 查询内容、扫码授权并在单次确认后发布管理抖音作品。"
       },
       "assistantTools": {
         "title": "常用联网工具",
@@ -3262,59 +3206,7 @@
       "poke4": "今天也要元气满满~",
       "ambient1": "随时叫我哦~",
       "ambient2": "我在这儿陪着你呢",
-      "ambient3": "有什么想法都可以丢给我",
-      "festival": {
-        "christmas": {
-          "poke1": "雪夜水晶球里暖呼呼的，随时陪你 ❄️",
-          "poke2": "叮叮当~ 今天有圣诞小惊喜吗 🎄",
-          "ambient1": "窗外雪花慢飘，一起专注完成今天的事 ❄️"
-        },
-        "newYear": {
-          "poke1": "新年好呀！星光已就位，一起冲新目标 ✨",
-          "poke2": "香槟焰火点亮啦，随时开启新计划 🎉",
-          "ambient1": "新岁启封，有什么灵感尽管交给我 🎆"
-        },
-        "springFestival": {
-          "poke1": "恭喜发财，今天也要元气满满呀 🧧",
-          "poke2": "梅开祥云至，小熊向你拜年啦 🏮",
-          "ambient1": "宫灯映暖岁，随时喊我帮你搭把手 🧧"
-        },
-        "dragonBoat": {
-          "poke1": "端午安康！记得吃颗香喷喷的粽子 🎋",
-          "poke2": "竹影清风伴，祝你诸事顺遂~",
-          "ambient1": "淡淡竹叶香，陪你静心处理工作 🍃"
-        },
-        "worldCup": {
-          "poke1": "哨声响起！今天看好哪支球队呀 ⚽",
-          "poke2": "全力冲刺，拿下今天的目标金杯 🏆",
-          "ambient1": "绿茵场外随时待命，一起加油 ⚽"
-        },
-        "springEquinox": {
-          "poke1": "春分昼夜平，花开燕归来啦 🌸",
-          "poke2": "微风拂新柳，一起种下今天的好想法 🌿",
-          "ambient1": "樱杏微雨暖，慢悠悠陪你把事做好 🌸"
-        },
-        "summerSolstice": {
-          "poke1": "夏至白昼最长，荷风清凉陪着你 🪷",
-          "poke2": "碧塘流萤起，记得多喝水避暑呀 💧",
-          "ambient1": "青瓷映荷露，安静清爽地处理任务 🪷"
-        },
-        "midAutumn": {
-          "poke1": "中秋快乐！今晚一起赏满月吃月饼 🌕",
-          "poke2": "桂香满月夜，小熊祝你人月两团圆 ✨",
-          "ambient1": "明月清风伴案头，随时喊我帮忙 🌕"
-        },
-        "autumnEquinox": {
-          "poke1": "秋分枫叶红，银杏铺满金色小路 🍁",
-          "poke2": "秋高气爽好时节，收获满满好灵感 🍂",
-          "ambient1": "暖秋微风轻拂，陪你稳稳收尾每件事 🍁"
-        },
-        "winterSolstice": {
-          "poke1": "冬至大如年！记得吃碗热腾腾的饺子或汤圆 ❄️",
-          "poke2": "踏雪寻寒梅，围炉暖暖地陪着你~",
-          "ambient1": "九九消寒始，窗外寒梅暗香浮 ❄️"
-        }
-      }
+      "ambient3": "有什么想法都可以丢给我"
     }
   },
   "todos": {
